@@ -1,5 +1,5 @@
 {
-    "data_dir": "C:/Users/jjch2/Desktop/261003",
+    "data_dir": "G:/\ub0b4 \ub4dc\ub77c\uc774\ube0c/01_\uc5c5\ubb34_\ubc0f_\ud68c\uc0ac/Office/\ucc29\uacf5/2026\ub144 \uc911\uc559\uc9c0\uc0ac \uc5f4\uc218\uc1a1\uad00 \ube44\ud30c\uad34\uac80\uc0ac \ub2e8\uac00\uacc4\uc57d/PAUT DATA/JA2026-017-007-0-1-350A",
     "capture_dir": "C:/Users/jjch2/Desktop/captuer",
     "shortcut": "C:\\Users\\jjch2\\Desktop\\OmniPC 6.0.lnk",
     "delay": 12,
@@ -36,12 +36,12 @@
         },
         "opd_dual": {
             "use_click": true,
-            "click1_x": 319,
-            "click1_y": 591,
-            "click2_x": 505,
-            "click2_y": 204,
-            "click3_x": 522,
-            "click3_y": 393,
+            "click1_x": 541,
+            "click1_y": 159,
+            "click2_x": 562,
+            "click2_y": 201,
+            "click3_x": 509,
+            "click3_y": 409,
             "use_region": true,
             "region": [
                 1,
@@ -67,5 +67,5 @@
             ]
         }
     },
-    "active_profile": "opd_single"
+    "active_profile": "opd_dual"
 }
