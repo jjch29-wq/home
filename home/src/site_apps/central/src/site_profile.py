@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import os
+from pathlib import Path
 import re
 from typing import Any
 
@@ -320,17 +321,49 @@ def create_site_profile(
     return load_site_profile(cleaned_id)
 
 
+def smb_shared_settings_path() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "NDT-Pro", "smb-shared-folder.json")
+
+
+def validate_smb_shared_folder(folder: str) -> str:
+    if not os.path.isabs(folder) or not all(
+        os.path.isdir(os.path.join(folder, name)) for name in ("data", "templates")
+    ) or not os.path.isfile(os.path.join(folder, "data", "template_library.json")):
+        raise OSError(f"중소업체 공유 폴더를 열 수 없습니다. Google Drive 연결과 경로를 확인해 주세요.\n{folder}")
+    return os.path.normpath(folder)
+
+
+def connect_smb_shared_folder(folder: str) -> None:
+    folder = validate_smb_shared_folder(folder)
+    settings = Path(smb_shared_settings_path())
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    temporary = settings.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"folder": folder}, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(settings)
+
+
+def _local_profile_data_dir(profile: SiteProfile) -> str:
+    target = (profile.data_dir if os.path.isabs(profile.data_dir)
+              else os.path.join(get_profiles_root(), profile.profile_id, "data"))
+    os.makedirs(target, exist_ok=True)
+    return target
+
+
 def get_profile_data_dir(profile: SiteProfile | None = None) -> str | None:
     """Return isolated operational data directory for non-central profiles, or None for central."""
     active = profile or get_active_profile()
     if active.is_central:
         return None
-    if active.data_dir and os.path.isabs(active.data_dir):
-        target = active.data_dir
-    else:
-        target = os.path.join(get_profiles_root(), active.profile_id, "data")
-    os.makedirs(target, exist_ok=True)
-    return target
+    if active.profile_id == "smb_general":
+        try:
+            with open(smb_shared_settings_path(), encoding="utf-8") as stream:
+                folder = json.load(stream)["folder"]
+        except FileNotFoundError:
+            pass
+        else:
+            return os.path.join(validate_smb_shared_folder(folder), "data")
+    return _local_profile_data_dir(active)
 
 
 def resolve_inventory_path(profile: SiteProfile, shared_inventory_path: str) -> str:
@@ -359,7 +392,7 @@ def resolve_operations_db_path(profile: SiteProfile, shared_inventory_path: str)
 def resolve_config_path(profile: SiteProfile, default_config_path: str) -> str:
     if profile.is_central:
         return default_config_path
-    data_dir = get_profile_data_dir(profile)
+    data_dir = _local_profile_data_dir(profile)
     assert data_dir is not None
     return os.path.join(data_dir, "Material_Manager_Config.json")
 
@@ -383,7 +416,7 @@ def resolve_billing_export_path(profile: SiteProfile, default_billing_export_pat
 def resolve_report_settings_path(profile: SiteProfile, default_report_settings_path: str) -> str:
     if profile.is_central:
         return default_report_settings_path
-    data_dir = get_profile_data_dir(profile)
+    data_dir = _local_profile_data_dir(profile)
     assert data_dir is not None
     return os.path.join(data_dir, "report_settings.json")
 
@@ -391,7 +424,7 @@ def resolve_report_settings_path(profile: SiteProfile, default_report_settings_p
 def pick_profile_dialog() -> str | None:
     """Show a startup launcher dialog to select or create a business profile."""
     import tkinter as tk
-    from tkinter import ttk, messagebox
+    from tkinter import filedialog, ttk, messagebox
 
     result: dict[str, str | None] = {"profile_id": None}
     picker = tk.Tk()
@@ -469,8 +502,26 @@ def pick_profile_dialog() -> str | None:
         if not sel:
             messagebox.showwarning("선택 필요", "실행할 프로필을 선택하세요.", parent=picker)
             return
+        if sel[0] == "smb_general":
+            try:
+                get_profile_data_dir(profiles_by_id[sel[0]])
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                messagebox.showerror("중소업체 공유 폴더", str(exc), parent=picker)
+                return
         result["profile_id"] = sel[0]
         picker.destroy()
+
+    def connect_shared_folder():
+        folder = filedialog.askdirectory(parent=picker, title="Google Drive의 smb_general 폴더 선택")
+        if not folder:
+            return
+        try:
+            connect_smb_shared_folder(folder)
+        except OSError as exc:
+            messagebox.showerror("중소업체 공유 폴더", str(exc), parent=picker)
+            return
+        refresh_list(select_id="smb_general")
+        desc_var.set(f"공유 폴더 연결: {folder}")
 
     def open_create_dialog():
         dlg = tk.Toplevel(picker)
@@ -538,6 +589,7 @@ def pick_profile_dialog() -> str | None:
     btn_row = ttk.Frame(container)
     btn_row.pack(fill="x", pady=(6, 0))
     ttk.Button(btn_row, text="+ 새 프로필 추가", command=open_create_dialog).pack(side="left")
+    ttk.Button(btn_row, text="중소업체 공유 폴더 연결", command=connect_shared_folder).pack(side="left", padx=(6, 0))
     ttk.Button(btn_row, text="취소", command=picker.destroy).pack(side="right", padx=(6, 0))
     ttk.Button(btn_row, text="선택한 프로필로 실행", command=launch_selected).pack(side="right")
 

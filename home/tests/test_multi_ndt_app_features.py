@@ -242,6 +242,46 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
             finally:
                 report.close()
 
+    def test_smb_report_uses_result_continuation_and_numbers_only_used_pages(self):
+        from site_apps.central.src.services.smb_template_filler import fill_smb_label_template
+
+        with tempfile.TemporaryDirectory() as tmp:
+            template = os.path.join(tmp, "template.xlsx")
+            output = os.path.join(tmp, "report.xlsx")
+            workbook = openpyxl.Workbook()
+            cover = workbook.active
+            cover.title = "갑지"
+            continuation = workbook.create_sheet("MT을")
+            for sheet, footer in ((cover, 11), (continuation, 33)):
+                sheet.append(["Page", 1, "of", 2])
+                sheet.append(["Identification No.", "Acc", "Rej", "Interpretation"])
+                sheet.cell(footer, 1, "Sketch")
+                sheet.print_area = f"A1:D{footer}"
+            workbook.save(template)
+            workbook.close()
+
+            for count, capacities in ((8, [8]), (9, [8, 1]), (39, [8, 30, 1])):
+                with self.subTest(count=count):
+                    fill_smb_label_template(
+                        template, output, meta={},
+                        rows=[{"Joint": f"ITEM-{index}"} for index in range(count)],
+                    )
+                    report = openpyxl.load_workbook(output)
+                    try:
+                        self.assertEqual(len(report.worksheets), len(capacities))
+                        offset = 0
+                        for number, (sheet, capacity) in enumerate(zip(report.worksheets, capacities), 1):
+                            self.assertEqual((sheet["B1"].value, sheet["D1"].value), (number, len(capacities)))
+                            self.assertEqual(
+                                [sheet.cell(row, 1).value for row in range(3, 3 + capacity)],
+                                [f"ITEM-{index}" for index in range(offset, offset + capacity)],
+                            )
+                            if number > 1:
+                                self.assertTrue(sheet.print_area.endswith("!$A$1:$D$33"))
+                            offset += capacity
+                    finally:
+                        report.close()
+
     def test_ut_report_uses_saved_ut_rows_and_registered_layout(self):
         import json
         from pathlib import Path
@@ -275,6 +315,99 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
                 )
             finally:
                 w.close()
+
+    def test_smb_mt_exports_entered_equipment_and_checkbox_states(self):
+        from site_apps.central.src.services.smb_template_filler import (
+            fill_smb_label_template, mt_condition_fields, mt_reference_conditions, smb_report_context,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            template = os.path.join(tmp, "template.xlsx")
+            output = os.path.join(tmp, "Inspection Company", "Client A", "actual-report.xlsx")
+            workbook = openpyxl.Workbook()
+            sheet = workbook.active
+            sheet["A1"] = "REPORT OF MAGNETIC PARTICLE EXAMINATION"
+            sheet["B29"] = "U-JOINT (2-3)"
+            for coordinate, value in {
+                "B13": "Maker", "B14": "Model", "B15": "Sr. No.",
+                "J10": "Surface condition",
+                "J14": "□", "K14": "Wet", "M14": "■", "N14": "Dry",
+                "L16": "Black light", "L17": "Maker", "L18": "Model", "L19": "Intensity",
+                "U19": "□", "V19": "㎼/㎠",
+                "B20": "Surface temp.", "G20": "Magnetization Spacing",
+                "J23": "Lifting power", "J25": "Light Intensity",
+                "N20": "Magnetizing Current", "N24": "kg",
+                "N26": "lx",
+                "Q26": "□ A형  □ B형",
+            }.items():
+                sheet[coordinate] = value
+            workbook.save(template)
+            checks, equipment = mt_condition_fields(sheet)
+            workbook.close()
+
+            fill_smb_label_template(
+                template, output, meta={}, rows=[],
+                mt_conditions=(
+                    {("J14", 0): True, ("M14", 0): False, ("Q26", 1): True, ("U19", 0): True},
+                    {
+                        "D13": "Maker A", "D14": "Model B", "D15": "001",
+                        "O17": "NAWOO", "O18": "UV-LED 2P/SPR", "O19": "Min. 1100",
+                        "B21": "14", "G21": "3 ~ 6", "J24": "4.5", "J26": "20",
+                        "N26": "㏓ 이하",
+                        "N21": "2.4", "N24": "lb",
+                        "J11": "AS WELDED",
+                    },
+                ),
+            )
+            report = openpyxl.load_workbook(output)
+            try:
+                self.assertEqual(
+                    [report.active[cell].value for cell in ("J14", "M14", "Q26", "D13", "D14", "D15")],
+                    ["■", "□", "□ A형  ■ B형", "Maker A", "Model B", "001"],
+                )
+            finally:
+                report.close()
+            context = smb_report_context(
+                [{"Company": "Client A", "Joint": "U-JOINT(2-3)", "Code": "KS D 0213"}],
+                "MT", {"source_roots": [tmp]},
+            )
+            states, values = mt_reference_conditions(context["mt_reference"], checks, equipment)
+            self.assertTrue(states["J14", 0])
+            self.assertFalse(states["M14", 0])
+            self.assertTrue(states["Q26", 1])
+            self.assertTrue(states["U19", 0])
+            self.assertEqual(values["D15"], "001")
+            self.assertEqual([values[key] for key in ("O17", "O18", "O19")], ["NAWOO", "UV-LED 2P/SPR", "Min. 1100"])
+            self.assertEqual([values[key] for key in ("B21", "G21", "J24", "J26")], ["14", "3 ~ 6", "4.5", "20"])
+            self.assertEqual(values["N26"], "㏓ 이하")
+            self.assertEqual((values["N21"], values["N24"]), ("2.4", "lb"))
+            self.assertEqual(values["J11"], "AS WELDED")
+
+            other = openpyxl.load_workbook(output)
+            try:
+                other.active["D15"] = "002"
+                other.save(os.path.join(os.path.dirname(output), "different-report.xlsx"))
+            finally:
+                other.close()
+            reference = (
+                {"client": "Client A", "latest_report_no": "ACTUAL-REPORT"},
+                [tmp], ["U-JOINT(2-3)"],
+            )
+            _, values = mt_reference_conditions(reference, checks, equipment)
+            self.assertEqual(values["D15"], "001")
+
+            legacy_path = os.path.join(tmp, "legacy-report.xls")
+            with open(legacy_path, "wb"):
+                pass
+            from shutil import copyfile
+
+            with patch("site_apps.central.src.services.report_catalog_service._xlrd", None), patch(
+                "site_apps.central.src.services.template_library.convert_xls_to_xlsx",
+                side_effect=lambda source, target: copyfile(output, target),
+            ):
+                legacy_reference = ({"latest_report_path": legacy_path}, [], ["U-JOINT(2-3)"])
+                _, values = mt_reference_conditions(legacy_reference, checks, equipment)
+            self.assertEqual(values["D15"], "001")
 
     def test_client_contract_tab_ui_renders_clients_and_contracts(self):
         with tempfile.TemporaryDirectory() as tmp:

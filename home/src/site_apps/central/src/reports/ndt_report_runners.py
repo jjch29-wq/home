@@ -1122,10 +1122,221 @@ class NDTReportRunnersMixin:
                 try: os.remove(f)
                 except: pass
 
+    def _ask_smb_mt_conditions(self, template_path, meta, equipment_choices=None, registered_equipment=None, uv_equipment=None):
+        import tkinter as tk
+        from tkinter import ttk
+        from site_apps.central.src.services.smb_template_filler import mt_condition_fields
+
+        with open(template_path, "rb") as stream:
+            workbook = openpyxl.load_workbook(stream)
+            try:
+                checks, equipment = mt_condition_fields(workbook.worksheets[0])
+            finally:
+                workbook.close()
+        if not checks and not equipment:
+            raise ValueError("MT 양식에서 검사조건이나 장비 입력 칸을 찾을 수 없습니다.")
+
+        methods = ("형광", "비형광")
+        fluorescent = next(((address, mark) for address, mark, label, _ in checks
+                            if "fluorescent" in label.casefold()), None)
+        color = next(((address, mark) for address, mark, label, _ in checks
+                      if "color(" in label.replace(" ", "").casefold()), None)
+        preset_store = self.config.get("SMB_MT_CONDITION_PRESETS", {})
+        template_presets = preset_store.get(os.path.abspath(template_path), {})
+        initial_method = template_presets.get("last", "형광")
+
+        def preset_values(method):
+            surface_default = {"J11": "AS MACHINED" if method == "형광" else "AS WELDED"}
+            saved = template_presets.get(method)
+            if saved is not None:
+                return saved["checks"], {**surface_default, **saved["equipment"]}
+            if fluorescent == ("J15", 0) and color == ("M15", 0):
+                common = {"J14", "B17", "F18", "D21", "K21", "Q21", "B24", "W24", "D26", "Q26"}
+                checked = common | ({"J15", "U15", "U19"} if method == "형광" else {"M15", "U14"})
+                values = {
+                    "D13": "NAWOO", "D14": "MY-2", "D15": "NW4424",
+                    "O17": "NAWOO", "O18": "UV-LED / NW0196", "O19": "Min. 1100",
+                    "B21": "25", "G21": "3 ~ 6", "J24": "4.5", "N24": "kg", "J26": "20", "N26": "㏓이하",
+                } if method == "형광" else {
+                    "D13": "NAWOO", "D14": "MY-2", "D15": "NW4700",
+                    "O17": "N/A", "O18": "", "O19": "",
+                    "B21": "16", "G21": "3~6", "N21": "2.4",
+                    "J24": "10", "N24": "lb", "J26": "Min.1000", "N26": "㏓",
+                }
+                return {
+                    f"{address}:{index}": address in checked and index == 0
+                    for address, index, _, _ in checks
+                }, {**surface_default, **values}
+            return {f"{address}:{index}": (address, index) == color
+                    for address, index, _, _ in checks if (address, index) in (fluorescent, color)}, surface_default
+
+        default_checks, default_equipment = preset_values(initial_method)
+        used_options = {f"현장 사용 · {label}": values for label, values in (equipment_choices or {}).items()}
+        registered_options = {
+            label: values for label, values in (registered_equipment or {}).items()
+            if {key: value for key, value in values.items() if value} not in used_options.values()
+        }
+        preset_option, manual_option = "유형 기본 장비 사용", "직접 입력"
+        equipment_options = {**used_options, **registered_options, preset_option: None, manual_option: {}}
+        chosen_equipment = (
+            next(iter(used_options)) if len(used_options) == 1 and next(iter(used_options.values()))
+            else "" if used_options else preset_option
+        )
+        dialog = tk.Toplevel(self.root)
+        dialog.title("MT 갑지 확인 및 수정")
+        dialog.transient(self.root)
+        method_bar = ttk.Frame(dialog, padding=(10, 0))
+        method_bar.pack(fill="x")
+        ttk.Label(method_bar, text="MT 유형").pack(side="left", padx=(0, 6))
+        method_var = tk.StringVar(dialog, value=initial_method)
+        remember = tk.BooleanVar(dialog, value=False)
+        cover = ttk.LabelFrame(dialog, text="갑지 기본정보", padding=8)
+        cover.pack(fill="x", padx=10, pady=6)
+        cover_vars = {}
+        for index, (key, label) in enumerate((
+            ("project", "공사명"), ("customer", "발주처"), ("item", "품명"),
+            ("material", "재질"), ("report_no", "보고서 번호"), ("exam_date", "검사일자"),
+            ("dwg", "도면·제작번호"), ("thickness", "두께"), ("code", "적용규격"),
+        )):
+            row, col = divmod(index, 2)
+            var = cover_vars[key] = tk.StringVar(dialog, value=meta.get(key) or "")
+            ttk.Label(cover, text=label).grid(row=row, column=col * 2, sticky="w", padx=4)
+            ttk.Entry(cover, textvariable=var, width=29).grid(row=row, column=col * 2 + 1, sticky="ew", padx=4)
+        fields = ttk.LabelFrame(dialog, text="장비 및 검사조건 값", padding=8)
+        fields.pack(fill="x", padx=10, pady=6)
+        equipment_vars = {}
+        for index, (address, (label, value)) in enumerate(equipment.items()):
+            var = equipment_vars[address] = tk.StringVar(
+                dialog, value=default_equipment.get(address, value),
+            )
+            row, side = divmod(index, 2)
+            col = side * 2
+            ttk.Label(fields, text=label).grid(row=row, column=col, sticky="w", padx=4)
+            ttk.Entry(fields, textvariable=var, width=25).grid(row=row, column=col + 1, padx=4)
+
+        equipment_choice = tk.StringVar(dialog, value=chosen_equipment)
+        equipment_notice = tk.StringVar(dialog)
+
+        def apply_used_equipment(_event=None):
+            choice = equipment_choice.get()
+            values = equipment_options.get(choice, {})
+            if values and method_var.get() == "비형광" and not values.get("D13"):
+                values = {**values, "D13": "NAWOO"}
+            equipment_notice.set(
+                "선택한 장비의 제조사가 등록되어 있지 않습니다. 제조사를 직접 입력하세요."
+                if values and "D13" in equipment_vars and not values.get("D13") else ""
+            )
+            if values is None:
+                _, values = preset_values(method_var.get())
+                values = {key: values.get(key, default) for key, (_, default) in equipment.items()}
+            for address in ("D13", "D14", "D15"):
+                if address in equipment_vars:
+                    equipment_vars[address].set(values.get(address, ""))
+
+        row = (len(equipment) + 1) // 2
+        ttk.Label(fields, text="장비 선택").grid(row=row, column=0, sticky="w", padx=4)
+        picker = ttk.Combobox(
+            fields, textvariable=equipment_choice, values=tuple(equipment_options), state="readonly",
+        )
+        picker.grid(row=row, column=1, columnspan=3, sticky="ew", padx=4, pady=4)
+        picker.bind("<<ComboboxSelected>>", apply_used_equipment)
+        notice = ttk.Label(fields, textvariable=equipment_notice, wraplength=520)
+        notice.grid(row=row + 2, column=0, columnspan=4, sticky="w", padx=4)
+
+        def update_equipment_notice(*_args):
+            if equipment_notice.get() and equipment_vars["D13"].get().strip():
+                equipment_notice.set("")
+
+        equipment_notice.trace_add("write", lambda *_: notice.grid() if equipment_notice.get() else notice.grid_remove())
+        if "D13" in equipment_vars:
+            equipment_vars["D13"].trace_add("write", update_equipment_notice)
+        apply_used_equipment()
+
+        uv_choice = tk.StringVar(dialog, value=preset_option)
+        uv_options = {**(uv_equipment or {}), preset_option: None, manual_option: {}}
+
+        def apply_uv_equipment(_event=None):
+            values = uv_options[uv_choice.get()]
+            if values is None:
+                _, values = preset_values(method_var.get())
+                values = {key: values.get(key, default) for key, (_, default) in equipment.items()}
+            for address in ("O17", "O18"):
+                if address in equipment_vars:
+                    equipment_vars[address].set(values.get(address, ""))
+
+        if "O17" in equipment_vars or "O18" in equipment_vars:
+            ttk.Label(fields, text="자외선등 선택").grid(row=row + 1, column=0, sticky="w", padx=4)
+            uv_picker = ttk.Combobox(
+                fields, textvariable=uv_choice, values=tuple(uv_options), state="readonly",
+            )
+            uv_picker.grid(row=row + 1, column=1, columnspan=3, sticky="ew", padx=4, pady=4)
+            uv_picker.bind("<<ComboboxSelected>>", apply_uv_equipment)
+
+        options = ttk.LabelFrame(dialog, text="체크 항목", padding=8)
+        options.pack(fill="x", padx=10, pady=6)
+        check_vars = {}
+        for index, (address, mark, label, selected) in enumerate(checks):
+            var = check_vars[address, mark] = tk.BooleanVar(
+                dialog, value=default_checks.get(f"{address}:{mark}", selected),
+            )
+            ttk.Checkbutton(options, text=label, variable=var).grid(
+                row=index // 3, column=index % 3, sticky="w", padx=6,
+            )
+
+        def apply_preset():
+            marks, values = preset_values(method_var.get())
+            for address, mark, _, selected in checks:
+                check_vars[address, mark].set(marks.get(f"{address}:{mark}", selected))
+            for address, (_, value) in equipment.items():
+                equipment_vars[address].set(values.get(address, value))
+            uv_choice.set(preset_option)
+            apply_used_equipment()
+
+        for method in methods:
+            ttk.Radiobutton(
+                method_bar, text=method, value=method, variable=method_var, command=apply_preset,
+            ).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(
+            method_bar, text="현재 값을 이 유형의 기본값으로 저장", variable=remember,
+        ).pack(side="left", padx=8)
+        result = None
+
+        def accept():
+            nonlocal result
+            result = ({
+                key: var.get().strip() for key, var in cover_vars.items()
+            }, (
+                {key: var.get() for key, var in check_vars.items()},
+                {key: var.get().strip() for key, var in equipment_vars.items()},
+            ))
+            method = method_var.get()
+            if remember.get():
+                states, values = result[1]
+                template_presets[method] = {
+                    "checks": {f"{address}:{mark}": state for (address, mark), state in states.items()},
+                    "equipment": values,
+                }
+            if remember.get() or method != initial_method:
+                template_presets["last"] = method
+                preset_store[os.path.abspath(template_path)] = template_presets
+                self.config["SMB_MT_CONDITION_PRESETS"] = preset_store
+                self.save_settings()
+            dialog.destroy()
+
+        buttons = ttk.Frame(dialog)
+        buttons.pack(pady=8)
+        ttk.Button(buttons, text="확인", command=accept).pack(side="left", padx=4)
+        ttk.Button(buttons, text="취소", command=dialog.destroy).pack(side="left", padx=4)
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        return result
+
     def _try_run_smb_label_report(self, mode, final_list, template_path, context=None):
         """For smb_general profile, fill registered Seoul Inspection / Inspect MT·PT templates by label."""
-        from site_apps.central.src.site_profile import get_active_profile
-        if get_active_profile().site_type != "smb_general":
+        from site_apps.central.src.site_profile import get_active_profile, get_profile_data_dir
+        profile = get_active_profile()
+        if profile.site_type != "smb_general":
             return False
         if not template_path or not os.path.isfile(template_path):
             return False
@@ -1142,9 +1353,10 @@ class NDTReportRunnersMixin:
         rep_no = self.gapji_report_no.get().strip() if hasattr(self, "gapji_report_no") else ""
         context = context or {}
         cust = context.get("customer") or (self.gapji_customer.get().strip() if hasattr(self, "gapji_customer") else "")
+        mt_conditions = None
         check_cells = context.get("source_check_cells") or ()
         condition_cells = context.get("source_condition_cells") or {}
-        if check_cells or condition_cells:
+        if mode != "MT" and (check_cells or condition_cells):
             copy_checks = messagebox.askyesnocancel(
                 "원본 검사조건 적용",
                 "원본 성적서의 체크 항목과 장비번호·측정값을 복사할까요?\n\n"
@@ -1157,16 +1369,6 @@ class NDTReportRunnersMixin:
             if not copy_checks:
                 check_cells = ()
                 condition_cells = {}
-        base_label = re.sub(r'[\\/:*?"<>|]+', "_", rep_no or cust or f"{mode}_Report").strip("_") or f"{mode}_Report"
-        out_path = filedialog.asksaveasfilename(
-            title=f"{mode} 성적서 저장",
-            defaultextension=".xlsx",
-            initialfile=f"{base_label}.xlsx",
-            filetypes=[("Excel 파일", "*.xlsx")],
-        )
-        if not out_path:
-            return True
-
         dwg_vals = list(dict.fromkeys(
             str(it.get("Dwg") or it.get("Line No.") or "").strip()
             for it in final_list
@@ -1185,15 +1387,54 @@ class NDTReportRunnersMixin:
             "item": context.get("item") or (self.gapji_item.get().strip() if hasattr(self, "gapji_item") else ""),
             "material": context.get("material") or (self.gapji_material.get().strip() if hasattr(self, "gapji_material") else ""),
             "dwg": ", ".join(dwg_vals),
-            "thickness": ", ".join(thk_vals),
+            "thickness": ", ".join(thk_vals) or ("N/A" if mode == "MT" else ""),
             "code": context.get("code") if context else catalog_item.get("code_detail") or "",
             "exam_date": self.gapji_exam_date.get().strip() if hasattr(self, "gapji_exam_date") else "",
         }
+        if mode == "MT":
+            try:
+                from site_apps.central.src.aux_equipment import (
+                    mt_report_equipment_choices, registered_mt_equipment_choices, registered_mt_uv_choices,
+                )
+
+                profile_dir = get_profile_data_dir(profile)
+                history_path = os.path.join(profile_dir, "daily_work_history.json") if profile_dir else None
+                app = getattr(self, "central_app", None)
+                equipment_choices = mt_report_equipment_choices(app, final_list, history_path=history_path)
+                reviewed = self._ask_smb_mt_conditions(
+                    template_path, meta, equipment_choices, registered_mt_equipment_choices(app),
+                    registered_mt_uv_choices(app),
+                )
+            except Exception as err:
+                messagebox.showerror("MT 갑지 확인", str(err), parent=self.root)
+                return True
+            if reviewed is None:
+                return True
+            meta, mt_conditions = reviewed
+
+        base_label = re.sub(r'[\\/:*?"<>|]+', "_", meta["report_no"] or meta["customer"] or f"{mode}_Report").strip("_") or f"{mode}_Report"
+        out_path = filedialog.asksaveasfilename(
+            title=f"{mode} 성적서 저장",
+            defaultextension=".xlsx",
+            initialfile=f"{base_label}.xlsx",
+            filetypes=[("Excel 파일", "*.xlsx")],
+        )
+        if not out_path:
+            return True
         try:
             saved = fill_smb_label_template(
                 template_path, out_path, meta=meta, rows=final_list,
-                checked_cells=check_cells, condition_cells=condition_cells,
+                checked_cells=() if mode == "MT" else check_cells,
+                condition_cells=None if mode == "MT" else condition_cells,
+                mt_conditions=mt_conditions,
             )
+            if mode == "MT":
+                self.config["SMB_MT_PHOTO_REPORT_INFO"] = {
+                    key: meta[key] for key in ("customer", "report_no", "exam_date")
+                }
+                if hasattr(self, "photo_inspect_type"):
+                    self.photo_inspect_type.set("MT")
+                    self._on_photo_type_change()
             self.progress['value'] = 100
             self.log(f"✅ {mode} 성적서 저장 완료: {saved}")
             if messagebox.askyesno("성적서 생성 완료", f"{mode} 성적서가 생성되었습니다.\n\n{saved}\n\n지금 파일을 열어볼까요?"):
@@ -1687,6 +1928,73 @@ class NDTReportRunnersMixin:
                 try: os.remove(f)
                 except: pass
 
+    def _run_smb_ks_rt(self, records, template_path):
+        import tkinter as tk
+        from tkinter import filedialog, ttk
+        from site_apps.central.src.services.smb_rt_report import COVER_FIELDS, write_smb_ks_rt_report
+
+        def row_values(*keys):
+            values = []
+            for record in records:
+                value = next((str(record[key]).strip() for key in keys if str(record.get(key) or "").strip()), "")
+                if value and value not in values:
+                    values.append(value)
+            return ", ".join(values)
+
+        defaults = {
+            "customer": self.gapji_customer.get(), "report_no": self.gapji_report_no.get(),
+            "project": self.gapji_project.get(), "item": self.gapji_item.get(),
+            "material": row_values("Mat", "Material") or self.gapji_material.get(),
+            "drawing": row_values("Dwg", "ISO/Dwg"), "thickness": row_values("T", "Thk."),
+            "exam_date": self.gapji_exam_date.get(), "code": row_values("Code", "규격"),
+        }
+        if not defaults["exam_date"]:
+            dates = sorted({str(record.get("Date") or "").strip() for record in records} - {""})
+            if dates:
+                defaults["exam_date"] = dates[0] if len(dates) == 1 else f"{dates[0]}~{dates[-1]}"
+        dialog = tk.Toplevel(self.root)
+        dialog.title("KS RT 갑지 확인 및 수정")
+        dialog.transient(self.root)
+        frame = ttk.Frame(dialog, padding=10)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="촬영조건은 실제 검사 기록을 확인해 입력하세요.").grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 7),
+        )
+        fields = {}
+        for index, (key, (_, label)) in enumerate(COVER_FIELDS.items()):
+            row, col = divmod(index, 2)
+            variable = fields[key] = tk.StringVar(dialog, value=defaults.get(key, ""))
+            ttk.Label(frame, text=label).grid(row=row + 1, column=col * 2, sticky="w", padx=4)
+            ttk.Entry(frame, textvariable=variable, width=27).grid(
+                row=row + 1, column=col * 2 + 1, sticky="ew", padx=4, pady=2,
+            )
+        reviewed = None
+
+        def accept():
+            nonlocal reviewed
+            reviewed = {key: var.get().strip() for key, var in fields.items()}
+            dialog.destroy()
+
+        buttons = ttk.Frame(dialog)
+        buttons.pack(pady=8)
+        ttk.Button(buttons, text="확인", command=accept).pack(side="left", padx=4)
+        ttk.Button(buttons, text="취소", command=dialog.destroy).pack(side="left", padx=4)
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        if reviewed is None:
+            return
+        filename = re.sub(r'[\\/:*?"<>|]+', "_", reviewed["report_no"]).strip(" .") or "RT-KS"
+        output = filedialog.asksaveasfilename(
+            title="KS RT 성적서 저장", parent=self.root, initialfile=f"{filename}.xlsx",
+            defaultextension=".xlsx", filetypes=[("Excel 파일", "*.xlsx")],
+        )
+        if output:
+            saved = write_smb_ks_rt_report(template_path, output, reviewed, records)
+            self.progress["value"] = 100
+            self.log(f"✅ KS RT 성적서 저장 완료: {saved}")
+            messagebox.showinfo("성적서 생성 완료", f"KS RT 성적서를 저장했습니다.\n\n{saved}", parent=self.root)
+
     def _run_rt_process(self, final_list, template_path, mode="RT"):
         """RT 성적서 생성 (1-row-per-data 레이아웃)"""
         # [CRITICAL] Force synchronize UI variables to config before generation
@@ -1697,6 +2005,15 @@ class NDTReportRunnersMixin:
         try:
             keep_vba = os.path.splitext(template_path)[1].lower() == '.xlsm'
             wb = openpyxl.load_workbook(template_path, keep_vba=keep_vba)
+            from site_apps.central.src.services.smb_rt_report import KS_RT_LAYOUT
+            if wb.properties.keywords == KS_RT_LAYOUT:
+                wb.close()
+                from site_apps.central.src.site_profile import get_active_profile
+                if mode == "RT" and get_active_profile().site_type == "smb_general":
+                    self._run_smb_ks_rt(final_list, template_path)
+                else:
+                    messagebox.showwarning("KS RT 양식", "이 양식은 중소업체 프로필의 KS RT 성적서용입니다.")
+                return
             if len(wb.worksheets) < 1:
                 raise ValueError("선택한 템플릿 파일에 시트가 존재하지 않습니다.")
 

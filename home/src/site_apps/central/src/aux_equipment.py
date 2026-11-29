@@ -22,6 +22,113 @@ def restore(app, text=''):
         field.set('; '.join(names(text)))
 
 
+def mt_report_equipment_choices(app, rows, *, history_path=None):
+    """Resolve MT equipment recorded for every selected work date and location."""
+    from pathlib import Path
+
+    def text(value):
+        return str(value).strip() if names(value) else ""
+
+    def day(value):
+        return text(value)[:10]
+
+    usage = getattr(app, "daily_usage_df", None)
+    inventory = getattr(app, "materials_df", None)
+    if usage is None or inventory is None or not rows:
+        return {}
+    requested = set()
+    for row in rows:
+        path = row.get("_source_path")
+        if path and (not history_path or Path(path).resolve() != Path(history_path).resolve()):
+            return {}
+        date = day(row.get("Date"))
+        site = text(row.get("_source_location") or row.get("Site") or row.get("현장명"))
+        if not date or not site:
+            return {}
+        requested.add((date, _equipment_key(site)))
+
+    used = {key: set() for key in requested}
+    for entry in usage.to_dict("records"):
+        key = (day(entry.get("Date")), _equipment_key(text(entry.get("Site"))))
+        if key in used and "MT" in re.findall(r"[A-Z]+", text(entry.get("검사방법")).upper()):
+            if text(entry.get("MaterialID")) != "차량점검":
+                used[key].update(names(entry.get("장비명")))
+    if not all(used.values()):
+        return {}
+
+    aliases = {}
+    for entry in inventory.to_dict("records"):
+        maker, model, serial, name = (text(entry.get(key)) for key in ("제조사", "모델명", "SN", "품목명"))
+        if not (name or model):
+            continue
+        parts = " ".join(dict.fromkeys(part for part in (model, name) if part))
+        label = f"{parts} ({serial})" if serial else parts
+        for alias in (label, parts, name, model, serial, f"{model} ({serial})", f"{name} ({serial})"):
+            if alias:
+                aliases.setdefault(_equipment_key(alias), set()).add((label, maker, model, serial))
+
+    choices = {}
+    unresolved = False
+    for name in sorted(set().union(*used.values())):
+        matches = aliases.get(_equipment_key(name), set())
+        if not matches:
+            unresolved = True
+        for label, maker, model, serial in sorted(matches):
+            display = f"{label} · {maker}" if maker else label
+            choices[display] = {key: value for key, value in zip(("D13", "D14", "D15"), (maker, model, serial)) if value}
+    if unresolved:
+        choices["직접 입력 · 장비 목록에서 확인되지 않은 사용 기록 있음"] = {}
+    return choices
+
+
+def registered_mt_equipment_choices(app):
+    """List active MT instruments from the current profile's inventory."""
+    from site_apps.central.src.method_catalog import row_classification
+
+    inventory = getattr(app, "materials_df", None)
+    if inventory is None:
+        return {}
+    choices = {}
+    for entry in inventory.to_dict("records"):
+        if str(entry.get("Active", 1)).strip().lower() in ("0", "0.0", "false"):
+            continue
+        methods, role = row_classification(entry)
+        if "MT" not in methods or role != "main":
+            continue
+        maker, model, serial, name = (
+            str(entry[key]).strip() if names(entry.get(key)) else ""
+            for key in ("제조사", "모델명", "SN", "품목명")
+        )
+        label = " / ".join(part for part in (maker, model or name, serial) if part)
+        if label:
+            choices[label] = dict(zip(("D13", "D14", "D15"), (maker, model, serial)))
+    return dict(sorted(choices.items()))
+
+
+def registered_mt_uv_choices(app):
+    """List active black lights and exclude UV meters and lux meters."""
+    inventory = getattr(app, "materials_df", None)
+    if inventory is None:
+        return {}
+    choices = {}
+    for entry in inventory.to_dict("records"):
+        if str(entry.get("Active", 1)).strip().lower() in ("0", "0.0", "false"):
+            continue
+        maker, model, serial, name = (
+            str(entry[key]).strip() if names(entry.get(key)) else ""
+            for key in ("제조사", "모델명", "SN", "품목명")
+        )
+        label = f"{name} {model}"
+        if re.search(r"조도계|조도\s*측정|측정기|광도계|METER|RADIOMETER", label, re.I):
+            continue
+        if not re.search(r"자외선|BLACK[\s-]*LIGHT|\bUV[\s-]*(?:LED|LAMP|LIGHT)\b", label, re.I):
+            continue
+        model_serial = " / ".join(part for part in (model or name, serial) if part)
+        display = " / ".join(part for part in (maker, model_serial) if part)
+        choices[display] = {"O17": maker, "O18": model_serial}
+    return dict(sorted(choices.items()))
+
+
 def report_names(records):
     result = []
     for column in ('장비명', '보조장비'):

@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 import os
+from pathlib import Path
 import shutil
 from typing import Any
 
@@ -41,13 +42,32 @@ def _library_paths(profile: SiteProfile | None = None) -> tuple[str, str]:
 
 
 def _load_registry(profile: SiteProfile | None = None) -> dict[str, Any]:
-    registry_path, _ = _library_paths(profile)
+    registry_path, templates_dir = _library_paths(profile)
     if not os.path.isfile(registry_path):
         return {"version": 1, "entries": {}}
     try:
         with open(registry_path, "r", encoding="utf-8") as stream:
             data = json.load(stream)
         if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+            if (profile or get_active_profile()).profile_id == "smb_general":
+                for client, bucket in data["entries"].items():
+                    for entry in bucket.values():
+                        if not isinstance(entry, dict) or not entry.get("path"):
+                            continue
+                        stored = Path(entry["path"])
+                        if stored.is_absolute():
+                            relative = Path(client, entry.get("code") or "", stored.name)
+                            if stored.parts[-len(relative.parts) - 1:] != ("templates", *relative.parts):
+                                continue
+                            candidate = Path(templates_dir, relative)
+                            if not candidate.is_file():
+                                continue
+                        else:
+                            candidate = Path(templates_dir, stored)
+                        if candidate.resolve().is_relative_to(Path(templates_dir).resolve()):
+                            entry["path"] = str(candidate)
+                        elif not stored.is_absolute():
+                            entry["path"] = ""
             return data
     except (OSError, ValueError, TypeError):
         pass
@@ -55,7 +75,18 @@ def _load_registry(profile: SiteProfile | None = None) -> dict[str, Any]:
 
 
 def _save_registry(data: dict[str, Any], profile: SiteProfile | None = None) -> None:
-    registry_path, _ = _library_paths(profile)
+    registry_path, templates_dir = _library_paths(profile)
+    if (profile or get_active_profile()).profile_id == "smb_general":
+        root = Path(templates_dir).resolve()
+        data = {**data, "entries": {
+            client: {mode: dict(entry) for mode, entry in bucket.items()}
+            for client, bucket in data["entries"].items()
+        }}
+        for bucket in data["entries"].values():
+            for entry in bucket.values():
+                path = Path(entry.get("path") or "").resolve()
+                if path.is_relative_to(root):
+                    entry["path"] = path.relative_to(root).as_posix()
     tmp_path = registry_path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as stream:
         json.dump(data, stream, ensure_ascii=False, indent=2)
@@ -81,7 +112,8 @@ def convert_xls_to_xlsx(source_xls_path: str, target_xlsx_path: str) -> str:
         excel = win32com.client.DispatchEx("Excel.Application")
         excel.Visible = False
         excel.DisplayAlerts = False
-        wb = excel.Workbooks.Open(src, ReadOnly=True)
+        excel.AutomationSecurity = 3
+        wb = excel.Workbooks.Open(src, UpdateLinks=0, ReadOnly=True)
         # 51 = xlOpenXMLWorkbook (.xlsx)
         wb.SaveAs(dst, FileFormat=51)
     except Exception as exc:
@@ -111,6 +143,7 @@ def register_template(
     code: str = "",
     description: str = "",
     copy_into_library: bool = True,
+    manual_only: bool = False,
     profile: SiteProfile | None = None,
 ) -> dict[str, Any]:
     mode_up = str(mode or "").strip().upper()
@@ -154,6 +187,8 @@ def register_template(
         "converted_from_xls": converted_from_xls,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
+    if manual_only:
+        entry["manual_only"] = True
     client_bucket[_template_key(mode_up, code)] = entry
     _save_registry(registry, profile)
     return entry
@@ -165,6 +200,7 @@ def resolve_template(
     client_id: str | None = None,
     code: str = "",
     profile: SiteProfile | None = None,
+    include_manual: bool = False,
 ) -> dict[str, Any] | None:
     """Resolve client-specific template first, falling back to profile default template."""
     key_for_mode = _template_key(mode, code)
@@ -179,7 +215,7 @@ def resolve_template(
 
     for key in candidates:
         entry = entries.get(key, {}).get(key_for_mode)
-        if isinstance(entry, dict) and entry.get("path") and os.path.isfile(entry["path"]):
+        if isinstance(entry, dict) and (include_manual or not entry.get("manual_only")) and entry.get("path") and os.path.isfile(entry["path"]):
             return dict(entry)
     return None
 
@@ -190,6 +226,7 @@ def resolve_template_for_client_name(
     *,
     code: str = "",
     profile: SiteProfile | None = None,
+    include_manual: bool = False,
 ) -> dict[str, Any] | None:
     """Resolve template by client display name (via Client Master lookup) with DEFAULT fallback."""
     client_id = None
@@ -204,7 +241,7 @@ def resolve_template_for_client_name(
                     break
         except Exception:
             pass
-    return resolve_template(mode, client_id=client_id, code=code, profile=profile)
+    return resolve_template(mode, client_id=client_id, code=code, profile=profile, include_manual=include_manual)
 
 
 def register_catalog_default_templates(

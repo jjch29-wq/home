@@ -10,6 +10,52 @@ from site_apps.central.src.inspection_batch import commit_plans
 
 
 class AuxiliaryEquipmentTests(unittest.TestCase):
+    def test_uv_choices_exclude_meters_and_leave_intensity_unset(self):
+        from site_apps.central.src.aux_equipment import registered_mt_uv_choices
+
+        inventory = [
+            {"품목명": name, "모델명": model, "제조사": "NAWOO", "SN": serial, "Active": active}
+            for name, model, serial, active in (
+                ("자외선등", "UV-LED", "NW0196", 1),
+                ("자외선 측정기", "UV-METER", "M02", 1),
+                ("Black Light", "BL", "S01", 0),
+                ("조도계", "LX", "L01", 1),
+            )
+        ]
+        choices = registered_mt_uv_choices(SimpleNamespace(materials_df=pd.DataFrame(inventory)))
+        self.assertEqual(choices, {"NAWOO / UV-LED / NW0196": {"O17": "NAWOO", "O18": "UV-LED / NW0196"}})
+
+    def test_registered_mt_choices_keep_serials_distinct_and_exclude_other_equipment(self):
+        from site_apps.central.src.aux_equipment import registered_mt_equipment_choices
+
+        inventory = [
+            {"품목명": "탐상기", "모델명": model, "제조사": "NAWOO", "SN": serial, "Active": active}
+            for model, serial, active in (("MY-2", "001", 1), ("MY-2", "002", 1), ("MY-2", "003", 0), ("MX2", "004", 1))
+        ]
+        choices = registered_mt_equipment_choices(SimpleNamespace(materials_df=pd.DataFrame(inventory)))
+        self.assertEqual(list(choices), ["NAWOO / MY-2 / 001", "NAWOO / MY-2 / 002"])
+        self.assertEqual(choices["NAWOO / MY-2 / 002"]["D15"], "002")
+
+    def test_mt_report_equipment_matches_work_date_and_site(self):
+        from site_apps.central.src.aux_equipment import mt_report_equipment_choices
+
+        app = SimpleNamespace(
+            daily_usage_df=pd.DataFrame([
+                {"Date": "2026-11-29", "Site": "현장 A", "검사방법": "MT", "장비명": "MY-2 (NW4424)"},
+                {"Date": "2026-11-29", "Site": "현장 B", "검사방법": "MT", "장비명": "MY-2 (NW8064)"},
+            ]),
+            materials_df=pd.DataFrame([
+                {"품목명": "탐상기", "모델명": "MY-2", "제조사": "NAWOO", "SN": serial}
+                for serial in ("NW4424", "NW8064")
+            ]),
+        )
+        row = {"Date": "2026-11-29", "_source_location": "현장 A"}
+        choices = mt_report_equipment_choices(app, [row])
+        self.assertEqual(list(choices.values()), [{"D13": "NAWOO", "D14": "MY-2", "D15": "NW4424"}])
+        self.assertEqual(mt_report_equipment_choices(app, [row, {**row, "Date": "2026-11-28"}]), {})
+        app.daily_usage_df.loc[1, "Site"] = "현장 A"
+        self.assertEqual(len(mt_report_equipment_choices(app, [row])), 2)
+
     def test_spelling_aliases_merge_and_existing_checks_follow_canonical_label(self):
         app = SimpleNamespace(
             equipments=['COBRA COBRA Manual Scanner', 'COBRA Manual Scanner',

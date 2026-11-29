@@ -305,7 +305,10 @@ def select_history_rows(parent, mode):
 
     dialog = tk.Toplevel(top_win)
     dialog.title(f'일보 NDT 불러오기 — {mode}')
-    dialog.geometry('1080x540')
+    dialog.geometry(f'{min(1080, dialog.winfo_screenwidth() - 40)}x{min(560, dialog.winfo_screenheight() - 100)}')
+    dialog.minsize(440, 300)
+    dialog.columnconfigure(0, weight=1)
+    dialog.rowconfigure(3, weight=1)
     dialog.transient(top_win)
     result = []
     rows = []
@@ -314,17 +317,18 @@ def select_history_rows(parent, mode):
     path_var = tk.StringVar()
     status_var = tk.StringVar()
     top = ttk.Frame(dialog, padding=10)
-    top.pack(fill='x')
+    top.grid(row=0, column=0, sticky='ew')
     ttk.Label(top, text='사업장').pack(side='left')
     combo = ttk.Combobox(top, textvariable=site_var, values=available_sites, state='readonly', width=36)
     combo.pack(side='left', padx=10)
-    ttk.Label(dialog, textvariable=path_var, wraplength=1030).pack(fill='x', padx=10)
+    path_label = ttk.Label(dialog, textvariable=path_var, wraplength=1030)
+    path_label.grid(row=1, column=0, sticky='ew', padx=10)
     ttk.Label(
         dialog,
         text='미발행 행만 표시합니다. Ctrl/Shift로 여러 행을 선택할 수 있습니다.',
-    ).pack(anchor='w', padx=10, pady=6)
+    ).grid(row=2, column=0, sticky='w', padx=10, pady=6)
     frame = ttk.Frame(dialog)
-    frame.pack(fill='both', expand=True, padx=10)
+    frame.grid(row=3, column=0, sticky='nsew', padx=10)
     smb_columns = uses_smb_result_columns(mode)
     columns = (
         tuple(label for _, label, _ in SMB_RESULT_FIELDS) if smb_columns
@@ -342,9 +346,18 @@ def select_history_rows(parent, mode):
     tree.grid(row=0, column=0, sticky='nsew')
     scroll.grid(row=0, column=1, sticky='ns')
     horizontal.grid(row=1, column=0, sticky='ew')
-    ttk.Label(dialog, textvariable=status_var).pack(anchor='w', padx=10, pady=6)
+    status_label = ttk.Label(dialog, textvariable=status_var)
+    status_label.grid(row=4, column=0, sticky='ew', padx=10, pady=6)
     buttons = ttk.Frame(dialog, padding=10)
-    buttons.pack(fill='x')
+    buttons.grid(row=5, column=0, sticky='ew')
+
+    def resize_labels(event):
+        if event.widget is dialog:
+            width = max(100, event.width - 20)
+            path_label.configure(wraplength=width)
+            status_label.configure(wraplength=width)
+
+    dialog.bind('<Configure>', resize_labels)
 
     def close_dialog():
         try:
@@ -412,6 +425,7 @@ def select_history_rows(parent, mode):
     import_button.pack(side='right', padx=5)
     combo.bind('<<ComboboxSelected>>', reload_rows)
     tree.bind('<<TreeviewSelect>>', selection_changed)
+    tree.bind('<Return>', lambda _event: accept())
     dialog.bind('<Escape>', lambda _event: close_dialog())
     dialog.protocol('WM_DELETE_WINDOW', close_dialog)
     dialog.grab_set()

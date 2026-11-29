@@ -729,6 +729,7 @@ def scan_report_archive(
                 "report_prefix": entry.get("report_prefix", ""),
                 "latest_date": dt,
                 "latest_report_no": entry.get("report_no", ""),
+                "latest_report_path": entry.get("source_file", "") if entry.get("from_report") else "",
                 "count": 1,
             }
         else:
@@ -750,6 +751,7 @@ def scan_report_archive(
                 existing["latest_date"] = dt
                 if entry.get("report_no"):
                     existing["latest_report_no"] = entry["report_no"]
+                    existing["latest_report_path"] = entry.get("source_file", "") if entry.get("from_report") else ""
         _remember_item_specs(item_buckets[ikey], entry)
 
     # Detect top-level structure: corp folders (서울검사/인스펙트) vs flat client folders
@@ -989,6 +991,7 @@ def merge_report_catalogs(
                 ex["latest_date"] = new_dt
                 if it.get("latest_report_no"):
                     ex["latest_report_no"] = it["latest_report_no"]
+                    ex["latest_report_path"] = it.get("latest_report_path", "")
             ex_cnt = int(ex.get("count") or 0)
             in_cnt = int(it.get("count") or 0)
             ex["count"] = max(ex_cnt, in_cnt) if is_rescan_same_root else (ex_cnt + in_cnt)
@@ -1120,6 +1123,7 @@ def scan_single_client_archive(
                             "report_prefix": cover.get("report_prefix", ""),
                             "latest_date": cover.get("issue_date", ""),
                             "latest_report_no": cover.get("report_no", ""),
+                            "latest_report_path": str(fpath),
                             "count": 1,
                         }
                     else:
@@ -1233,6 +1237,30 @@ def search_catalog_items(
                 continue
         matched.append(item)
     return matched
+
+
+def report_catalog_match_score(item, context, source_item=None):
+    def normalized(value):
+        return "".join(str(value or "").casefold().split())
+
+    if not context or any(
+        normalized(item.get(key)) != normalized(context.get(field))
+        for key, field in (("client", "업체"), ("method", "검사방법"), ("item_name", "품명"))
+    ):
+        return (0, 0, 0, 0)
+    ident = normalized(context.get("Joint No."))
+    details = sum(
+        bool(normalized(context.get(field)))
+        and normalized(context.get(field)) == normalized(item.get(key))
+        for key, field in (("dwg_no", "라인번호"), ("material", "재질"), ("size", "관경"))
+    )
+    standard = normalized(context.get("규격"))
+    return (
+        2 if item == source_item else 1,
+        int(bool(ident) and ident in {normalized(value) for value in item.get("ident_nos") or ()}),
+        int(bool(standard) and standard == normalized(item.get("code_detail") or item.get("standard"))),
+        details,
+    )
 
 
 def _matching_report_items(catalog: dict[str, Any], client: str, method: str):

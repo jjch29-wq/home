@@ -1606,6 +1606,7 @@ class ReportExtractionMixin:
                 new_row = {k: "" for k in keys_attr}
                 new_row['_source_site'] = r['_source_site']
                 new_row['_source_path'] = r['_source_path']
+                new_row['_source_location'] = r.get('_source_location', '')
                 new_row['_source_id'] = r.get('_source_id')
                 new_row['_source_contractor'] = r.get('업체', '')
                 new_row['_source_tested_length'] = r.get('검사길이', '') or r.get(mode, '')
@@ -3078,7 +3079,10 @@ class ReportExtractionMixin:
             from site_apps.central.src.services.template_library import resolve_template_for_client_name
 
             code = str(catalog_item.get("standard") or "").strip().upper()
-            entry = resolve_template_for_client_name(mode, catalog_item.get("client"), code=code, profile=profile) if code else None
+            entry = resolve_template_for_client_name(
+                mode, catalog_item.get("client"), code=code, profile=profile,
+                include_manual=profile.site_type == "smb_general" and mode == "RT" and code == "KS",
+            ) if code else None
             if entry:
                 template_path = entry["path"]
             else:
@@ -3101,6 +3105,8 @@ class ReportExtractionMixin:
 
             if not profile.is_central and mode != "KOGAS":
                 entry = resolve_template(mode, profile=profile)
+                if not entry and profile.site_type == "smb_general" and mode == "RT":
+                    entry = resolve_template("RT", code="KS", profile=profile, include_manual=True)
                 if entry:
                     template_path = entry["path"]
                     template_var.set(template_path)
@@ -3150,7 +3156,10 @@ class ReportExtractionMixin:
             from site_apps.central.src.services.template_library import resolve_template_for_client_name
 
             try:
-                smb_context = smb_report_context(final_list, mode, load_report_catalog(profile), catalog_item)
+                smb_context = smb_report_context(
+                    final_list, mode, load_report_catalog(profile), catalog_item,
+                    customer_hint=self.gapji_customer.get() if hasattr(self, "gapji_customer") else "",
+                )
             except ValueError as exc:
                 messagebox.showwarning("성적서 데이터 확인", str(exc))
                 return
@@ -3158,9 +3167,6 @@ class ReportExtractionMixin:
             entry = resolve_template_for_client_name(mode, smb_context["client"], code=code, profile=profile) if code else None
             if entry:
                 template_path = entry["path"]
-                if str(entry.get("source_check_code") or "").casefold() == smb_context["code"].casefold():
-                    smb_context["source_check_cells"] = entry.get("source_check_cells") or ()
-                    smb_context["source_condition_cells"] = entry.get("source_condition_cells") or {}
             elif code or smb_context["code"] or any(row.get("_source_id") for row in final_list):
                 detail = smb_context["code"] or code or "원본 코드 미확인"
                 if not messagebox.askokcancel(
@@ -3210,8 +3216,15 @@ class ReportExtractionMixin:
         """Pick a client/item entry from the scanned report catalog and auto-fill Gapji fields."""
         from site_apps.central.src.services.report_catalog_service import (
             load_report_catalog,
+            report_catalog_match_score,
             search_catalog_items,
         )
+
+        central_app = getattr(self, "central_app", None)
+        work_log = getattr(central_app, "tab_daily_work_log", None)
+        context, source_item = {}, None
+        if work_log is not None and getattr(getattr(central_app, "site_profile", None), "site_type", None) == "smb_general":
+            context, source_item = work_log.report_catalog_context(mode)
 
         catalog = load_report_catalog()
         if not catalog.get("items"):
@@ -3236,7 +3249,7 @@ class ReportExtractionMixin:
             if str(it.get("client") or "").strip()
         })
         ttk.Label(top, text="거래처:").pack(side="left")
-        c_var = tk.StringVar(value=client or "전체")
+        c_var = tk.StringVar(value=client or context.get("업체") or "전체")
         ttk.Combobox(top, textvariable=c_var, values=client_choices, width=18).pack(side="left", padx=(4, 10))
         ttk.Label(top, text="검색:").pack(side="left")
         q_var = tk.StringVar()
@@ -3286,6 +3299,9 @@ class ReportExtractionMixin:
                 method=method_filter,
                 only_from_report=not include_ledger_var.get(),
             )
+            if context:
+                scores = {id(item): report_catalog_match_score(item, context, source_item) for item in found}
+                found.sort(key=lambda item: scores[id(item)], reverse=True)
             matched_rows.extend(found[:400])
             for idx, it in enumerate(matched_rows):
                 tree.insert(
@@ -3305,6 +3321,12 @@ class ReportExtractionMixin:
                     ),
                 )
             status_var.set(f"표시 {len(matched_rows)}건 / 전체 검색 {len(found)}건 (더블클릭으로 갑지 적용)")
+            if context and found:
+                best = scores[id(found[0])]
+                if best[0] and (len(found) == 1 or best > scores[id(found[1])]):
+                    tree.selection_set("0")
+                    tree.focus("0")
+                    tree.see("0")
 
         def apply_selected(_event=None):
             sel = tree.selection()

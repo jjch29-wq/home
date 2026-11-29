@@ -592,21 +592,37 @@ class PhotoLogMixin:
         return result['photos']
 
     def _import_daily_work_photos(self):
-        """검사일자/검사종류에 맞는 중앙지사 작업일보 사진을 추가한다."""
+        """현재 프로필의 작업일보에서 검사종류에 맞는 사진을 추가한다."""
+        from site_apps.central.src.site_profile import get_active_profile
+        from site_apps.central.src.data_sync import get_history_path
+
+        profile = get_active_profile()
         inspect_date = self.photo_inspect_date.get().strip()
+        preferred_date = inspect_date
         try:
-            datetime.datetime.strptime(inspect_date, "%Y-%m-%d")
+            parts = inspect_date.split("~") if profile.site_type == "smb_general" else [inspect_date]
+            preferred_date = parts[0].strip()
+            start = datetime.date.fromisoformat(preferred_date)
+            if preferred_date != start.isoformat() or len(parts) > 2:
+                raise ValueError
+            if len(parts) == 2:
+                end_text = parts[1].strip()
+                if len(end_text) == 5:
+                    end_text = f"{start.year}-{end_text}"
+                if datetime.date.fromisoformat(end_text) < start:
+                    raise ValueError
         except ValueError:
+            date_format = "YYYY-MM-DD 또는 YYYY-MM-DD~MM-DD" if profile.site_type == "smb_general" else "YYYY-MM-DD"
             messagebox.showwarning(
-                "날짜 확인", "검사 일자를 YYYY-MM-DD 형식으로 입력하세요."
+                "날짜 확인", f"검사 일자를 {date_format} 형식으로 입력하세요."
             )
             return
 
-        history_path = self._central_daily_history_path()
+        history_path = self._central_daily_history_path() if profile.is_central else get_history_path()
         if not history_path or not os.path.isfile(history_path):
             messagebox.showwarning(
                 "작업일보 없음",
-                "중앙지사 작업일보 저장 파일을 찾을 수 없습니다.\n"
+                "현재 프로필의 작업일보 저장 파일을 찾을 수 없습니다.\n"
                 f"확인 경로: {history_path or '(경로 확인 실패)'}",
             )
             return
@@ -622,7 +638,7 @@ class PhotoLogMixin:
 
         inspect_type = self.photo_inspect_type.get().strip().upper()
         matching_photos = self._select_daily_work_photos(
-            history, inspect_type, inspect_date
+            history, inspect_type, preferred_date
         )
         if not matching_photos:
             return
@@ -649,6 +665,11 @@ class PhotoLogMixin:
             else:
                 image_path = os.path.normpath(os.path.join(history_dir, stored_path))
             image_path = os.path.abspath(image_path)
+            if not profile.is_central and not Path(image_path).resolve().is_relative_to(
+                (Path(history_dir) / "process_photos").resolve()
+            ):
+                missing_files.append(os.path.basename(image_path) or stored_path)
+                continue
             metadata_key = self._photo_metadata_key(image_path)
 
             if not os.path.isfile(image_path):

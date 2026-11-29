@@ -1018,6 +1018,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             
             # Update self.config and UI variables
             for key, value in t_config.items():
+                if self._is_local_template_setting(key, mode):
+                    continue
                 self.config[key] = value
                 if key in self.setting_vars:
                     self.setting_vars[key].set(str(value))
@@ -1046,6 +1048,15 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
 
         except Exception as e:
             self.log(f"[ERROR] 템플릿 전용 설정 로드 실패: {e}")
+
+    @staticmethod
+    def _is_local_template_setting(key, mode):
+        from site_apps.central.src.site_profile import get_active_profile_id
+
+        return (
+            key in (f"{mode}_TEMPLATE_PATH", f"{mode}_LAST_SAVE_DIR")
+            and get_active_profile_id() == "smb_general"
+        )
 
     def save_template_specific_config(self, mode="RT"):
         """현재 설정을 선택된 템플릿 전용 JSON 파일로 저장"""
@@ -1102,7 +1113,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             keys_to_save += [k for k in self.config.keys() if k.startswith("PMI_COL_") or k.startswith("PMI_NAME_")]
 
         # Build template-specific dict
-        t_data = {k: self.config[k] for k in keys_to_save if k in self.config}
+        t_data = {k: self.config[k] for k in keys_to_save
+                  if k in self.config and not self._is_local_template_setting(k, mode)}
         
         try:
             with open(config_path, 'w', encoding='utf-8') as f:
@@ -1160,7 +1172,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             keys_to_save += [k for k in self.config.keys() if k.startswith("PMI_COL_") or k.startswith("PMI_NAME_")]
 
         # Build template-specific dict
-        t_data = {k: self.config[k] for k in keys_to_save if k in self.config}
+        t_data = {k: self.config[k] for k in keys_to_save
+                  if k in self.config and not self._is_local_template_setting(k, mode)}
         
         try:
             with open(config_path, 'w', encoding='utf-8') as f:
@@ -1851,9 +1864,14 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         """사진대장에서 선택한 검사방법의 저장정보를 불러온다."""
         if not hasattr(self, 'photo_orderer'):
             return
-        self.photo_orderer.set("한국지역난방공사 중앙지사")
+        from site_apps.central.src.site_profile import get_active_profile
+
+        profile = get_active_profile()
         mode = self.photo_inspect_type.get().strip().upper()
         info = getattr(self, 'report_info_by_mode', {}).get(mode)
+        if profile.site_type == "smb_general" and mode == "MT":
+            info = self.config.get("SMB_MT_PHOTO_REPORT_INFO") or info
+        self.photo_orderer.set("한국지역난방공사 중앙지사" if profile.is_central else (info or {}).get("customer", ""))
         if info:
             report_no = info['report_no'].strip()
             self.photo_report_no.set(f"Photo {report_no}" if report_no else "")

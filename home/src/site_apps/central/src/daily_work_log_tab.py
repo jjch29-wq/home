@@ -4019,6 +4019,43 @@ class DailyWorkLogTab(ttk.Frame):
             return
         messagebox.showinfo("UT 성적서 저장", f"검토용 초안을 저장했습니다.\n{output}", parent=self)
 
+    def report_catalog_context(self, mode):
+        self._commit_active_cell_editor()
+        fields = ('업체', '검사방법', '품명', 'Joint No.', '라인번호', '재질', '관경', '규격')
+        candidates = [
+            (row, tuple(row[field].get().strip() for field in fields))
+            for row in self.ndt_grid_entries
+            if row['검사방법'].get().strip().upper() == mode
+            and row['업체'].get().strip() and row['품명'].get().strip()
+        ]
+        current = getattr(self, 'selected_ndt_row', None)
+        checked = {
+            id(row) for row, selected in zip(self.ndt_grid_entries, self.ndt_selection_vars)
+            if selected.get()
+        }
+        recent_date, recent_rows = getattr(self, '_recent_catalog_rows', (None, {}))
+        if recent_date != self.date_entry.get():
+            recent_rows = {}
+        sources_by_row = {
+            id(row): recent_rows[id(row)][1]
+            for row, values in candidates
+            if id(row) in recent_rows and recent_rows[id(row)][0] == values[:5]
+        }
+        if checked:
+            candidates = [(row, values) for row, values in candidates if id(row) in checked]
+        else:
+            focused = [(row, values) for row, values in candidates if row is current]
+            recent = [(row, values) for row, values in candidates if id(row) in sources_by_row]
+            candidates = focused or recent or candidates
+        contexts = {values for _, values in candidates}
+        if len(contexts) != 1:
+            sources = [sources_by_row.get(id(row)) for row, _ in candidates]
+            if not sources or not sources[0] or any(source != sources[0] for source in sources):
+                return {}, None
+        row, values = candidates[0]
+        context = dict(zip(fields, values))
+        return context, sources_by_row.get(id(row))
+
     def _fill_row_from_catalog(self):
         """Open scanned report catalog and fill an empty (or selected) SMB result row."""
         from site_apps.central.src.services.report_catalog_service import (
@@ -4142,27 +4179,9 @@ class DailyWorkLogTab(ttk.Frame):
                     ),
                 )
 
-        def apply_selected(_event=None):
-            sel = tree.selection()
-            if not sel:
-                return
-            item = matched_rows[int(sel[0])]
+        def fill_rows(item, fill_idents):
             self._commit_active_cell_editor()
-
-            idents = list(item.get("ident_nos") or [])
-            fill_idents = [idents[0]] if len(idents) == 1 else ([item.get("dwg_no", "")] if not idents else None)
-            if fill_idents is None:
-                if messagebox.askyesno(
-                    "확인번호 일괄 채우기",
-                    f"이 품목에 과거 확인번호 {len(idents)}건이 있습니다.\n"
-                    f"({', '.join(idents[:4])}{' ...' if len(idents) > 4 else ''})\n\n"
-                    f"{len(idents)}개 행을 모두 채울까요?\n(아니오 선택 시 대표 1행만 채웁니다.)",
-                    parent=win,
-                ):
-                    fill_idents = idents
-                else:
-                    fill_idents = [idents[0]]
-
+            recent_rows = {}
             for ident_val in fill_idents:
                 target_idx = None
                 for idx, row in enumerate(self.ndt_grid_entries):
@@ -4189,8 +4208,55 @@ class DailyWorkLogTab(ttk.Frame):
                 for col, val in mapping.items():
                     if col in row and val:
                         row[col].set(val)
+                identity = tuple(row[field].get().strip() for field in
+                                 ('업체', '검사방법', '품명', 'Joint No.', '라인번호'))
+                recent_rows[id(row)] = (identity, item)
+            self._recent_catalog_rows = (self.date_entry.get(), recent_rows)
             self._mark_dirty()
             win.destroy()
+
+        def apply_selected(_event=None):
+            sel = tree.selection()
+            if not sel:
+                return
+            item = matched_rows[int(sel[0])]
+            idents = list(item.get("ident_nos") or [])
+            if len(idents) <= 1:
+                fill_rows(item, idents or [item.get("dwg_no", "")])
+                return
+
+            picker = tk.Toplevel(win)
+            picker.title("카탈로그 확인번호 선택")
+            picker.transient(win)
+            body = ttk.Frame(picker, padding=10)
+            body.pack(fill="both", expand=True)
+            ttk.Label(
+                body,
+                text=f"{item.get('item_name', '')} · 확인번호 {len(idents)}개 (Ctrl/Shift로 여러 개 선택)",
+            ).pack(anchor="w", pady=(0, 6))
+            list_frame = ttk.Frame(body)
+            list_frame.pack(fill="both", expand=True)
+            choices = tk.Listbox(list_frame, selectmode="extended", exportselection=False, width=54)
+            scroll = ttk.Scrollbar(list_frame, orient="vertical", command=choices.yview)
+            choices.configure(yscrollcommand=scroll.set)
+            choices.pack(side="left", fill="both", expand=True)
+            scroll.pack(side="right", fill="y")
+            choices.insert(tk.END, *idents)
+
+            def fill_selected_identifiers(_event=None):
+                selected = [idents[index] for index in choices.curselection()]
+                if selected:
+                    fill_rows(item, selected)
+
+            actions = ttk.Frame(body)
+            actions.pack(fill="x", pady=(8, 0))
+            ttk.Button(actions, text="전체 선택", command=lambda: choices.selection_set(0, tk.END)).pack(side="left")
+            ttk.Button(actions, text="취소", command=picker.destroy).pack(side="right")
+            ttk.Button(actions, text="선택한 확인번호 채우기", command=fill_selected_identifiers).pack(side="right", padx=4)
+            choices.bind("<Double-1>", fill_selected_identifiers)
+            picker.bind("<Escape>", lambda _event: picker.destroy())
+            picker.grab_set()
+            choices.focus_set()
 
         btns = ttk.Frame(win, padding=(8, 4, 8, 8))
         btns.pack(fill="x")

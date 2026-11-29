@@ -6,17 +6,20 @@ Never inserts scanned signatures.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import openpyxl
+from openpyxl.styles import Side
+from openpyxl.utils.cell import range_boundaries
 
 
-def smb_report_context(rows, mode, catalog, selected_item=None):
+def smb_report_context(rows, mode, catalog, selected_item=None, *, customer_hint=""):
     """Resolve cover and template identity from the rows actually selected for output."""
     from site_apps.central.src.services.report_catalog_service import _extract_standard_from_text
 
@@ -60,11 +63,31 @@ def smb_report_context(rows, mode, catalog, selected_item=None):
         choices = {str(item[field]).strip() for item in matching if item.get(field)}
         return next(iter(choices)) if len(choices) == 1 else ""
 
+    identifiers = values("Joint", "Joint No.", "품번/확인번호")
+    reference_item = selected if selected.get("from_report") else {}
+    if not reference_item:
+        def customer_key(value):
+            value = str(value or "").replace("㈜", "").replace("(주)", "").replace("주식회사", "")
+            return re.sub(r"\s+", "", value).casefold()
+
+        customer = customer_key(customer_hint)
+        same_customer = [
+            item for item in matching if customer and customer_key(item.get("customer")) == customer
+        ]
+        candidates = same_customer or matching
+        if len(candidates) == 1:
+            reference_item = candidates[0]
+    roots = catalog.get("source_roots") or []
+    mt_reference = None
+    if mode == "MT" and (reference_item or (company and identifiers and roots)):
+        mt_reference = ({**reference_item, "client": company}, roots, identifiers)
+
     return {
         "client": company, "standard": code, "code": detail,
         "customer": confirmed("customer"), "project": confirmed("project_name"),
         "item": name or (", ".join(names) if names else confirmed("item_name")),
         "material": ", ".join(values("Material", "Mat")) or confirmed("material"),
+        "mt_reference": mt_reference,
     }
 
 
@@ -140,7 +163,14 @@ def _result_table(ws):
     if "확인번호" in re.sub(r"\s+", "", _cell_text(ws, start, ident)):
         start += 1
     end = start + 7
-    for row in range(start, min(ws.max_row, start + 20) + 1):
+    scan_end = min(ws.max_row, start + 20)
+    if ws.print_area:
+        try:
+            _, _, _, last_print_row = range_boundaries(ws.print_area.rsplit("!", 1)[-1])
+            scan_end = min(ws.max_row, max(scan_end, last_print_row or 0))
+        except ValueError:
+            pass
+    for row in range(start, scan_end + 1):
         line = " ".join(_cell_text(ws, row, col) for col in range(1, ws.max_column + 1))
         if any(label in line for label in ("Sketch", "Examined by", "검사자", "시         험")):
             end = row - 1
@@ -167,6 +197,34 @@ def _write_result_page(ws, table, rows):
             _safe_write(ws, row, interpretation, note)
     if interpretation and start + len(rows) <= end:
         _safe_write(ws, start + len(rows), interpretation, "- 이   하  여  백 -")
+
+
+def _connect_mt_result_borders(ws, table):
+    """Continue the MT result header's vertical dividers through each result row."""
+    start, end, ident, acc, rej, interpretation = table
+    if not all((ident, acc, rej, interpretation)):
+        return
+    if not _find_label_pos(ws, ("REPORTOFMAGNETICPARTICLEEXAMINATION",), max_row=5):
+        return
+    header = next((row for row in (start - 2, start - 1)
+                   if _cell_text(ws, row, acc).casefold() == "acc"), None)
+    if header is None:
+        return
+    class_col = next((cell.column for cell in ws[header] if str(cell.value or "").strip().casefold() == "class"), None)
+    remarks = next((cell.column for cell in ws[header] if str(cell.value or "").strip().casefold() == "remarks"), None)
+    if not class_col or not remarks:
+        return
+
+    divider = Side(style="thin", color="000000")
+    for boundary in (acc, rej, class_col, interpretation, remarks):
+        for row in range(start, end + 1):
+            for col, edge in ((boundary - 1, "right"), (boundary, "left")):
+                # Excel and openpyxl derive a merged range's edge from its anchor.
+                for r, c in {(row, col), _top_left_coord(ws, row, col)}:
+                    cell = ws.cell(r, c)
+                    border = copy(cell.border)
+                    setattr(border, edge, divider)
+                    cell.border = border
 
 
 def _copy_result_page(wb, cover, page_number):
@@ -202,6 +260,279 @@ def _number_pages(wb):
             break
 
 
+def registered_mt_photos(rows, history_path):
+    """Resolve only the selected MT rows' photos inside the active profile."""
+    if not history_path:
+        return []
+    history_path = Path(history_path).resolve()
+    if not history_path.is_file():
+        return []
+    photo_root = (history_path.parent / "process_photos").resolve()
+    with history_path.open(encoding="utf-8-sig") as stream:
+        history = json.load(stream)
+
+    def key(line, joint):
+        line = _mt_identifier(line or "")
+        return ("" if line in ("n/a", "na", "-") else line, _mt_identifier(joint or ""))
+
+    found = {}
+    for row in rows:
+        source = row.get("_source_path")
+        if source and Path(source).resolve() != history_path:
+            continue
+        date = str(row.get("Date") or "")[:10]
+        selected_key = key(row.get("Dwg") or row.get("Line No."), row.get("Joint") or row.get("Joint No."))
+        if not date or not selected_key[1]:
+            continue
+        for photo in history.get(date, {}).get("process_photos", []):
+            if str(photo.get("process", "")).strip().upper() != "MT":
+                continue
+            if key(photo.get("line_no"), photo.get("joint_no")) != selected_key:
+                continue
+            path = (history_path.parent / str(photo.get("file_path") or "")).resolve()
+            if path.is_relative_to(photo_root / date) and path.is_file():
+                found[path] = None
+    return list(found)
+
+
+def _attach_mt_photo_pages(wb, photos, source_indices, meta):
+    from openpyxl.drawing.image import Image
+
+    photo_sheet = next((page for page in wb.worksheets[1:]
+                        if any(str(area) == "A8:X42" for area in page.merged_cells.ranges)), None)
+    if photo_sheet is None:
+        raise ValueError("이 MT 양식에서 공정사진을 넣을 사진 페이지를 찾을 수 없습니다.")
+    pages = [photo_sheet]
+    for index in range(1, len(photos)):
+        page = _copy_result_page(wb, photo_sheet, len(wb.worksheets) + 1)
+        page.title = f"공정사진 {index + 1}"
+        source_indices[page] = source_indices[photo_sheet]
+        pages.append(page)
+    for page, path in zip(pages, photos):
+        image = Image(path)
+        height = sum(page.row_dimensions[row].height or page.sheet_format.defaultRowHeight
+                     for row in range(9, 41)) * 96 / 72
+        scale = min(560 / image.width, height / image.height, 1)
+        image.width *= scale
+        image.height *= scale
+        page.add_image(image, "B9")
+        report_label = _find_label_pos(page, ("ReportNo", "보고서번호"), max_row=10)
+        if report_label and meta.get("report_no"):
+            _write_below_or_right(page, *report_label, meta["report_no"], prefer_right=True)
+    _number_pages(wb)
+
+
+def mt_condition_fields(ws):
+    """Read the inspection controls from the MT cover, above the result table."""
+    checks = []
+    for row in ws.iter_rows(min_row=12, max_row=26):
+        for cell in row:
+            value = cell.value
+            if not isinstance(value, str) or not re.search("[□■]", value):
+                continue
+            for index, match in enumerate(re.finditer(r"([□■])([^□■]*)", value)):
+                label = match[2].strip()
+                if not label and value.strip() in ("□", "■"):
+                    label = _cell_text(ws, cell.row, cell.column + 1)
+                if label:
+                    checks.append((cell.coordinate, index, label, match[1] == "■"))
+    equipment = {}
+    for row, keyword, label in (
+        (13, "Maker", "장비 제조사"),
+        (14, "Model", "장비 형식"),
+        (15, "Sr.", "장비 일련번호"),
+    ):
+        if _cell_text(ws, row, 2).startswith(keyword):
+            r, c = _top_left_coord(ws, row, 4)
+            if (r, c) == (row, 4):
+                equipment[f"D{row}"] = (label, _cell_text(ws, row, 4))
+    if _cell_text(ws, 16, 12).casefold().startswith("black light"):
+        for row, keyword, label in (
+            (17, "maker", "자외선등 제조사"),
+            (18, "model", "자외선등 형식"),
+            (19, "intensity", "자외선등 강도"),
+        ):
+            if (
+                _cell_text(ws, row, 12).casefold().startswith(keyword)
+                and _top_left_coord(ws, row, 15) == (row, 15)
+            ):
+                equipment[f"O{row}"] = (label, _cell_text(ws, row, 15))
+    for row, col, heading, label in (
+        (11, 10, "surface condition", "표면상태"),
+        (21, 2, "surface temp", "표면온도"),
+        (21, 7, "magnetization spacing", "자화간격"),
+        (21, 14, "magnetizing current", "자화전류 (Amp)"),
+        (24, 10, "lifting power", "자화력"),
+        (26, 10, "light intensity", "조도 (lx)"),
+    ):
+        if (
+            _cell_text(ws, row - 1, col).casefold().startswith(heading)
+            and _top_left_coord(ws, row, col) == (row, col)
+        ):
+            cell = ws.cell(row, col)
+            equipment[cell.coordinate] = (label, _cell_text(ws, row, col))
+    lift_unit = _cell_text(ws, 24, 14)
+    if "J24" in equipment and _top_left_coord(ws, 24, 14) == (24, 14) and lift_unit.casefold() in ("kg", "lb", "lbs"):
+        equipment["N24"] = ("자화력 단위", lift_unit)
+    light_unit = _cell_text(ws, 26, 14)
+    if (
+        "J26" in equipment
+        and _top_left_coord(ws, 26, 14) == (26, 14)
+        and re.fullmatch(r"(?:lx|㏓)\s*(?:이하|이상|미만|초과)?", light_unit, re.I)
+    ):
+        equipment["N26"] = ("조도 단위·조건", light_unit)
+    return checks, equipment
+
+
+def mt_reference_conditions(reference, checks, equipment):
+    """Find the catalog's source and read compatible inspection values."""
+    from site_apps.central.src.services.report_catalog_service import parse_report_cover
+
+    item, roots, *selection = reference
+    identifiers = {_mt_identifier(value) for value in (selection[0] if selection else ())}
+
+    def client_reports():
+        paths = set()
+        client = item.get("client")
+        if not client:
+            return paths
+        for root in map(Path, roots):
+            folders = {root / client}
+            corp = item.get("corp")
+            if corp:
+                folders.add(root / corp / client)
+            elif root.is_dir():
+                folders.update(folder / client for folder in root.iterdir() if folder.is_dir())
+            for folder in folders:
+                if folder.is_dir():
+                    paths.update(
+                        candidate.resolve() for candidate in folder.rglob("*")
+                        if candidate.suffix.lower() in (".xls", ".xlsx", ".xlsm")
+                        and not candidate.name.startswith("~$")
+                    )
+        return paths
+
+    path = Path(item.get("latest_report_path") or "")
+    if identifiers:
+        paths = client_reports()
+        preferred = set()
+        if path.is_file():
+            preferred.add(path.resolve())
+        else:
+            number = _mt_report_number(item.get("latest_report_no") or "")
+            if number:
+                preferred = {
+                    candidate for candidate in paths
+                    if re.search(re.escape(number) + r"(?!\d)", _mt_report_number(candidate.stem))
+                }
+        if preferred:
+            preferred_matches = [
+                match for candidate in sorted(preferred)
+                for match in _mt_conditions_from_file(candidate, checks, equipment, identifiers)
+                if match[0] or match[1]
+            ]
+            if preferred_matches:
+                if all(match == preferred_matches[0] for match in preferred_matches):
+                    return preferred_matches[0]
+                return {}, {}
+        matches = []
+        for candidate in sorted(paths - preferred):
+            try:
+                matches.extend(_mt_conditions_from_file(candidate, checks, equipment, identifiers))
+            except Exception:
+                continue
+        if matches and all(match == matches[0] for match in matches):
+            return matches[0]
+        return {}, {}
+
+    if not path.is_file():
+        number = _mt_report_number(item.get("latest_report_no") or "")
+        if not number:
+            return {}, {}
+        matches = set()
+        candidates = set()
+        for candidate in client_reports():
+            filename = _mt_report_number(candidate.stem)
+            if filename == number:
+                matches.add(candidate)
+            elif number in filename:
+                candidates.add(candidate)
+        if not matches:
+            for candidate in candidates:
+                try:
+                    cover = parse_report_cover(candidate, corp_name=item.get("corp", ""), client_name=item["client"])
+                except Exception:
+                    continue
+                if cover and _mt_report_number(cover.get("report_no")) == number:
+                    matches.add(candidate)
+        if len(matches) != 1:
+            return {}, {}
+        path = matches.pop()
+
+    results = _mt_conditions_from_file(path, checks, equipment)
+    try:
+        return next(results, ({}, {}))
+    finally:
+        results.close()
+
+
+def _mt_report_number(value):
+    return re.sub(r"[^\w]|_", "", str(value)).casefold()
+
+
+def _mt_identifier(value):
+    return re.sub(r"\s+", "", str(value).replace("–", "-").replace("—", "-")).casefold()
+
+
+def _mt_conditions_from_file(path, checks, equipment, identifiers=()):
+    from site_apps.central.src.services.report_catalog_service import _iter_workbook_rows, _xlrd
+
+    if path.suffix.lower() == ".xls" and _xlrd is None:
+        from site_apps.central.src.services.template_library import convert_xls_to_xlsx
+
+        with TemporaryDirectory() as directory:
+            converted = Path(directory, "reference.xlsx")
+            convert_xls_to_xlsx(str(path), str(converted))
+            yield from _mt_conditions_from_file(converted, checks, equipment, identifiers)
+        return
+
+    rows = _iter_workbook_rows(path, max_rows=44 if identifiers else 26, max_cols=40)
+    try:
+        for page in rows:
+            if not any("MAGNETIC PARTICLE EXAMINATION" in str(value).upper()
+                       for row in page[:5] for value in row):
+                continue
+            if identifiers:
+                found = {
+                    _mt_identifier(value)
+                    for row in page[27:] for value in row[:5] if value is not None
+                }
+                if not identifiers.issubset(found):
+                    continue
+            with_workbook = openpyxl.Workbook()
+            try:
+                sheet = with_workbook.active
+                for row in page[:26]:
+                    sheet.append(row)
+                source_checks, source_equipment = mt_condition_fields(sheet)
+            finally:
+                with_workbook.close()
+
+            def label_key(label):
+                return re.sub(r"\s+", "", re.sub(r"^([AB]형)\s.*$", r"\1", label)).casefold()
+
+            lookup = {(address, index, label_key(label)): state
+                      for address, index, label, state in source_checks}
+            yield (
+                {(address, index): lookup[address, index, label_key(label)]
+                 for address, index, label, _ in checks if (address, index, label_key(label)) in lookup},
+                {address: value for address, (label, value) in source_equipment.items()
+                 if address in equipment and equipment[address][0] == label},
+            )
+    finally:
+        rows.close()
+
+
 def fill_smb_label_template(
     template_path: str,
     output_path: str,
@@ -210,11 +541,28 @@ def fill_smb_label_template(
     rows: list[dict[str, Any]],
     checked_cells=(),
     condition_cells: dict[str, str | int | float] | None = None,
+    mt_conditions=None,
+    photos=(),
 ) -> str:
     """Fill a Seoul Inspection / Inspect MT or PT .xlsx template by label detection."""
     keep_vba = os.path.splitext(template_path)[1].lower() == ".xlsm"
     wb = openpyxl.load_workbook(template_path, keep_vba=keep_vba)
     ws = wb.worksheets[0]
+    if mt_conditions is not None:
+        states, equipment_values = mt_conditions
+        checks, equipment = mt_condition_fields(ws)
+        for address in dict.fromkeys(address for address, *_ in checks):
+            indexes = iter(range(ws[address].value.count("□") + ws[address].value.count("■")))
+            ws[address] = re.sub(
+                "[□■]",
+                lambda match: {True: "■", False: "□"}.get(
+                    states.get((address, next(indexes))), match[0],
+                ),
+                ws[address].value,
+            )
+        for address in equipment:
+            if address in equipment_values:
+                ws[address] = equipment_values[address] or None
     for address in checked_cells:
         if ws[address].value != "□":
             raise ValueError(f"양식에서 검사조건 체크 칸을 확인할 수 없습니다: {address}")
@@ -286,17 +634,44 @@ def fill_smb_label_template(
     if table:
         capacity = table[1] - table[0] + 1
         if capacity > 0:
-            last_page = max(1, (len(identified_rows) + capacity - 1) // capacity)
-            result_pages = [ws]
-            for page_number in range(2, last_page + 1):
-                page = _copy_result_page(wb, ws, page_number)
-                result_pages.append(page)
-                source_indices[page] = 1
-            for page_index, page in enumerate(result_pages):
-                start = page_index * capacity
-                _write_result_page(page, table, identified_rows[start:start + capacity])
-            if last_page > 1:
-                _number_pages(wb)
+            continuation, continuation_table = None, None
+            for page in original_pages[1:]:
+                if "을" not in page.title and "계속지" not in page.title:
+                    continue
+                candidate = _result_table(page)
+                if candidate and candidate[0] <= candidate[1] and all(candidate[2:]):
+                    continuation, continuation_table = page, candidate
+                    break
+
+            _write_result_page(ws, table, identified_rows[:capacity])
+            _connect_mt_result_borders(ws, table)
+            remaining = identified_rows[capacity:]
+            if continuation is not None and not remaining:
+                wb.remove(continuation)
+
+            if remaining:
+                layout = continuation if continuation is not None else ws
+                page_table = continuation_table if continuation_table is not None else table
+                page_capacity = page_table[1] - page_table[0] + 1
+                pages = []
+                for offset in range(0, len(remaining), page_capacity):
+                    if offset == 0 and continuation is not None:
+                        page = continuation
+                        wb.move_sheet(page, offset=1 - wb.index(page))
+                    else:
+                        page = _copy_result_page(wb, layout, 2 + len(pages))
+                        source_indices[page] = source_indices[layout]
+                    pages.append((page, remaining[offset:offset + page_capacity]))
+                for page, records in pages:
+                    if continuation is not None and meta.get("report_no"):
+                        label = _find_label_pos(page, ("ReportNo", "보고서번호"), max_row=10)
+                        if label:
+                            _write_below_or_right(page, *label, meta["report_no"], prefer_right=True)
+                    _write_result_page(page, page_table, records)
+                    _connect_mt_result_borders(page, page_table)
+            _number_pages(wb)
+    if photos:
+        _attach_mt_photo_pages(wb, photos, source_indices, meta)
 
     from site_apps.central.src.services.xlsx_footer_graphics import restore_footer_graphics
 

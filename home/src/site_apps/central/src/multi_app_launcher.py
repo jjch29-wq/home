@@ -30,7 +30,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pick-profile", action="store_true")
     args, _ = parser.parse_known_args(argv)
 
-    from site_apps.central.src.site_profile import pick_profile_dialog, set_active_profile_id
+    from site_apps.central.src.site_profile import (
+        get_profile_data_dir, pick_profile_dialog, set_active_profile_id,
+    )
 
     profile_id = args.profile_id
     if args.pick_profile or not profile_id:
@@ -41,9 +43,19 @@ def main(argv: list[str] | None = None) -> int:
     set_active_profile_id(profile_id)
 
     import tkinter as tk
+    from tkinter import messagebox
     from site_apps.central.src.app import MaterialManager
 
     root = tk.Tk()
+    if profile_id == "smb_general":
+        root.withdraw()
+        try:
+            get_profile_data_dir()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror("중소업체 공유 폴더", str(exc), parent=root)
+            root.destroy()
+            return 1
+        root.deiconify()
     MaterialManager(root, profile_id=profile_id)
     try:
         root.mainloop()
