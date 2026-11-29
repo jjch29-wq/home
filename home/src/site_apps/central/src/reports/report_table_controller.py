@@ -19,6 +19,9 @@ class ReportTableControllerMixin:
     """테이블 데이터 파퓰레이션, 정렬, 컬럼 설정, 일괄 변경 및 저장 컨트롤러 Mixin"""
     def manage_columns(self, mode="PMI"):
         """프로그램의 각 모드별 미리보기 컬럼 보이기/숨기기 관리"""
+        from site_apps.central.src.reports.ndt_history_import import SMB_RESULT_FIELDS, uses_smb_result_columns
+
+        smb_columns = uses_smb_result_columns(mode)
         if mode == "RT":
             tree, idx_map, data, keys_attr = self.rt_preview_tree, self.rt_item_idx_map, self.rt_extracted_data, "rt_column_keys"
         elif mode == "KOGAS":
@@ -55,6 +58,8 @@ class ReportTableControllerMixin:
         # 내부 관리용 키 제외
         exclude = ["selected", "date_filtered", "line_filtered", "size_filtered", "order_index", "visual_group_joint", "is_merged_iso", "is_merged_joint"]
         display_keys = [k for k in all_keys if k not in exclude]
+        if smb_columns:
+            display_keys = [key for key in display_keys if not key.startswith("_")]
         if mode == "PAUT" and "TCG MAX(%)" not in display_keys:
             display_keys.append("TCG MAX(%)")
         
@@ -80,7 +85,9 @@ class ReportTableControllerMixin:
         
         # RT용 레이블 매핑 정의 (표준화된 ID 대응)
         label_map = {}
-        if mode == "RT" or mode == "KOGAS":
+        if smb_columns:
+            label_map = {key: label for key, label, _ in SMB_RESULT_FIELDS}
+        elif mode == "RT" or mode == "KOGAS":
             label_map = {
                 "Dwg": "Drawing No.", "Joint": "Film Ident. No.", "Loc": "Film Location",
                 "Acc": "Acc", "Rej": "Rej", "Deg": "Deg", "Welder": "Welder No",
@@ -273,14 +280,15 @@ class ReportTableControllerMixin:
                 
                 for k in selected_keys:
                     col_id = k
-                    if k == "selected": col_id = "V"
+                    if k == "selected":
+                        col_id = "selected" if smb_columns else "V"
                     elif k == "_status": col_id = "ST"
                     elif mode == "PMI":
                         if k == "Dwg": col_id = "Dwg"
                         elif k == "Joint": col_id = "Joint"
                     
                     current_cols.append(col_id)
-                    header_mapping[col_id] = label_map.get(k, col_id)
+                    header_mapping[col_id] = "선택" if smb_columns and k == "selected" else label_map.get(k, col_id)
 
                 tree["columns"] = tuple(current_cols)
                 tree["displaycolumns"] = tuple(current_cols)

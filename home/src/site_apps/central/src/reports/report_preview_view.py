@@ -16,7 +16,41 @@ logger = logging.getLogger(__name__)
 
 class ReportPreviewViewMixin:
     """비파괴검사 보고서 미리보기 창, 공법별 툴바, 사이드바, 갑지 메타 UI 관리 Mixin"""
+    def _create_smb_result_preview_ui(self, parent, mode):
+        from site_apps.central.src.reports.ndt_history_import import SMB_RESULT_FIELDS, uses_smb_result_columns
+
+        if not uses_smb_result_columns(mode):
+            return False
+        container = ttk.Frame(parent)
+        container.pack(fill="both", expand=True)
+        ttk.Label(container, textvariable=self.file_info_vars[mode], padding=(10, 2)).pack(fill="x")
+        frame = ttk.Frame(container)
+        labels = {"selected": "선택", **{key: label for key, label, _ in SMB_RESULT_FIELDS}}
+        keys = list(labels)
+        prefix = mode.lower()
+        setattr(self, f"{prefix}_column_keys", keys)
+        setattr(self, f"{prefix}_display_cols", keys)
+        tree = ttk.Treeview(frame, columns=keys, show="headings", height=10, selectmode="extended")
+        setattr(self, f"{prefix}_preview_tree", tree)
+        widths = {"selected": 45, "Dwg": 145, "Joint": 145, "Code": 190, "Remarks": 200, "TestItem": 140, "Quantity": 55}
+        for key, label in labels.items():
+            tree.heading(key, text=label, command=lambda col=key: self.sort_by_column(col, mode=mode))
+            tree.column(key, width=widths.get(key, 100), anchor="center", stretch=False)
+        vertical = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        horizontal = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self._setup_preview_sidebar(tree, container, mode=mode)
+        frame.pack(side="left", fill="both", expand=True)
+        return True
+
     def _create_pt_preview_ui(self, parent):
+        if self._create_smb_result_preview_ui(parent, "PT"):
+            return
         container = tk.Frame(parent, background="#f9fafb")
         container.pack(fill='both', expand=True)
 
@@ -67,6 +101,8 @@ class ReportPreviewViewMixin:
 
 
     def _create_mt_preview_ui(self, parent):
+        if self._create_smb_result_preview_ui(parent, "MT"):
+            return
         container = tk.Frame(parent, background="#f9fafb")
         container.pack(fill='both', expand=True)
 
@@ -317,16 +353,26 @@ class ReportPreviewViewMixin:
         if mode == 'MT':
             fields.append(('표면온도(℃):', self.mt_surface_temp, 3, 0))
         
+        from site_apps.central.src.site_profile import get_active_profile
+        _is_central_profile = get_active_profile().is_central
+
         for lbl, var, r, c in fields:
             tk.Label(block, text=lbl, background="#ffffff", font=("Malgun Gothic", 8)).grid(row=r, column=c, sticky='e', padx=2, pady=2)
             # PT cover metadata varies by report, so project, customer and
             # item-name fields must all allow direct editing.
-            fixed_field = (mode not in ("PT", "PMI") and lbl == "품명:") or (
-                mode not in ("PMI", "PT") and lbl == "발주처:"
+            # Non-central multi-site profiles also allow editing customer and item freely.
+            fixed_field = _is_central_profile and (
+                (mode not in ("PT", "PMI") and lbl == "품명:")
+                or (mode not in ("PMI", "PT") and lbl == "발주처:")
             )
             if mode == 'MT' and lbl == '품명:':
-                ent = ttk.Combobox(block, textvariable=var, width=15,
-                                   values=('PIPE', 'HOT TAPPING'), state='readonly')
+                ent = ttk.Combobox(
+                    block,
+                    textvariable=var,
+                    width=15,
+                    values=('PIPE', 'HOT TAPPING') if _is_central_profile else ('PIPE', 'SHAFT', 'YOKE', 'FLANGE', 'VALVE'),
+                    state='readonly' if _is_central_profile else 'normal',
+                )
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._apply_mt_item_selection())
             elif mode == 'PMI' and lbl == '품명:':
                 ent = ttk.Combobox(block, textvariable=var, width=15,
@@ -340,6 +386,14 @@ class ReportPreviewViewMixin:
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._on_pmi_material_changed())
                 ent.bind('<FocusOut>', lambda _event: [self._on_pmi_material_changed(), self.save_settings()])
                 self.pmi_material_combobox = ent
+            elif not _is_central_profile and lbl in ('발주처:', '주문주:'):
+                try:
+                    from site_apps.central.src.services.client_contract_store import list_managed_company_names
+                    _customer_choices = list_managed_company_names()
+                except Exception:
+                    _customer_choices = []
+                ent = ttk.Combobox(block, textvariable=var, width=15, values=_customer_choices, state='normal')
+                ent.bind('<FocusOut>', lambda _event: self.save_settings() if hasattr(self, 'save_settings') else None)
             elif lbl == '재질:':
                 from site_apps.central.src.reports.pipe_material_spec import KDHC_PIPE_MATERIALS
                 ent = ttk.Combobox(block, textvariable=var, width=15,
@@ -1511,7 +1565,6 @@ class ReportPreviewViewMixin:
         self.mt_check_menu = tk.Menu(self.mt_preview_tree, tearoff=False)
         self.mt_check_menu.add_command(label='현재 필터 항목 전체 체크', command=lambda: self.select_all('MT'))
         self.mt_check_menu.add_command(label='현재 필터 항목 체크 해제', command=lambda: self.deselect_all('MT'))
-        self.mt_preview_tree.heading('V', text='V ▾', command=self._show_mt_check_menu)
 
 
 

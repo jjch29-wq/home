@@ -827,6 +827,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                 ('RT', d.get('rt_paned')),
                 ('PT', d.get('pt_paned')),
                 ('MT', d.get('mt_paned')),
+                ('UT', d.get('ut_paned')),
                 ('PAUT', d.get('paut_paned')),
                 ('PHOTO', d.get('photo_paned')),
             ]
@@ -1435,7 +1436,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             pass
 
     def _infer_paned_mode(self, paned):
-        for mode in ("PMI", "RT", "PT", "MT", "PAUT", "PHOTO"):
+        for mode in ("PMI", "RT", "PT", "MT", "UT", "PAUT", "PHOTO"):
             if getattr(self, f"{mode.lower()}_paned", None) is paned:
                 return mode
         return None
@@ -1637,6 +1638,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             elif "PT" in tab_text: self.current_mode = "PT"
             elif "MT" in tab_text: self.current_mode = "MT"
             elif "PAUT" in tab_text: self.current_mode = "PAUT"
+            elif "Ultrasonic (UT)" in tab_text: self.current_mode = "UT"
             elif "사진" in tab_text:
                 self.current_mode = "PHOTO"
                 self._sync_photo_report_info()
@@ -2015,11 +2017,19 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             4: lambda: self._setup_paut_ui(self.paut_mode_frame),
             5: lambda: self._setup_photo_log_ui(self.photo_mode_frame),
         }
+        from site_apps.central.src.site_profile import get_active_profile
+
+        if get_active_profile().site_type == "smb_general":
+            from site_apps.central.src.reports.ut_report_view import build_ut_report_tab
+
+            ut_frame = ttk.Frame(self.mode_notebook)
+            self.mode_notebook.add(ut_frame, text=" 🔬 Ultrasonic (UT) ")
+            self._subtab_builders[6] = lambda: build_ut_report_tab(self, ut_frame)
         init_tab = getattr(self, '_initial_active_tab', 0)
         if not isinstance(init_tab, int) or init_tab not in self._subtab_builders:
             init_tab = 0
         self._ensure_subtab_built(init_tab)
-        init_mode_map = {0: "PMI", 1: "RT", 2: "PT", 3: "MT", 4: "PAUT", 5: "PHOTO"}
+        init_mode_map = {0: "PMI", 1: "RT", 2: "PT", 3: "MT", 4: "PAUT", 5: "PHOTO", 6: "UT"}
         self.current_mode = init_mode_map.get(init_tab, "PMI")
         if self.current_mode in self._report_info_modes():
             self._load_report_info_for_mode(self.current_mode)
@@ -2814,8 +2824,12 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         popup.after_idle(show_dropdown)
 
     def _refresh_mt_filter_headers(self):
+        from site_apps.central.src.reports.ndt_history_import import SMB_RESULT_FIELDS, uses_smb_result_columns
+
         tree = self.mt_preview_tree
         columns = list(tree['columns'])
+        smb_columns = uses_smb_result_columns("MT")
+        labels = {key: label for key, label, _ in SMB_RESULT_FIELDS} if smb_columns else {}
         for key, flag, candidates in [('Date', 'date_filtered', ('Date',)),
                                        ('Dwg', 'drawing_filtered', ('Dwg', 'ISO/Dwg', 'ISO/DWG'))]:
             column = next((value for value in candidates if value in columns), None)
@@ -2824,10 +2838,11 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             values = {str(item.get(key, '') or '').strip() for item in self.mt_extracted_data}
             active = {str(item.get(key, '') or '').strip() for item in self.mt_extracted_data if item.get(flag, True)}
             suffix = f' ({len(active)}개)' if values != active else ''
-            tree.heading(column, text=key + ' ▾' + suffix,
+            tree.heading(column, text=labels.get(key, key) + ' ▾' + suffix,
                          command=lambda k=key, f=flag, c=column: self._choose_mt_filter(k, f, c))
-        if hasattr(self, 'mt_check_menu') and 'V' in columns:
-            tree.heading('V', text='V ▾', command=self._show_mt_check_menu)
+        check_column = 'selected' if smb_columns else 'V'
+        if hasattr(self, 'mt_check_menu') and check_column in columns:
+            tree.heading(check_column, text='선택 ▾' if smb_columns else 'V ▾', command=self._show_mt_check_menu)
 
     def _choose_mt_filter(self, key, flag, column):
         states = {}

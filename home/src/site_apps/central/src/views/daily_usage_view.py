@@ -198,8 +198,13 @@ def setup_daily_usage_tab_impl(self):
     ttk.Label(common_frame, text="발주처:").grid(row=0, column=0, padx=(5, 0), pady=1, sticky='e')
     client_container = ttk.Frame(common_frame)
     client_container.grid(row=0, column=1, padx=(2, 8), pady=1, sticky='w')
-    self.cb_daily_client = ttk.Combobox(client_container, width=18, values=['한국지역난방공사', '한국지역난방공사 중앙지사'])
-    self.cb_daily_client.set('한국지역난방공사')
+    _is_central = getattr(getattr(self, 'site_profile', None), 'is_central', True)
+    is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+    if _is_central:
+        self.cb_daily_client = ttk.Combobox(client_container, width=18, values=['한국지역난방공사', '한국지역난방공사 중앙지사'])
+        self.cb_daily_client.set('한국지역난방공사')
+    else:
+        self.cb_daily_client = ttk.Combobox(client_container, width=18, values=self.companies)
     self.cb_daily_client.pack(side='left')
 
     ttk.Label(common_frame, text="시공사:").grid(row=0, column=2, padx=(5, 0), pady=1, sticky='e')
@@ -304,7 +309,10 @@ def setup_daily_usage_tab_impl(self):
     ttk.Label(form_content, text="검사품명:").grid(row=3, column=2, padx=(5, 0), pady=1, sticky='e')
     insp_container = ttk.Frame(form_content)
     insp_container.grid(row=3, column=3, padx=(2, 5), pady=1, sticky='w')
-    self.ent_daily_inspection_item = ttk.Entry(insp_container, width=15)
+    if is_smb:
+        self.ent_daily_inspection_item = ttk.Combobox(insp_container, width=23)
+    else:
+        self.ent_daily_inspection_item = ttk.Entry(insp_container, width=15)
     self.ent_daily_inspection_item.pack(side='left')
     
     btn_insp_item_mgr = tk.Button(insp_container, text="⚙️ 관리", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
@@ -763,7 +771,8 @@ def setup_daily_usage_tab_impl(self):
 
     
     # Restore focus transitions and defaults
-    self.ent_daily_inspection_item.insert(0, "Piping")
+    if not is_smb:
+        self.ent_daily_inspection_item.insert(0, "Piping")
     self.ent_daily_inspection_item.bind('<Return>', lambda e: self.ent_daily_test_amount.focus_set())
     self.ent_daily_test_amount.bind('<Return>', lambda e: self.cb_daily_unit.focus_set())
     self.cb_daily_unit.set('매')
@@ -874,7 +883,38 @@ def setup_daily_usage_tab_impl(self):
     from site_apps.central.src.aux_equipment import equipment_candidates
     self._bind_combobox_word_suggest(self.cb_daily_equip, lambda: equipment_candidates(self, 'main'))
     self.cb_daily_equip._allow_multi = True
-    self._bind_combobox_word_suggest(self.ent_daily_inspection_item, lambda: self._get_inspection_item_candidates())
+    if is_smb:
+        from site_apps.central.src.services.report_catalog_service import load_report_catalog, report_item_names
+
+        def _report_names():
+            return report_item_names(
+                load_report_catalog(self.site_profile),
+                self.cb_daily_company.get(),
+                self.cb_daily_test_method.get(),
+            )
+
+        def _refresh_report_names(_event=None):
+            combo = self.ent_daily_inspection_item
+            names = _report_names()
+            combo.configure(values=names)
+            current = combo.get().strip()
+            previous_choice = getattr(combo, "_report_item_choice", "")
+            if not current or (current == previous_choice and current not in names):
+                value = names[0] if len(names) == 1 else ""
+                combo.set(value)
+                combo._report_item_choice = value
+
+        def _remember_report_choice(_event=None):
+            combo = self.ent_daily_inspection_item
+            combo._report_item_choice = combo.get().strip()
+
+        for selector in (self.cb_daily_company, self.cb_daily_test_method):
+            selector.bind('<<ComboboxSelected>>', _refresh_report_names, add='+')
+            selector.bind('<Return>', _refresh_report_names, add='+')
+        self.ent_daily_inspection_item.bind('<<ComboboxSelected>>', _remember_report_choice, add='+')
+        self._bind_combobox_word_suggest(self.ent_daily_inspection_item, _report_names)
+    else:
+        self._bind_combobox_word_suggest(self.ent_daily_inspection_item, lambda: self._get_inspection_item_candidates())
     self._bind_combobox_word_suggest(self.ent_daily_applied_code, lambda: self._get_applied_code_candidates())
     
     def _get_pipe_candidates():

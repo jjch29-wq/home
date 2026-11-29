@@ -641,6 +641,15 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.vehicle_inspections = {} # [NEW] Track active inspection widgets
         self.vehicle_boxes = [] # [NEW] Track active inspection widgets for automated save
         self.companies = list(self.site_profile.companies) # Initialize companies list from active profile
+        if not self.site_profile.is_central:
+            try:
+                from site_apps.central.src.services.client_contract_store import list_managed_company_names
+                for _cname in list_managed_company_names(self.site_profile):
+                    if _cname not in self.companies:
+                        self.companies.append(_cname)
+                self.companies.sort()
+            except Exception:
+                pass
         self.worktimes = [] # Initialize worktimes list
         self.ot_times = [] # Initialize ot_times list
         self.test_items = [] # [NEW] Initialize test_items
@@ -1274,10 +1283,15 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.notebook.add(self.tab_monthly_usage, text='월별 집계')
         self.setup_monthly_usage_tab()
 
-        # Tab 7: Daily Work Log (작업/감독일보)
+        # Tab 7: Daily Work Log (작업/감독일보 · 중소업체 프로필은 경량 비파괴검사결과서 모드)
         if self.site_profile.is_tab_enabled('work_log'):
             work_log_page = ttk.Frame(self.notebook)
-            self.notebook.add(work_log_page, text='작업/감독일보')
+            work_log_tab_text = (
+                '비파괴검사결과서'
+                if self.site_profile.site_type == 'smb_general'
+                else '작업/감독일보'
+            )
+            self.notebook.add(work_log_page, text=work_log_tab_text)
             self._load_tab_on_first_map(work_log_page, lambda: self.setup_daily_work_log_tab(work_log_page), show_loading=True)
 
         # Tab 8: NDT Billing Calculator (기성 정산 (NDT))
@@ -3920,10 +3934,13 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             if hasattr(self, 'cb_daily_company'):
                 # New entries use the managed catalog; historical labels remain
                 # available only in inquiry filters and restored record values.
-                self.cb_daily_company['values'] = sorted({
+                managed_vals = sorted({
                     str(c).strip() for c in getattr(self, 'companies', [])
                     if str(c).strip() and str(c).strip().lower() not in ('nan', 'none')
                 })
+                self.cb_daily_company['values'] = managed_vals
+                if hasattr(self, 'cb_daily_client') and not self.site_profile.is_central:
+                    self.cb_daily_client['values'] = managed_vals
             if hasattr(self, 'cb_daily_filter_company'):
                 self.cb_daily_filter_company['values'] = ['전체'] + unique_companies
                 if not self.cb_daily_filter_company.get(): self.cb_daily_filter_company.set('전체')
@@ -3941,6 +3958,33 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
     def update_daily_usage_view(self, *args, **kwargs):
         from site_apps.central.src.views.daily_usage_view import update_daily_usage_view_impl
         return update_daily_usage_view_impl(self, *args, **kwargs)
+
+    def sync_managed_companies_to_tabs(self):
+        """Sync Client Master + catalog companies into all open tabs' company dropdowns."""
+        if not self.site_profile.is_central:
+            try:
+                from site_apps.central.src.services.client_contract_store import list_managed_company_names
+                merged = set(self.site_profile.companies)
+                merged.update(list_managed_company_names(self.site_profile))
+                merged.update(c for c in getattr(self, 'companies', []) if str(c).strip())
+                self.companies = sorted(merged)
+            except Exception:
+                pass
+        try:
+            self.refresh_inquiry_filters()
+        except Exception:
+            pass
+        if hasattr(self, 'update_registration_combos'):
+            try:
+                self.update_registration_combos()
+            except Exception:
+                pass
+        work_log = getattr(self, 'tab_daily_work_log', None)
+        if work_log is not None and hasattr(work_log, 'refresh_company_choices'):
+            try:
+                work_log.refresh_company_choices()
+            except Exception:
+                pass
 
     def reset_daily_usage_filters(self):
         """Reset all daily usage history filters to default values"""

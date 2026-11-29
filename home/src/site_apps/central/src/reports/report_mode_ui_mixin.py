@@ -218,6 +218,19 @@ DEFAULT_SITCO_LOGO_B64 = "iVBORw0KGgoAAAANSUhEUgAAAE4AAAAxCAYAAAB03p8JAAAAAXNSR0
 
 
 class ReportModeUIMixin:
+    def _create_report_sidebar_header(self, container, sidebar, title):
+        header = tk.Frame(container, background="#f9fafb", borderwidth=0)
+        header.place(x=0, y=0, relwidth=1, height=40)
+        inner = tk.Frame(header, background="#f9fafb", padx=20)
+        inner.pack(fill="both", expand=True, pady=(5, 0))
+        tk.Label(
+            inner, text=f"🔬 {title}", font=("Malgun Gothic", 15, "bold"),
+            background="#f9fafb", foreground="#1e3a8a",
+        ).pack(side="left")
+        tk.Frame(header, height=1, background="#e5e7eb").pack(side="bottom", fill="x")
+        header.lift()
+        tk.Frame(sidebar, height=40, background="#f9fafb").pack(fill="x")
+
     def _create_scrollable_sidebar(self, parent):
         """Creates a scrollable canvas/scrollbar container for sidebars."""
         canvas = tk.Canvas(parent, background="#f9fafb", highlightthickness=0, borderwidth=0)
@@ -923,21 +936,7 @@ class ReportModeUIMixin:
         # Scrollable area (Full size)
         left_pane = self._create_scrollable_sidebar(left_container)
 
-        # FIXED FLOATING Header
-        header_frame = tk.Frame(left_container, background="#f9fafb", highlightthickness=0, borderwidth=0)
-        header_frame.place(x=0, y=0, relwidth=1, height=40)
-        
-        inner_header = tk.Frame(header_frame, background="#f9fafb", padx=20)
-        inner_header.pack(fill='both', expand=True, pady=(5, 0))
-        
-        tk.Label(inner_header, text="🔬 PT 성적서 관리", font=("Malgun Gothic", 15, "bold"), 
-                 background="#f9fafb", foreground="#1e3a8a").pack(side='left')
-        
-        tk.Frame(header_frame, height=1, background="#e5e7eb").pack(side='bottom', fill='x')
-        header_frame.lift()
-
-        # Spacer in scrollable area
-        tk.Frame(left_pane, height=40, background="#f9fafb").pack(fill='x')
+        self._create_report_sidebar_header(left_container, left_pane, "PT 성적서 관리")
 
         # 1. File Selection Group
         file_frame = ttk.LabelFrame(left_pane, text=" 데이터 및 양식 (Data) ", padding=10)
@@ -1053,21 +1052,7 @@ class ReportModeUIMixin:
         # Scrollable area (Full size)
         left_pane = self._create_scrollable_sidebar(left_container)
 
-        # FIXED FLOATING Header
-        header_frame = tk.Frame(left_container, background="#f9fafb", highlightthickness=0, borderwidth=0)
-        header_frame.place(x=0, y=0, relwidth=1, height=40)
-        
-        inner_header = tk.Frame(header_frame, background="#f9fafb", padx=20)
-        inner_header.pack(fill='both', expand=True, pady=(5, 0))
-        
-        tk.Label(inner_header, text="🔬 MT 성적서 관리", font=("Malgun Gothic", 15, "bold"), 
-                 background="#f9fafb", foreground="#1e3a8a").pack(side='left')
-        
-        tk.Frame(header_frame, height=1, background="#e5e7eb").pack(side='bottom', fill='x')
-        header_frame.lift()
-
-        # Spacer in scrollable area
-        tk.Frame(left_pane, height=40, background="#f9fafb").pack(fill='x')
+        self._create_report_sidebar_header(left_container, left_pane, "MT 성적서 관리")
 
         # 1. File Selection Group
         file_frame = ttk.LabelFrame(left_pane, text=" 데이터 및 양식 (Data) ", padding=10)
@@ -1221,21 +1206,7 @@ class ReportModeUIMixin:
         # Scrollable area (Full size)
         left_pane = self._create_scrollable_sidebar(left_container)
 
-        # FIXED FLOATING Header
-        header_frame = tk.Frame(left_container, background="#f9fafb", highlightthickness=0, borderwidth=0)
-        header_frame.place(x=0, y=0, relwidth=1, height=40)
-        
-        inner_header = tk.Frame(header_frame, background="#f9fafb", padx=20)
-        inner_header.pack(fill='both', expand=True, pady=(5, 0))
-        
-        tk.Label(inner_header, text="🔬 PAUT (ASME B31.1) 관리", font=("Malgun Gothic", 15, "bold"), 
-                 background="#f9fafb", foreground="#1e3a8a").pack(side='left')
-        
-        tk.Frame(header_frame, height=1, background="#e5e7eb").pack(side='bottom', fill='x')
-        header_frame.lift()
-
-        # Spacer in scrollable area
-        tk.Frame(left_pane, height=40, background="#f9fafb").pack(fill='x')
+        self._create_report_sidebar_header(left_container, left_pane, "PAUT (ASME B31.1) 관리")
 
         # 1. File Selection Group
         file_frame = ttk.LabelFrame(left_pane, text=" 데이터 및 양식 (Data) ", padding=10)

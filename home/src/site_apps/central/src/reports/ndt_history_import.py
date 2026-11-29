@@ -10,6 +10,68 @@ SITES = {
     '롯데건설 바이오로직스': ('lotte', 'daily_work_history.json'),
 }
 
+SMB_RESULT_FIELDS = (
+    ("Date", "작업일", "Date"),
+    ("Company", "업체", "업체"),
+    ("Method", "검사방법", "검사방법"),
+    ("TestItem", "품명", "품명"),
+    ("Dwg", "도면번호", "라인번호"),
+    ("Joint", "품번/확인번호", "Joint No."),
+    ("Material", "재질", "재질"),
+    ("NPS", "규격/사이즈", "관경"),
+    ("Thk.", "두께", "두께"),
+    ("Code", "적용규격", "규격"),
+    ("Result", "결과", "결과"),
+    ("Remarks", "판정/비고", "구간정보"),
+    ("Quantity", "수량", "수량"),
+)
+
+
+def uses_smb_result_columns(mode):
+    from site_apps.central.src.site_profile import get_active_profile
+
+    return mode in ("MT", "PT", "UT") and get_active_profile().site_type == "smb_general"
+
+
+def smb_history_preview_row(row):
+    return {key: row.get(source, "") for key, _, source in SMB_RESULT_FIELDS}
+
+
+def _profile_site_entries():
+    """Return ordered {label: Path} mapping for non-central multi-site profiles."""
+    entries = {}
+    try:
+        from site_apps.central.src.site_profile import (
+            get_active_profile,
+            get_profile_data_dir,
+            list_site_profiles,
+        )
+        active = get_active_profile()
+        ordered = []
+        if active is not None and not active.is_central:
+            ordered.append((f'[현재 프로필] {active.display_name}', active))
+        for prof in list_site_profiles():
+            if prof.is_central:
+                continue
+            if active is not None and prof.profile_id == active.profile_id:
+                continue
+            ordered.append((f'[프로필] {prof.display_name}', prof))
+        for label, prof in ordered:
+            data_dir = Path(get_profile_data_dir(prof))
+            entries[label] = data_dir / 'daily_work_history.json'
+    except Exception:
+        pass
+    return entries
+
+
+def get_available_sites():
+    """Return ordered list of selectable site/profile labels (active multi-site profile first)."""
+    labels = list(_profile_site_entries().keys())
+    for label in SITES:
+        if label not in labels:
+            labels.append(label)
+    return labels
+
 
 def find_src_root(start_path=None):
     current = Path(start_path or __file__).resolve()
@@ -22,6 +84,21 @@ def find_src_root(start_path=None):
 
 
 def history_path(site, source_dir=None):
+    if site not in SITES:
+        profile_entries = _profile_site_entries()
+        if site in profile_entries:
+            return profile_entries[site]
+        # Also allow direct lookup by profile_id
+        try:
+            from site_apps.central.src.site_profile import (
+                get_profile_data_dir,
+                load_site_profile,
+            )
+            prof = load_site_profile(site)
+            if prof is not None and not prof.is_central:
+                return Path(get_profile_data_dir(prof)) / 'daily_work_history.json'
+        except Exception:
+            pass
     folder, filename = SITES[site]
     base = Path(source_dir) if source_dir is not None else find_src_root()
     site_dir = base / 'site_apps' / folder / 'src'
@@ -59,7 +136,7 @@ def history_path(site, source_dir=None):
 def read_results(site, mode, source_dir=None):
     """Validate before returning any rows; never fall back to shared history."""
     method = 'RT' if mode == 'KOGAS' else mode
-    if method not in {'RT', 'PT', 'MT', 'PAUT', 'PMI'}:
+    if method not in {'RT', 'PT', 'MT', 'UT', 'PAUT', 'PMI'}:
         raise ValueError(f'지원하지 않는 검사방법: {mode}')
     with history_path(site, source_dir).open('r', encoding='utf-8-sig') as stream:
         history = json.load(stream)
@@ -232,13 +309,14 @@ def select_history_rows(parent, mode):
     dialog.transient(top_win)
     result = []
     rows = []
-    site_var = tk.StringVar(value=next(iter(SITES)))
+    available_sites = get_available_sites()
+    site_var = tk.StringVar(value=available_sites[0])
     path_var = tk.StringVar()
     status_var = tk.StringVar()
     top = ttk.Frame(dialog, padding=10)
     top.pack(fill='x')
     ttk.Label(top, text='사업장').pack(side='left')
-    combo = ttk.Combobox(top, textvariable=site_var, values=list(SITES), state='readonly', width=30)
+    combo = ttk.Combobox(top, textvariable=site_var, values=available_sites, state='readonly', width=36)
     combo.pack(side='left', padx=10)
     ttk.Label(dialog, textvariable=path_var, wraplength=1030).pack(fill='x', padx=10)
     ttk.Label(
@@ -247,15 +325,23 @@ def select_history_rows(parent, mode):
     ).pack(anchor='w', padx=10, pady=6)
     frame = ttk.Frame(dialog)
     frame.pack(fill='both', expand=True, padx=10)
-    columns = ('사업장', '작업일', '현장명', '검사방법', '라인번호', 'Joint No.', '구간', '결과')
+    smb_columns = uses_smb_result_columns(mode)
+    columns = (
+        tuple(label for _, label, _ in SMB_RESULT_FIELDS) if smb_columns
+        else ('사업장', '작업일', '현장명', '검사방법', '라인번호', 'Joint No.', '구간', '결과')
+    )
     tree = ttk.Treeview(frame, columns=columns, show='headings', selectmode='extended')
     for column in columns:
         tree.heading(column, text=column)
         tree.column(column, width=125, minwidth=70)
     scroll = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
-    tree.configure(yscrollcommand=scroll.set)
-    scroll.pack(side='right', fill='y')
-    tree.pack(fill='both', expand=True)
+    horizontal = ttk.Scrollbar(frame, orient='horizontal', command=tree.xview)
+    tree.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+    tree.grid(row=0, column=0, sticky='nsew')
+    scroll.grid(row=0, column=1, sticky='ns')
+    horizontal.grid(row=1, column=0, sticky='ew')
     ttk.Label(dialog, textvariable=status_var).pack(anchor='w', padx=10, pady=6)
     buttons = ttk.Frame(dialog, padding=10)
     buttons.pack(fill='x')
@@ -283,7 +369,14 @@ def select_history_rows(parent, mode):
         site = site_var.get()
         status_var.set('불러오는 중…')
         try:
-            path_var.set(str(history_path(site)))
+            target_path = history_path(site)
+            path_var.set(str(target_path))
+            if site not in SITES and not target_path.is_file():
+                status_var.set(
+                    f'{site} · 저장된 비파괴검사결과서가 아직 없습니다. '
+                    '[비파괴검사결과서] 탭에서 먼저 저장하세요.'
+                )
+                return
             pending, issued_count = read_unissued_results(site, mode)
             rows.extend(pending)
         except (OSError, ValueError) as exc:
@@ -291,8 +384,12 @@ def select_history_rows(parent, mode):
             messagebox.showerror('일보 불러오기 실패', f'{site}\n{path_var.get()}\n\n{exc}', parent=dialog)
             return
         for index, row in enumerate(rows):
-            tree.insert('', 'end', iid=str(index), values=(site, row['Date'], row['_source_location'] or '(미기록)',
-                row.get('검사방법', ''), row.get('라인번호', ''), row.get('Joint No.', ''), row.get('구간', ''), row.get('결과', '')))
+            if smb_columns:
+                values = tuple(smb_history_preview_row(row).values())
+            else:
+                values = (site, row['Date'], row['_source_location'] or '(미기록)',
+                    row.get('검사방법', ''), row.get('라인번호', ''), row.get('Joint No.', ''), row.get('구간', ''), row.get('결과', ''))
+            tree.insert('', 'end', iid=str(index), values=values)
         status_var.set(
             f'{site} · {mode} 미발행 {len(rows)}건 · 발행 완료 제외 {issued_count}건 '
             '(원본 읽기 전용)'

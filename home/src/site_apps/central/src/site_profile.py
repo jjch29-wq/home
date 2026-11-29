@@ -74,6 +74,7 @@ SITE_TYPE_DEFAULTS: dict[str, dict[str, Any]] = {
             "daily_usage",
             "daily_history",
             "monthly",
+            "work_log",
             "budget",
             "ndt_report",
             "clients_contracts",
@@ -339,6 +340,20 @@ def resolve_inventory_path(profile: SiteProfile, shared_inventory_path: str) -> 
     data_dir = get_profile_data_dir(profile)
     assert data_dir is not None
     return os.path.join(data_dir, "Material_Inventory.xlsx")
+
+
+def resolve_operations_db_path(profile: SiteProfile, shared_inventory_path: str) -> str:
+    """Resolve workbook path for profile-scoped operational sheets (DailyUsage/MonthlyUsage/Budget).
+
+    - ``central`` and ``isolated`` profiles store all sheets in their own Material_Inventory.xlsx.
+    - Non-central ``shared`` profiles share Materials/Transactions from the company inventory
+      workbook, while isolating DailyUsage/MonthlyUsage/Budget into ``profiles/<id>/data/Operations_Data.xlsx``.
+    """
+    if profile.is_central or profile.inventory_mode != "shared":
+        return resolve_inventory_path(profile, shared_inventory_path)
+    data_dir = get_profile_data_dir(profile)
+    assert data_dir is not None
+    return os.path.join(data_dir, "Operations_Data.xlsx")
 
 
 def resolve_config_path(profile: SiteProfile, default_config_path: str) -> str:

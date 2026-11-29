@@ -1122,9 +1122,95 @@ class NDTReportRunnersMixin:
                 try: os.remove(f)
                 except: pass
 
-    def _run_pt_process(self, final_list, template_path):
+    def _try_run_smb_label_report(self, mode, final_list, template_path, context=None):
+        """For smb_general profile, fill registered Seoul Inspection / Inspect MT·PT templates by label."""
+        from site_apps.central.src.site_profile import get_active_profile
+        if get_active_profile().site_type != "smb_general":
+            return False
+        if not template_path or not os.path.isfile(template_path):
+            return False
+        if os.path.splitext(template_path)[1].lower() == ".xls":
+            messagebox.showwarning(
+                "양식 변환 필요",
+                "구형 .xls 양식은 [거래처·계약 관리] → [+ 템플릿 등록]으로 등록하시면 .xlsx로 자동 변환되어 사용 가능합니다.",
+            )
+            return True
+
+        from tkinter import filedialog
+        from site_apps.central.src.services.smb_template_filler import fill_smb_label_template
+
+        rep_no = self.gapji_report_no.get().strip() if hasattr(self, "gapji_report_no") else ""
+        context = context or {}
+        cust = context.get("customer") or (self.gapji_customer.get().strip() if hasattr(self, "gapji_customer") else "")
+        check_cells = context.get("source_check_cells") or ()
+        condition_cells = context.get("source_condition_cells") or {}
+        if check_cells or condition_cells:
+            copy_checks = messagebox.askyesnocancel(
+                "원본 검사조건 적용",
+                "원본 성적서의 체크 항목과 장비번호·측정값을 복사할까요?\n\n"
+                "원본을 재작성하거나 이번 검사에서 장비와 측정값이 모두 일치함을 확인한 경우 '예'를 선택하세요.\n"
+                "'아니오'를 선택하면 원본 검사조건을 복사하지 않습니다.",
+                parent=self.root,
+            )
+            if copy_checks is None:
+                return True
+            if not copy_checks:
+                check_cells = ()
+                condition_cells = {}
+        base_label = re.sub(r'[\\/:*?"<>|]+', "_", rep_no or cust or f"{mode}_Report").strip("_") or f"{mode}_Report"
+        out_path = filedialog.asksaveasfilename(
+            title=f"{mode} 성적서 저장",
+            defaultextension=".xlsx",
+            initialfile=f"{base_label}.xlsx",
+            filetypes=[("Excel 파일", "*.xlsx")],
+        )
+        if not out_path:
+            return True
+
+        dwg_vals = list(dict.fromkeys(
+            str(it.get("Dwg") or it.get("Line No.") or "").strip()
+            for it in final_list
+            if str(it.get("Dwg") or it.get("Line No.") or "").strip()
+        ))
+        thk_vals = list(dict.fromkeys(
+            str(it.get("Thk.") or it.get("T") or it.get("Th'k(mm)") or "").strip()
+            for it in final_list
+            if str(it.get("Thk.") or it.get("T") or it.get("Th'k(mm)") or "").strip()
+        ))
+        catalog_item = getattr(self, "_report_catalog_items_by_mode", {}).get(mode, {})
+        meta = {
+            "customer": cust,
+            "report_no": rep_no,
+            "project": context.get("project") or (self.gapji_project.get().strip() if hasattr(self, "gapji_project") else ""),
+            "item": context.get("item") or (self.gapji_item.get().strip() if hasattr(self, "gapji_item") else ""),
+            "material": context.get("material") or (self.gapji_material.get().strip() if hasattr(self, "gapji_material") else ""),
+            "dwg": ", ".join(dwg_vals),
+            "thickness": ", ".join(thk_vals),
+            "code": context.get("code") if context else catalog_item.get("code_detail") or "",
+            "exam_date": self.gapji_exam_date.get().strip() if hasattr(self, "gapji_exam_date") else "",
+        }
+        try:
+            saved = fill_smb_label_template(
+                template_path, out_path, meta=meta, rows=final_list,
+                checked_cells=check_cells, condition_cells=condition_cells,
+            )
+            self.progress['value'] = 100
+            self.log(f"✅ {mode} 성적서 저장 완료: {saved}")
+            if messagebox.askyesno("성적서 생성 완료", f"{mode} 성적서가 생성되었습니다.\n\n{saved}\n\n지금 파일을 열어볼까요?"):
+                try:
+                    os.startfile(saved)
+                except Exception:
+                    pass
+        except Exception as err:
+            self.log(f"❌ {mode} 성적서 생성 오류: {err}")
+            messagebox.showerror("성적서 생성 오류", str(err))
+        return True
+
+    def _run_pt_process(self, final_list, template_path, *, smb_context=None):
         """PT 성적서 생성 (1-row-per-data 레이아웃 + ISO 병합)"""
         self.save_settings() # Ensure UI -> config sync
+        if self._try_run_smb_label_report("PT", final_list, template_path, smb_context):
+            return
         self.log(f"🚀 PT 성적서 생성 시작 (총 {len(final_list)} 건)...")
         self.progress['value'] = 0
         try:
@@ -1404,9 +1490,11 @@ class NDTReportRunnersMixin:
                 ext=XDRPositiveSize2D(pixels_to_EMU(width), pixels_to_EMU(height)))
             ws.add_image(image)
 
-    def _run_mt_process(self, final_list, template_path):
+    def _run_mt_process(self, final_list, template_path, *, smb_context=None):
         """MT 성적서 생성 (1-row-per-data 레이아웃 + ISO 병합)"""
         self.save_settings() # Ensure UI -> config sync
+        if self._try_run_smb_label_report("MT", final_list, template_path, smb_context):
+            return
         self.log(f"🚀 MT 성적서 생성 시작 (총 {len(final_list)} 건)...")
         self.progress['value'] = 0
         try:

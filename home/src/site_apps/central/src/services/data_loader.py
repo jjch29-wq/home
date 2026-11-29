@@ -11,16 +11,60 @@ from tkinter import messagebox
 
 logger = logging.getLogger(__name__)
 
+def _resolve_operations_workbook_path(self):
+    """Return (inv_path, ops_path, separate_ops) for the active profile."""
+    inv_path = os.path.abspath(self.db_path)
+    active_profile = getattr(self, 'site_profile', None)
+    if active_profile is None:
+        try:
+            from site_apps.central.src.site_profile import get_active_profile
+            active_profile = get_active_profile()
+        except Exception:
+            active_profile = None
+    if (
+        active_profile is not None
+        and not active_profile.is_central
+        and getattr(active_profile, 'inventory_mode', 'shared') == 'shared'
+    ):
+        from site_apps.central.src.site_profile import resolve_operations_db_path
+        ops_path = os.path.abspath(resolve_operations_db_path(active_profile, self.db_path))
+        return inv_path, ops_path, (ops_path != inv_path)
+    return inv_path, inv_path, False
+
+
+def _dataframe_signature(df):
+    """Return a stable digest for change detection on shared inventory sheets."""
+    import hashlib
+    if df is None:
+        return None
+    try:
+        csv_bytes = df.to_csv(index=False).encode('utf-8', errors='replace')
+    except Exception:
+        csv_bytes = repr(df.to_dict(orient='list')).encode('utf-8', errors='replace')
+    return hashlib.sha256(csv_bytes).hexdigest()
+
+
 def load_data_impl(self):
     import re
     import hashlib
     self._inventory_load_failed = False
+    inv_path, ops_path, separate_ops = _resolve_operations_workbook_path(self)
+    self._operations_db_path = ops_path
+    self._separate_operations_db = separate_ops
     # Keep the version read by this editor; never silently overwrite a newer file.
     try:
         with open(self.db_path, 'rb') as stream:
-            self._inventory_version = (os.path.abspath(self.db_path), hashlib.sha256(stream.read()).hexdigest())
+            self._inventory_version = (inv_path, hashlib.sha256(stream.read()).hexdigest())
     except FileNotFoundError:
-        self._inventory_version = (os.path.abspath(self.db_path), None)
+        self._inventory_version = (inv_path, None)
+    if separate_ops:
+        try:
+            with open(ops_path, 'rb') as stream:
+                self._operations_version = (ops_path, hashlib.sha256(stream.read()).hexdigest())
+        except FileNotFoundError:
+            self._operations_version = (ops_path, None)
+    else:
+        self._operations_version = self._inventory_version
     def normalize_cols(df):
         if df is not None and not df.empty:
             # 1. Standardize whitespace and handle numeric column names
@@ -196,9 +240,12 @@ def load_data_impl(self):
                         self.transactions_df.loc[out_mask, 'Quantity'] = -self.transactions_df.loc[out_mask, 'Quantity']
                         print(f"DEBUG: Normalized {out_mask.sum()} OUT transactions to negative.")
             
-            # 3. Monthly Usage
+            # 3. Monthly Usage (profile-isolated when separate_ops is True)
+            ops_source = ops_path if separate_ops else self.db_path
             try:
-                self.monthly_usage_df = pd.read_excel(self.db_path, sheet_name='MonthlyUsage', dtype={'Site': str, 'Note': str})
+                if separate_ops and not os.path.exists(ops_source):
+                    raise FileNotFoundError(ops_source)
+                self.monthly_usage_df = pd.read_excel(ops_source, sheet_name='MonthlyUsage', dtype={'Site': str, 'Note': str})
                 self.monthly_usage_df = normalize_cols(self.monthly_usage_df)
                 self.monthly_usage_df = self._sync_dataframe_schema(self.monthly_usage_df, 'MonthlyUsage')
                 
@@ -211,10 +258,12 @@ def load_data_impl(self):
                 print(f"DEBUG: Failed to load MonthlyUsage: {e}")
                 self.monthly_usage_df = pd.DataFrame(columns=['MaterialID', 'Year', 'Month', 'Site', 'Usage', 'Note', 'EntryDate'])
             
-            # 4. Daily Usage
+            # 4. Daily Usage (profile-isolated when separate_ops is True)
             try:
+                if separate_ops and not os.path.exists(ops_source):
+                    raise FileNotFoundError(ops_source)
                 # Explicitly set dtypes for vehicle and note columns to avoid float inference for empty cells
-                self.daily_usage_df = pd.read_excel(self.db_path, sheet_name='DailyUsage', 
+                self.daily_usage_df = pd.read_excel(ops_source, sheet_name='DailyUsage',
                                                     dtype={'Site': str, 'Note': str, 'User': str,
                                                            '차량번호': str, '주행거리': str, '차량점검': str, '차량비고': str,
                                                            'MaterialID': object})  # [FIX] Keep text MaterialIDs (e.g. 'JIREH Scanner') as-is, prevent NaN coercion
@@ -418,9 +467,11 @@ def load_data_impl(self):
                 if updated:
                     self.save_data()
 
-            # 6. Budget
+            # 6. Budget (profile-isolated when separate_ops is True)
             try:
-                self.budget_df = pd.read_excel(self.db_path, sheet_name='Budget',
+                if separate_ops and not os.path.exists(ops_source):
+                    raise FileNotFoundError(ops_source)
+                self.budget_df = pd.read_excel(ops_source, sheet_name='Budget',
                                                dtype={'Site': str, 'Note': str, 'LaborDetail': str, 'MaterialDetail': str, 'ExpenseDetail': str})
                 self.budget_df = normalize_cols(self.budget_df)
                 # Add missing detail columns for backward compatibility
@@ -558,6 +609,10 @@ def load_data_impl(self):
         except OSError as error:
             import logging
             logging.getLogger(__name__).warning('Failed to read inventory mtime after load (%s)', type(error).__name__)
+    self._shared_inv_snapshot = (
+        _dataframe_signature(getattr(self, 'materials_df', None)),
+        _dataframe_signature(getattr(self, 'transactions_df', None)),
+    )
     self._monthly_view_dirty = True
 
 
@@ -574,13 +629,45 @@ def save_data_impl(self, require_primary=True):
                 return hashlib.sha256(stream.read()).hexdigest()
         except FileNotFoundError:
             return None
+
+    def resolve_ops_workbook():
+        inv_p = os.path.abspath(self.db_path)
+        active_profile = getattr(self, 'site_profile', None)
+        if active_profile is None:
+            try:
+                from site_apps.central.src.site_profile import get_active_profile
+                active_profile = get_active_profile()
+            except Exception:
+                active_profile = None
+        if (
+            active_profile is not None
+            and not active_profile.is_central
+            and getattr(active_profile, 'inventory_mode', 'shared') == 'shared'
+        ):
+            from site_apps.central.src.site_profile import resolve_operations_db_path
+            ops_p = os.path.abspath(resolve_operations_db_path(active_profile, self.db_path))
+            return inv_p, ops_p, (ops_p != inv_p)
+        return inv_p, inv_p, False
+
+    def df_signature(df):
+        if df is None:
+            return None
+        try:
+            csv_bytes = df.to_csv(index=False).encode('utf-8', errors='replace')
+        except Exception:
+            csv_bytes = repr(df.to_dict(orient='list')).encode('utf-8', errors='replace')
+        return hashlib.sha256(csv_bytes).hexdigest()
+
     temp_path = None
     try:
         if getattr(self, '_inventory_load_failed', False):
             raise RuntimeError('불러오기에 실패한 자료는 저장할 수 없습니다. 원본을 다시 불러와 주세요.')
         target = os.path.abspath(self.db_path)
         baseline = getattr(self, '_inventory_version', (target, version(target)))
-        if baseline != (target, version(target)):
+        inv_path, ops_path, separate_ops = resolve_ops_workbook()
+        self._operations_db_path = ops_path
+        self._separate_operations_db = separate_ops
+        if not separate_ops and baseline != (target, version(target)):
             raise RuntimeError('파일이 다른 앱 또는 동기화에서 변경되었습니다. 입력을 보존한 뒤 최신 자료를 다시 불러와 주세요.')
         frames = {}
         for sheet, attr in (('Materials', 'materials_df'), ('Transactions', 'transactions_df'),
@@ -601,12 +688,74 @@ def save_data_impl(self, require_primary=True):
                 frame['Active'] = pd.to_numeric(frame['Active'], errors='coerce').fillna(1).astype(int)
             frames[sheet] = frame
         target = os.path.abspath(self.db_path)
+        inv_path, ops_path, separate_ops = resolve_ops_workbook()
+        self._operations_db_path = ops_path
+        self._separate_operations_db = separate_ops
+
+        if separate_ops:
+            # 1) Save profile-scoped operational sheets atomically to Operations_Data.xlsx
+            ops_baseline = getattr(self, '_operations_version', (ops_path, version(ops_path)))
+            if ops_baseline != (ops_path, version(ops_path)):
+                raise RuntimeError('프로필 업무 파일이 다른 창에서 변경되었습니다. 최신 자료를 다시 불러와 주세요.')
+            os.makedirs(os.path.dirname(ops_path), exist_ok=True)
+            ops_frames = {
+                sheet: frames[sheet]
+                for sheet in ('MonthlyUsage', 'DailyUsage', 'Budget', 'Settings')
+                if sheet in frames
+            }
+            with tempfile.NamedTemporaryFile(prefix='.ops-save-', suffix='.xlsx',
+                                             dir=os.path.dirname(ops_path), delete=False) as ops_temp:
+                ops_temp_path = ops_temp.name
+            try:
+                stage = 'serialize-ops'
+                with pd.ExcelWriter(ops_temp_path, engine='openpyxl') as writer:
+                    for sheet, frame in ops_frames.items():
+                        frame.to_excel(writer, sheet_name=sheet, index=False)
+                stage = 'replace-ops'
+                ops_saved_version = version(ops_temp_path)
+                os.replace(ops_temp_path, ops_path)
+                ops_temp_path = None
+                self._operations_version = (ops_path, ops_saved_version)
+            finally:
+                if ops_temp_path and os.path.exists(ops_temp_path):
+                    try:
+                        os.remove(ops_temp_path)
+                    except OSError:
+                        pass
+
+            # 2) Only touch shared Material_Inventory.xlsx if Materials/Transactions actually changed,
+            #    and always preserve all non-inventory sheets (e.g. central DailyUsage/MonthlyUsage/Budget).
+            current_inv_snapshot = (
+                df_signature(getattr(self, 'materials_df', None)),
+                df_signature(getattr(self, 'transactions_df', None)),
+            )
+            if current_inv_snapshot == getattr(self, '_shared_inv_snapshot', None) and os.path.exists(target):
+                self._monthly_view_dirty = True
+                return True
+
+            if baseline != (target, version(target)):
+                raise RuntimeError('공용 재고 파일이 다른 앱 또는 동기화에서 변경되었습니다. 최신 자료를 다시 불러와 주세요.')
+
+            preserved_sheets = {}
+            if os.path.exists(target):
+                with pd.ExcelFile(target, engine='openpyxl') as xls:
+                    for existing_sheet in xls.sheet_names:
+                        if existing_sheet not in ('Materials', 'Transactions'):
+                            preserved_sheets[existing_sheet] = pd.read_excel(xls, sheet_name=existing_sheet)
+            write_frames = {}
+            for sheet in ('Materials', 'Transactions'):
+                if sheet in frames:
+                    write_frames[sheet] = frames[sheet]
+            write_frames.update(preserved_sheets)
+        else:
+            write_frames = frames
+
         with tempfile.NamedTemporaryFile(prefix='.material-save-', suffix='.xlsx',
                                          dir=os.path.dirname(target), delete=False) as temp:
             temp_path = temp.name
         stage = 'serialize'
         with pd.ExcelWriter(temp_path, engine='openpyxl') as writer:
-            for sheet, frame in frames.items():
+            for sheet, frame in write_frames.items():
                 frame.to_excel(writer, sheet_name=sheet, index=False)
         stage = 'replace-primary'
         for attempt in range(3):
@@ -617,6 +766,10 @@ def save_data_impl(self, require_primary=True):
                 os.replace(temp_path, target)
                 temp_path = None
                 self._inventory_version = (target, saved_version)
+                self._shared_inv_snapshot = (
+                    df_signature(getattr(self, 'materials_df', None)),
+                    df_signature(getattr(self, 'transactions_df', None)),
+                )
                 try:
                     self._last_loaded_db_mtime = os.path.getmtime(target)
                 except OSError as error:

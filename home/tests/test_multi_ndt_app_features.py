@@ -51,6 +51,8 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
         self.assertEqual(format_window_title(central), "자재 및 소모품 관리 시스템 (Material Manager)")
         self.assertIn(APP_BRAND_NAME, format_window_title(smb))
         self.assertIn("공용재고", format_window_title(smb))
+        self.assertEqual(format_window_title(smb).count("(공용재고)"), 1)
+        self.assertTrue(smb.is_tab_enabled("work_log"))
         self.assertTrue(smb.is_tab_enabled("clients_contracts"))
         self.assertTrue(annual.is_tab_enabled("clients_contracts"))
         self.assertFalse(central.is_tab_enabled("clients_contracts"))
@@ -190,6 +192,90 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
                 self.assertTrue(remove_template("RT", client_id="CLI-ALPHA", profile=prof))
                 self.assertEqual(resolve_template("RT", client_id="CLI-ALPHA", profile=prof)["client_id"], DEFAULT_CLIENT_KEY)
 
+                ks = register_template(src_default, "MT", code="KS", profile=prof)
+                asme = register_template(src_default, "MT", code="ASME", profile=prof)
+                custom = register_template(src_client, "MT", code="ASME", client_id="CLI-ALPHA", profile=prof)
+                self.assertNotEqual(ks["path"], asme["path"])
+                self.assertEqual(resolve_template("MT", code="KS", client_id="CLI-ALPHA", profile=prof), ks)
+                self.assertEqual(resolve_template("MT", code="ASME", client_id="CLI-ALPHA", profile=prof), custom)
+                self.assertIsNone(resolve_template("MT", code="JIS", profile=prof))
+                self.assertIsNone(resolve_template("RT", code="KS", profile=prof))
+                self.assertTrue(remove_template("MT", code="ASME", client_id="CLI-ALPHA", profile=prof))
+                self.assertEqual(resolve_template("MT", code="ASME", client_id="CLI-ALPHA", profile=prof), asme)
+
+    def test_smb_report_continues_results_without_dropping_rows(self):
+        from site_apps.central.src.services.smb_template_filler import fill_smb_label_template
+
+        with tempfile.TemporaryDirectory() as tmp:
+            template = os.path.join(tmp, "template.xlsx")
+            output = os.path.join(tmp, "report.xlsx")
+            workbook = openpyxl.Workbook()
+            cover = workbook.active
+            cover.title = "갑지"
+            cover.append(["Page", 1, "of", 2])
+            cover["F1"] = "Customer"
+            cover.append(["Identification No.", "Acc", "Rej", "Interpretation"])
+            cover["A11"] = "Sketch"
+            cover.print_area = "A1:D11"
+            photos = workbook.create_sheet("사진 을지")
+            photos.append(["Page", 2, "of", 2])
+            photos["F1"] = "Customer"
+            workbook.save(template)
+            workbook.close()
+
+            identifiers = [f"ITEM-{index}" for index in range(19)]
+            fill_smb_label_template(
+                template, output, meta={"customer": "발주처 검증값"},
+                rows=[{"Joint": value} for value in identifiers],
+            )
+            report = openpyxl.load_workbook(output)
+            try:
+                self.assertEqual(report.sheetnames, ["갑지", "결과 계속지 2", "결과 계속지 3", "사진 을지"])
+                actual = [
+                    cell.value for sheet in report.worksheets for row in sheet.iter_rows()
+                    for cell in row if cell.value in identifiers
+                ]
+                self.assertEqual(actual, identifiers)
+                for number, sheet in enumerate(report.worksheets, 1):
+                    self.assertEqual((sheet["B1"].value, sheet["D1"].value), (number, 4))
+                    self.assertEqual(sheet["G1"].value, "발주처 검증값")
+            finally:
+                report.close()
+
+    def test_ut_report_uses_saved_ut_rows_and_registered_layout(self):
+        import json
+        from pathlib import Path
+        from site_apps.central.src.reports.ndt_history_import import read_results
+        from site_apps.central.src.services.ut_report_service import make_ut_template, prepare_ut_history_report, write_ut_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            history = folder / "history.json"
+            history.write_text(json.dumps({"2026-11-29": {"ndt_results": [
+                {"검사방법": "MT", "Joint No.": "MT-01"},
+                {"검사방법": "UT", "업체": "펌프사", "품명": "SHAFT", "Joint No.": "UT-01",
+                 "재질": "SCM415", "관경": "Ø50×458L", "수량": "6", "규격": "KS D 0248", "결과": "불합격"},
+            ]}}, ensure_ascii=False), encoding="utf-8")
+            with patch("site_apps.central.src.reports.ndt_history_import.history_path", return_value=history):
+                selected = read_results("검증", "UT")
+            self.assertEqual([row["Joint No."] for row in selected], ["UT-01"])
+            report = prepare_ut_history_report(selected, {}, {"발주처": "시험 발주처", "보고서 번호": "UT-TEST"})
+            self.assertEqual(report["code"], "KS")
+            template = folder / "UT-KS.xlsx"
+            output = folder / "report.xlsx"
+            make_ut_template(template, "KS")
+            write_ut_report(template, output, report)
+            w = openpyxl.load_workbook(output)
+            try:
+                self.assertEqual(w["UT 갑지"]["B3"].value, "시험 발주처")
+                self.assertEqual(w["UT 을지"]["B3"].value, "시험 발주처")
+                self.assertEqual(
+                    (w["UT 을지"]["A5"].value, w["UT 을지"]["C5"].value, w["UT 을지"]["K5"].value),
+                    ("UT-01", "V", "Ø50×458L / 6EA"),
+                )
+            finally:
+                w.close()
+
     def test_client_contract_tab_ui_renders_clients_and_contracts(self):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(site_profile, "get_profiles_root", return_value=tmp):
@@ -210,6 +296,101 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
                     self.assertEqual(len(tab.contract_tree.get_children()), 1)
                 finally:
                     root.destroy()
+
+    def test_report_catalog_scanner_reads_ledgers_and_imports_clients(self):
+        from site_apps.central.src.services.report_catalog_service import (
+            import_catalog_clients_to_store,
+            load_report_catalog,
+            save_report_catalog,
+            scan_report_archive,
+            search_catalog_items,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "1.5 2025 성적서"
+            (archive / "※ 성적서 작성시 서명 스캔본 사용금지 ※").mkdir(parents=True)
+            (archive / "＊성적서 양식").mkdir(parents=True)
+            wb_tpl = openpyxl.Workbook()
+            wb_tpl.active["A1"] = "MT"
+            wb_tpl.save(archive / "＊성적서 양식" / "MT.xlsx")
+
+            cli_dir = archive / "서울검사" / "JST"
+            cli_dir.mkdir(parents=True)
+            wb_led = openpyxl.Workbook()
+            ws = wb_led.active
+            ws.append(["2025 제이에스티 시험성적서 발행대장"])
+            ws.append([])
+            ws.append(["일련번호", "발 행 일 자", "발 행 번 호", "발주처", "공사명 / 품 명", "의 뢰 자", "발 급 자", "재발행", "", "비고"])
+            ws.append([1, "2025-06-27", "SIS/GI-JST-MT-TNTFIFLES001", "한테크", "N/A / WORM SHAFT", "이태호차장", "이은수", "", "", "KS"])
+            wb_led.save(cli_dir / "2025 제이에스티 성적서 발행대장.xlsx")
+
+            wb_rep = openpyxl.Workbook()
+            ws_r = wb_rep.active
+            ws_r["B8"] = "Project Name 공사명"
+            ws_r["C8"] = "JST 프로젝트"
+            ws_r["J8"] = "Item Name 품명"
+            ws_r["K8"] = "WORM SHAFT"
+            ws_r["B10"] = "Material 재질"
+            ws_r["C10"] = "SCM440"
+            ws_r["E10"] = "Thickness 두께"
+            ws_r["F10"] = "25mm"
+            wb_rep.save(cli_dir / "SIS_JST_MT_001.xlsx")
+
+            catalog = scan_report_archive(str(archive), max_reports_per_client=2)
+            self.assertEqual(catalog["stats"]["client_count"], 1)
+            self.assertEqual(catalog["stats"]["ledger_count"], 1)
+            self.assertEqual(len(catalog["templates"]), 1)
+            self.assertEqual(catalog["clients"][0]["corp"], "서울검사")
+            self.assertEqual(catalog["clients"][0]["name"], "JST")
+            self.assertIn("이태호차장", catalog["clients"][0]["requesters"])
+
+            found = search_catalog_items(catalog, query="WORM SHAFT", method="MT")
+            self.assertGreaterEqual(len(found), 1)
+            self.assertTrue(any(it.get("material") == "SCM440" for it in found))
+
+            with patch.object(site_profile, "get_profiles_root", return_value=os.path.join(tmp, "profiles")):
+                prof = site_profile.create_site_profile("smb_cat", "카탈로그 테스트", site_type="smb_general")
+                save_report_catalog(catalog, prof)
+                reloaded = load_report_catalog(prof)
+                self.assertEqual(reloaded["stats"]["client_count"], 1)
+
+                res1 = import_catalog_clients_to_store(reloaded, profile=prof)
+                self.assertEqual(res1, {"added": 1, "skipped": 0})
+                res2 = import_catalog_clients_to_store(reloaded, profile=prof)
+                self.assertEqual(res2, {"added": 0, "skipped": 1})
+
+    def test_merge_report_catalogs_accumulates_multiple_years(self):
+        from site_apps.central.src.services.report_catalog_service import merge_report_catalogs
+
+        cat_2024 = {
+            "source_roots": [r"N:\개인\1.4 2024 성적서"],
+            "templates": [{"name": "MT.xlsx", "mode": "MT", "path": r"N:\2024\MT.xlsx"}],
+            "clients": [{"corp": "서울검사", "name": "경성기공", "requesters": ["고승순"], "methods": ["MT"], "standards": ["KS"], "report_prefixes": ["SISGI-KSMC-MT-"], "latest_date": "2024-11-10", "latest_report_no": "R2024", "entry_count": 5}],
+            "items": [{"corp": "서울검사", "client": "경성기공", "item_name": "SPINDLE", "method": "MT", "standard": "KS", "material": "SCM440", "size": "Ø80", "ident_nos": ["YOKE-1"], "from_report": True, "latest_date": "2024-11-10", "latest_report_no": "R2024", "count": 3}],
+            "stats": {"client_count": 1, "ledger_count": 1, "item_count": 1},
+        }
+        cat_2025 = {
+            "source_roots": [r"N:\개인\1.5 2025 성적서"],
+            "templates": [{"name": "PT.xlsx", "mode": "PT", "path": r"N:\2025\PT.xlsx"}],
+            "clients": [
+                {"corp": "서울검사", "name": "경성기공", "requesters": ["고승순"], "methods": ["UT"], "standards": ["KS"], "report_prefixes": ["SISGI-KSMC-UT-"], "latest_date": "2025-12-01", "latest_report_no": "R2025", "entry_count": 7},
+                {"corp": "서울검사", "name": "에버랜드", "requesters": [], "methods": ["MT"], "standards": ["ISO"], "report_prefixes": [], "latest_date": "2025-10-28", "latest_report_no": "E2025", "entry_count": 4},
+            ],
+            "items": [
+                {"corp": "서울검사", "client": "경성기공", "item_name": "SPINDLE", "method": "MT", "standard": "KS", "material": "", "size": "", "ident_nos": ["YOKE-2"], "from_report": True, "latest_date": "2025-12-01", "latest_report_no": "R2025", "count": 4},
+                {"corp": "서울검사", "client": "에버랜드", "item_name": "롤링X트레인", "method": "MT", "standard": "ISO", "material": "", "size": "Ø35×340", "ident_nos": ["C23"], "from_report": True, "latest_date": "2025-10-28", "latest_report_no": "E2025", "count": 2},
+            ],
+            "stats": {"client_count": 2, "ledger_count": 2, "item_count": 2},
+        }
+        merged = merge_report_catalogs(cat_2024, cat_2025)
+        self.assertEqual(len(merged["source_roots"]), 2)
+        self.assertEqual(merged["stats"]["client_count"], 2)
+        self.assertEqual(merged["stats"]["item_count"], 2)
+        spindle = next(it for it in merged["items"] if it["item_name"] == "SPINDLE")
+        self.assertEqual(spindle["material"], "SCM440")
+        self.assertEqual(spindle["size"], "Ø80")
+        self.assertEqual(spindle["ident_nos"], ["YOKE-1", "YOKE-2"])
+        self.assertEqual(spindle["count"], 7)
 
 
 if __name__ == "__main__":

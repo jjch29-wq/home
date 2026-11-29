@@ -15,6 +15,8 @@ def format_window_title(profile) -> str:
         return "자재 및 소모품 관리 시스템 (Material Manager)"
     inv_tag = "공용재고" if getattr(profile, "inventory_mode", "shared") == "shared" else "독립재고"
     display = getattr(profile, "display_name", "") or getattr(profile, "profile_id", "기본")
+    if f"({inv_tag})" in display:
+        return f"[{APP_BRAND_NAME}] {display}"
     return f"[{APP_BRAND_NAME}] {display} ({inv_tag})"
 
 

@@ -14,8 +14,15 @@ from site_apps.central.src.site_profile import (
     get_profiles_root,
 )
 
-SUPPORTED_TEMPLATE_MODES: tuple[str, ...] = ("PMI", "RT", "PT", "MT", "PAUT", "PHOTO", "STATEMENT")
+SUPPORTED_TEMPLATE_MODES: tuple[str, ...] = ("PMI", "RT", "PT", "MT", "UT", "PAUT", "PHOTO", "STATEMENT")
 DEFAULT_CLIENT_KEY = "default"
+TEMPLATE_CODES = ("KS", "ASME", "ASTM", "JIS", "ISO", "AWS", "API", "EN")
+
+
+def _template_key(mode: str, code: str = "") -> str:
+    mode = mode.strip().upper()
+    code = code.strip().upper()
+    return f"{mode}:{code}" if code else mode
 
 
 def _library_paths(profile: SiteProfile | None = None) -> tuple[str, str]:
@@ -55,16 +62,61 @@ def _save_registry(data: dict[str, Any], profile: SiteProfile | None = None) -> 
     os.replace(tmp_path, registry_path)
 
 
+def convert_xls_to_xlsx(source_xls_path: str, target_xlsx_path: str) -> str:
+    """Convert a legacy .xls template into .xlsx via Windows Excel COM (read-only on source)."""
+    src = os.path.abspath(source_xls_path)
+    dst = os.path.abspath(target_xlsx_path)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    try:
+        import win32com.client  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "구형 .xls 파일을 .xlsx로 자동 변환하려면 pywin32(Excel COM)가 필요합니다. "
+            "엑셀에서 해당 파일을 .xlsx로 저장한 뒤 등록해 주세요."
+        ) from exc
+
+    excel = None
+    wb = None
+    try:
+        excel = win32com.client.DispatchEx("Excel.Application")
+        excel.Visible = False
+        excel.DisplayAlerts = False
+        wb = excel.Workbooks.Open(src, ReadOnly=True)
+        # 51 = xlOpenXMLWorkbook (.xlsx)
+        wb.SaveAs(dst, FileFormat=51)
+    except Exception as exc:
+        raise RuntimeError(
+            f".xls → .xlsx 변환에 실패했습니다 ({exc}). "
+            "엑셀에서 .xlsx로 저장한 뒤 다시 등록해 주세요."
+        ) from exc
+    finally:
+        if wb is not None:
+            try:
+                wb.Close(SaveChanges=False)
+            except Exception:
+                pass
+        if excel is not None:
+            try:
+                excel.Quit()
+            except Exception:
+                pass
+    return dst
+
+
 def register_template(
     source_path: str,
     mode: str,
     *,
     client_id: str | None = None,
+    code: str = "",
     description: str = "",
     copy_into_library: bool = True,
     profile: SiteProfile | None = None,
 ) -> dict[str, Any]:
     mode_up = str(mode or "").strip().upper()
+    code = code.strip().upper()
+    if code and code not in TEMPLATE_CODES:
+        raise ValueError(f"지원하지 않는 적용 코드입니다: {code}")
     if mode_up not in SUPPORTED_TEMPLATE_MODES:
         raise ValueError(f"지원하지 않는 템플릿 모드입니다: {mode}")
     if not source_path or not os.path.isfile(source_path):
@@ -72,16 +124,20 @@ def register_template(
 
     client_key = str(client_id or "").strip() or DEFAULT_CLIENT_KEY
     _, templates_dir = _library_paths(profile)
+    converted_from_xls = False
 
     if copy_into_library:
-        target_dir = os.path.join(templates_dir, client_key)
+        target_dir = os.path.join(templates_dir, client_key, code) if code else os.path.join(templates_dir, client_key)
         os.makedirs(target_dir, exist_ok=True)
-        ext = os.path.splitext(source_path)[1] or ".xlsx"
-        base_name = os.path.basename(source_path)
-        stored_path = os.path.join(target_dir, f"{mode_up}_{base_name}" if not base_name.upper().startswith(mode_up) else base_name)
-        if not stored_path.lower().endswith(ext.lower()):
-            stored_path += ext
-        if os.path.abspath(source_path) != os.path.abspath(stored_path):
+        stem, ext = os.path.splitext(os.path.basename(source_path))
+        ext = ext or ".xlsx"
+        target_ext = ".xlsx" if ext.lower() == ".xls" else ext
+        prefix_name = f"{mode_up}_{stem}" if not stem.upper().startswith(mode_up) else stem
+        stored_path = os.path.join(target_dir, prefix_name + target_ext)
+        if ext.lower() == ".xls":
+            convert_xls_to_xlsx(source_path, stored_path)
+            converted_from_xls = True
+        elif os.path.abspath(source_path) != os.path.abspath(stored_path):
             shutil.copy2(source_path, stored_path)
     else:
         stored_path = os.path.abspath(source_path)
@@ -91,12 +147,14 @@ def register_template(
     entry = {
         "client_id": client_key,
         "mode": mode_up,
+        "code": code,
         "path": stored_path,
         "filename": os.path.basename(stored_path),
         "description": description.strip(),
+        "converted_from_xls": converted_from_xls,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
-    client_bucket[mode_up] = entry
+    client_bucket[_template_key(mode_up, code)] = entry
     _save_registry(registry, profile)
     return entry
 
@@ -105,10 +163,11 @@ def resolve_template(
     mode: str,
     *,
     client_id: str | None = None,
+    code: str = "",
     profile: SiteProfile | None = None,
 ) -> dict[str, Any] | None:
     """Resolve client-specific template first, falling back to profile default template."""
-    mode_up = str(mode or "").strip().upper()
+    key_for_mode = _template_key(mode, code)
     registry = _load_registry(profile)
     entries = registry.get("entries", {})
 
@@ -119,10 +178,57 @@ def resolve_template(
         candidates.append(DEFAULT_CLIENT_KEY)
 
     for key in candidates:
-        entry = entries.get(key, {}).get(mode_up)
+        entry = entries.get(key, {}).get(key_for_mode)
         if isinstance(entry, dict) and entry.get("path") and os.path.isfile(entry["path"]):
             return dict(entry)
     return None
+
+
+def resolve_template_for_client_name(
+    mode: str,
+    client_name: str | None = None,
+    *,
+    code: str = "",
+    profile: SiteProfile | None = None,
+) -> dict[str, Any] | None:
+    """Resolve template by client display name (via Client Master lookup) with DEFAULT fallback."""
+    client_id = None
+    target_name = str(client_name or "").strip().casefold()
+    if target_name:
+        try:
+            from site_apps.central.src.services.client_contract_store import load_client_contract_store
+            store = load_client_contract_store(profile)
+            for cli in store.get("clients", []):
+                if str(cli.get("name") or "").strip().casefold() == target_name:
+                    client_id = cli.get("client_id")
+                    break
+        except Exception:
+            pass
+    return resolve_template(mode, client_id=client_id, code=code, profile=profile)
+
+
+def register_catalog_default_templates(
+    catalog: dict[str, Any],
+    *,
+    profile: SiteProfile | None = None,
+) -> list[dict[str, Any]]:
+    """Register discovered archive templates (e.g. ＊성적서 양식/MT.xlsx, PT.xlsx) as DEFAULT templates."""
+    registered: list[dict[str, Any]] = []
+    for tpl in catalog.get("templates") or []:
+        mode = str(tpl.get("mode") or "").strip().upper()
+        path = str(tpl.get("path") or "").strip()
+        if mode not in SUPPORTED_TEMPLATE_MODES or not path or not os.path.isfile(path):
+            continue
+        entry = register_template(
+            path,
+            mode,
+            client_id=DEFAULT_CLIENT_KEY,
+            description="스캔된 표준 양식 자동 등록",
+            copy_into_library=True,
+            profile=profile,
+        )
+        registered.append(entry)
+    return registered
 
 
 def list_templates(
@@ -148,15 +254,16 @@ def remove_template(
     mode: str,
     *,
     client_id: str | None = None,
+    code: str = "",
     profile: SiteProfile | None = None,
 ) -> bool:
-    mode_up = str(mode or "").strip().upper()
+    key_for_mode = _template_key(mode, code)
     client_key = str(client_id or "").strip() or DEFAULT_CLIENT_KEY
     registry = _load_registry(profile)
     bucket = registry.get("entries", {}).get(client_key)
-    if not isinstance(bucket, dict) or mode_up not in bucket:
+    if not isinstance(bucket, dict) or key_for_mode not in bucket:
         return False
-    del bucket[mode_up]
+    del bucket[key_for_mode]
     if not bucket:
         del registry["entries"][client_key]
     _save_registry(registry, profile)

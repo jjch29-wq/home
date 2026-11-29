@@ -20,9 +20,21 @@ from site_apps.central.src.services.flexible_billing_service import (
 from site_apps.central.src.services.template_library import (
     DEFAULT_CLIENT_KEY,
     SUPPORTED_TEMPLATE_MODES,
+    TEMPLATE_CODES,
     list_templates,
+    register_catalog_default_templates,
     register_template,
     remove_template,
+)
+from site_apps.central.src.services.report_catalog_service import (
+    has_xls_support,
+    import_catalog_clients_to_store,
+    load_report_catalog,
+    merge_report_catalogs,
+    save_report_catalog,
+    scan_report_archive,
+    scan_single_client_archive,
+    search_catalog_items,
 )
 from site_apps.central.src.site_profile import get_active_profile
 
@@ -49,11 +61,32 @@ class ClientContractTab(ttk.Frame):
         paned.add(left, weight=2)
 
         left_btns = ttk.Frame(left)
-        left_btns.pack(fill="x", pady=(0, 6))
+        left_btns.pack(fill="x", pady=(0, 4))
         ttk.Button(left_btns, text="+ 거래처 추가", command=self._add_client, style="Primary.TButton").pack(side="left", padx=2)
         ttk.Button(left_btns, text="✏️ 수정", command=self._edit_selected_client).pack(side="left", padx=2)
         ttk.Button(left_btns, text="🗑️ 삭제", command=self._delete_selected_client, style="Danger.TButton").pack(side="left", padx=2)
         ttk.Button(left_btns, text="🔄 업체목록 반영", command=self._sync_companies_to_app, style="Secondary.TButton").pack(side="right", padx=2)
+
+        catalog_btns = ttk.Frame(left)
+        catalog_btns.pack(fill="x", pady=(0, 6))
+        ttk.Button(
+            catalog_btns,
+            text="📂 전체 스캔",
+            command=self._scan_report_archive_folder,
+            style="Info.TButton",
+        ).pack(side="left", padx=2)
+        ttk.Button(
+            catalog_btns,
+            text="🔍 선택 거래처 전수 스캔",
+            command=self._scan_selected_client_full,
+            style="Warning.TButton",
+        ).pack(side="left", padx=2)
+        ttk.Button(
+            catalog_btns,
+            text="📚 카탈로그",
+            command=self._open_report_catalog_dialog,
+            style="Secondary.TButton",
+        ).pack(side="left", padx=2)
 
         c_cols = ("name", "biz_no", "contact", "terms")
         self.client_tree = ttk.Treeview(left, columns=c_cols, show="headings", selectmode="browse")
@@ -114,18 +147,26 @@ class ClientContractTab(ttk.Frame):
             state="readonly",
             width=10,
         ).pack(side="left", padx=(0, 6))
+        self.tpl_code_var = tk.StringVar(value="미지정")
+        ttk.Label(tpl_btns, text="코드").pack(side="left", padx=(0, 4))
+        ttk.Combobox(
+            tpl_btns, textvariable=self.tpl_code_var, values=("미지정", *TEMPLATE_CODES), state="readonly", width=8,
+        ).pack(side="left", padx=(0, 6))
         ttk.Button(tpl_btns, text="+ 템플릿 등록", command=self._register_template, style="Primary.TButton").pack(side="left", padx=2)
+        ttk.Button(tpl_btns, text="📥 기본 양식 자동 등록", command=self._import_default_templates_from_catalog, style="Info.TButton").pack(side="left", padx=2)
         ttk.Button(tpl_btns, text="📂 파일 열기", command=self._open_selected_template, style="Secondary.TButton").pack(side="left", padx=2)
         ttk.Button(tpl_btns, text="🗑️ 삭제", command=self._delete_selected_template, style="Danger.TButton").pack(side="left", padx=2)
 
-        t_cols = ("scope", "mode", "filename", "updated_at")
+        t_cols = ("scope", "mode", "code", "filename", "updated_at")
         self.tpl_tree = ttk.Treeview(tpl_box, columns=t_cols, show="headings", selectmode="browse")
         self.tpl_tree.heading("scope", text="적용 대상")
         self.tpl_tree.heading("mode", text="검사 모드")
+        self.tpl_tree.heading("code", text="적용 코드")
         self.tpl_tree.heading("filename", text="등록 파일명")
         self.tpl_tree.heading("updated_at", text="갱신일시")
         self.tpl_tree.column("scope", width=130, anchor="center")
         self.tpl_tree.column("mode", width=85, anchor="center")
+        self.tpl_tree.column("code", width=75, anchor="center")
         self.tpl_tree.column("filename", width=240, anchor="w")
         self.tpl_tree.column("updated_at", width=140, anchor="center")
         self.tpl_tree.pack(fill="both", expand=True)
@@ -181,16 +222,20 @@ class ClientContractTab(ttk.Frame):
             )
 
         self.tpl_tree.delete(*self.tpl_tree.get_children())
-        entries = list_templates(client_id=client_id, profile=self.profile) if client_id else list_templates(profile=self.profile)
+        entries = list_templates(profile=self.profile)
+        if client_id:
+            visible_scopes = {client_id, DEFAULT_CLIENT_KEY}
+            entries = [item for item in entries if item.get("client_id", DEFAULT_CLIENT_KEY) in visible_scopes]
         for item in entries:
             cid = item.get("client_id", DEFAULT_CLIENT_KEY)
             scope = "기본 공용" if cid == DEFAULT_CLIENT_KEY else self._clients_by_id.get(cid, {}).get("name", cid)
-            iid = f"{cid}::{item['mode']}"
+            code = item.get("code") or ""
+            iid = f"{cid}::{item['mode']}::{code}"
             self.tpl_tree.insert(
                 "",
                 "end",
                 iid=iid,
-                values=(scope, item.get("mode", ""), item.get("filename", ""), item.get("updated_at", "")),
+                values=(scope, item.get("mode", ""), code or "미지정", item.get("filename", ""), item.get("updated_at", "")),
             )
 
     def _open_client_dialog(self, existing: dict | None = None):
@@ -232,11 +277,19 @@ class ClientContractTab(ttk.Frame):
                 return
             dlg.destroy()
             self.refresh_all()
+            self._notify_app_companies_changed()
 
         btns = ttk.Frame(frm)
         btns.grid(row=len(fields), column=0, columnspan=2, sticky="e", pady=(10, 0))
         ttk.Button(btns, text="취소", command=dlg.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(btns, text="저장", command=save, style="Primary.TButton").pack(side="right")
+
+    def _notify_app_companies_changed(self):
+        if self.main_app and hasattr(self.main_app, "sync_managed_companies_to_tabs"):
+            try:
+                self.main_app.sync_managed_companies_to_tabs()
+            except Exception:
+                pass
 
     def _add_client(self):
         self._open_client_dialog(None)
@@ -257,40 +310,43 @@ class ClientContractTab(ttk.Frame):
             return
         delete_client(cid, profile=self.profile)
         self.refresh_all()
+        self._notify_app_companies_changed()
 
     def _sync_companies_to_app(self):
         if not self.main_app or not hasattr(self.main_app, "companies"):
             return
-        added = 0
+        before = len(self.main_app.companies)
         for c in self._clients_by_id.values():
             name = c.get("name", "").strip()
             if name and name not in self.main_app.companies:
                 self.main_app.companies.append(name)
-                added += 1
-        if hasattr(self.main_app, "update_registration_combos"):
-            try:
-                self.main_app.update_registration_combos()
-            except Exception:
-                pass
-        messagebox.showinfo("동기화 완료", f"거래처 {added}건을 앱 업체 목록에 반영했습니다.", parent=self)
+        self._notify_app_companies_changed()
+        added = max(0, len(self.main_app.companies) - before)
+        messagebox.showinfo("동기화 완료", f"거래처 목록을 모든 탭에 반영했습니다. (신규 {added}건)", parent=self)
 
     def _open_contract_dialog(self, existing: dict | None = None):
         client_id = (existing or {}).get("client_id") or self._selected_client_id()
         if not client_id:
             messagebox.showwarning("거래처 선택", "먼저 좌측에서 거래처를 선택하세요.", parent=self)
             return
+        client_name = str(self._clients_by_id.get(client_id, {}).get("name") or "").strip()
 
         dlg = tk.Toplevel(self)
-        dlg.title("계약·단가표 편집" if existing else "새 계약 추가")
-        dlg.geometry("680x520")
+        dlg.title(f"계약·단가표 편집 — {client_name}" if existing else f"새 계약 추가 — {client_name}")
+        dlg.geometry("720x540")
         dlg.transient(self.winfo_toplevel())
         dlg.grab_set()
 
         frm = ttk.Frame(dlg, padding=12)
         frm.pack(fill="both", expand=True)
 
-        name_var = tk.StringVar(value=(existing or {}).get("contract_name", ""))
-        type_var = tk.StringVar(value=(existing or {}).get("contract_type", "annual_unit"))
+        default_type_code = "per_job" if getattr(self.profile, "site_type", "") == "smb_general" else "annual_unit"
+        init_type_code = (existing or {}).get("contract_type", default_type_code)
+        label_to_code = {label: code for code, label in CONTRACT_TYPE_LABELS.items()}
+        type_labels = tuple(CONTRACT_TYPE_LABELS.values())
+
+        name_var = tk.StringVar(value=(existing or {}).get("contract_name") or client_name)
+        type_var = tk.StringVar(value=CONTRACT_TYPE_LABELS.get(init_type_code, CONTRACT_TYPE_LABELS[default_type_code]))
         start_var = tk.StringVar(value=(existing or {}).get("start_date", ""))
         end_var = tk.StringVar(value=(existing or {}).get("end_date", ""))
         budget_var = tk.StringVar(value=str((existing or {}).get("budget_amount", 0)))
@@ -302,7 +358,7 @@ class ClientContractTab(ttk.Frame):
         ttk.Label(top, text="계약명 *:").grid(row=0, column=0, sticky="w", pady=3)
         ttk.Entry(top, textvariable=name_var, width=28).grid(row=0, column=1, sticky="ew", padx=4, pady=3)
         ttk.Label(top, text="계약유형:").grid(row=0, column=2, sticky="w", pady=3)
-        ttk.Combobox(top, textvariable=type_var, values=tuple(CONTRACT_TYPE_LABELS.keys()), state="readonly", width=16).grid(row=0, column=3, sticky="ew", padx=4, pady=3)
+        ttk.Combobox(top, textvariable=type_var, values=type_labels, state="readonly", width=16).grid(row=0, column=3, sticky="ew", padx=4, pady=3)
 
         ttk.Label(top, text="시작일:").grid(row=1, column=0, sticky="w", pady=3)
         ttk.Entry(top, textvariable=start_var, width=16).grid(row=1, column=1, sticky="ew", padx=4, pady=3)
@@ -319,13 +375,47 @@ class ClientContractTab(ttk.Frame):
         top.columnconfigure(1, weight=1)
         top.columnconfigure(3, weight=1)
 
+        rate_hdr = ttk.Frame(frm)
+        rate_hdr.pack(fill="x", pady=(10, 4))
         ttk.Label(
-            frm,
+            rate_hdr,
             text="자유 단가표 (한 줄당: 품목코드, 품목명, 검사방법, 규격, 단위, 단가, 계약수량)",
             font=("Malgun Gothic", 9, "bold"),
-        ).pack(anchor="w", pady=(10, 4))
+        ).pack(side="left")
 
         rate_text = tk.Text(frm, height=12, font=("Consolas", 10))
+
+        def _load_client_catalog_rates():
+            catalog = load_report_catalog(self.profile)
+            items = search_catalog_items(catalog, client_name=client_name)
+            if not items:
+                messagebox.showinfo(
+                    "카탈로그 품목 없음",
+                    f"'{client_name}'의 스캔된 성적서 품목이 없습니다.\n"
+                    "먼저 [📂 전체 스캔] 또는 [🔍 선택 거래처 전수 스캔]을 실행해 주세요.",
+                    parent=dlg,
+                )
+                return
+            lines = []
+            for idx, it in enumerate(items[:40], 1):
+                method = it.get("method") or "MT"
+                code = f"{method}-{idx:02d}"
+                item_nm = str(it.get("item_name") or "").replace(",", " ").strip()
+                spec = str(it.get("size") or it.get("standard") or "일반").replace(",", " ").strip()
+                lines.append(f"{code}, {item_nm}, {method}, {spec}, EA, 0, 1")
+            if rate_text.get("1.0", "end").strip():
+                if not messagebox.askyesno("단가표 채우기", f"'{client_name}'의 스캔 품목 {len(lines)}건으로 단가표를 채울까요?", parent=dlg):
+                    return
+                rate_text.delete("1.0", "end")
+            rate_text.insert("1.0", "\n".join(lines))
+
+        ttk.Button(
+            rate_hdr,
+            text="📚 이 거래처 카탈로그 품목 불러오기",
+            command=_load_client_catalog_rates,
+            style="Info.TButton",
+        ).pack(side="right")
+
         rate_text.pack(fill="both", expand=True)
         existing_rates = (existing or {}).get("rate_items") or []
         if existing_rates:
@@ -334,8 +424,6 @@ class ClientContractTab(ttk.Frame):
                 for r in existing_rates
             ]
             rate_text.insert("1.0", "\n".join(lines))
-        else:
-            rate_text.insert("1.0", "RT-01, 배관 RT 촬영, RT, 100A, 매, 25000, 100\nMT-01, 자분탐상검사, MT, 일반, m, 30000, 50")
 
         def save():
             parsed_rates = []
@@ -357,10 +445,11 @@ class ClientContractTab(ttk.Frame):
                         "contract_qty": parts[6] or 0,
                     }
                 )
+            selected_type_label = type_var.get()
             payload = {
                 "client_id": client_id,
                 "contract_name": name_var.get(),
-                "contract_type": type_var.get(),
+                "contract_type": label_to_code.get(selected_type_label, selected_type_label),
                 "start_date": start_var.get(),
                 "end_date": end_var.get(),
                 "budget_amount": budget_var.get(),
@@ -377,6 +466,7 @@ class ClientContractTab(ttk.Frame):
                 return
             dlg.destroy()
             self.refresh_all()
+            self._notify_app_companies_changed()
 
         btns = ttk.Frame(frm)
         btns.pack(fill="x", pady=(10, 0))
@@ -452,20 +542,56 @@ class ClientContractTab(ttk.Frame):
             return
         client_id = self._selected_client_id() or DEFAULT_CLIENT_KEY
         mode = self.tpl_mode_var.get()
+        code = self.tpl_code_var.get()
         try:
-            register_template(fp, mode, client_id=client_id, profile=self.profile)
+            entry = register_template(fp, mode, client_id=client_id, code=code if code != "미지정" else "", profile=self.profile)
         except Exception as err:
             messagebox.showerror("등록 오류", str(err), parent=self)
             return
         self._refresh_contracts_and_templates()
+        if entry.get("converted_from_xls"):
+            messagebox.showinfo(
+                "템플릿 변환·등록 완료",
+                f"구형 .xls 파일을 .xlsx로 자동 변환해 등록했습니다:\n{entry.get('filename', '')}",
+                parent=self,
+            )
+
+    def _import_default_templates_from_catalog(self):
+        catalog = load_report_catalog(self.profile)
+        if not catalog.get("templates"):
+            default_tpl_dir = r"N:\개인\1.5 2025 성적서\＊성적서 양식"
+            if os.path.isdir(default_tpl_dir):
+                found = []
+                for fname in sorted(os.listdir(default_tpl_dir)):
+                    fpath = os.path.join(default_tpl_dir, fname)
+                    if os.path.isfile(fpath) and os.path.splitext(fname)[1].lower() in (".xlsx", ".xlsm", ".xls"):
+                        mode = "MT" if "MT" in fname.upper() else ("PT" if "PT" in fname.upper() else ("RT" if "RT" in fname.upper() else ""))
+                        if mode:
+                            found.append({"name": fname, "mode": mode, "path": fpath})
+                catalog = {"templates": found}
+        if not catalog.get("templates"):
+            messagebox.showinfo(
+                "기본 양식 없음",
+                "스캔된 기본 양식(＊성적서 양식)이 없습니다.\n먼저 [📂 전체 스캔]을 실행하거나 [+ 템플릿 등록]으로 직접 등록해 주세요.",
+                parent=self,
+            )
+            return
+        try:
+            registered = register_catalog_default_templates(catalog, profile=self.profile)
+        except Exception as err:
+            messagebox.showerror("등록 오류", str(err), parent=self)
+            return
+        self._refresh_contracts_and_templates()
+        names = ", ".join(f"{e['mode']}({e['filename']})" for e in registered)
+        messagebox.showinfo("기본 양식 등록 완료", f"공통 기본 양식 {len(registered)}건을 등록했습니다:\n{names}", parent=self)
 
     def _open_selected_template(self):
         sel = self.tpl_tree.selection()
         if not sel:
             return
-        cid, mode = sel[0].split("::", 1)
+        cid, mode, code = sel[0].split("::", 2)
         entries = list_templates(client_id=cid, profile=self.profile)
-        target = next((e for e in entries if e.get("mode") == mode), None)
+        target = next((e for e in entries if e.get("mode") == mode and (e.get("code") or "") == code), None)
         if target and os.path.isfile(target.get("path", "")):
             try:
                 os.startfile(target["path"])
@@ -476,7 +602,349 @@ class ClientContractTab(ttk.Frame):
         sel = self.tpl_tree.selection()
         if not sel:
             return
-        cid, mode = sel[0].split("::", 1)
-        remove_template(mode, client_id=cid, profile=self.profile)
+        cid, mode, code = sel[0].split("::", 2)
+        remove_template(mode, client_id=cid, code=code, profile=self.profile)
         self._refresh_contracts_and_templates()
+
+    def _scan_report_archive_folder(self):
+        """Read-only background scan of an existing per-client NDT report archive folder."""
+        import threading
+
+        existing = load_report_catalog(self.profile)
+        initial_dir = (existing.get("source_roots") or [""])[0]
+        if not initial_dir or not os.path.isdir(initial_dir):
+            default_mybox = r"N:\개인\1.5 2025 성적서"
+            initial_dir = default_mybox if os.path.isdir(default_mybox) else ""
+        folder = filedialog.askdirectory(
+            title="기존 성적서 폴더 선택 (읽기 전용 스캔)",
+            initialdir=initial_dir or None,
+            parent=self,
+        )
+        if not folder:
+            return
+
+        merge_with_existing = True
+        if existing.get("clients") or existing.get("items"):
+            choice = messagebox.askyesnocancel(
+                "카탈로그 저장 방식 선택",
+                f"이미 저장된 성적서 카탈로그가 있습니다.\n"
+                f"(기존 폴더 {len(existing.get('source_roots') or [])}개 · 품목 {len(existing.get('items') or [])}건)\n\n"
+                "- [예]: 기존 데이터에 이번 폴더를 누적 병합 (2024+2025+2026 권장)\n"
+                "- [아니오]: 기존 카탈로그를 비우고 이번 폴더만 새로 저장",
+                parent=self,
+            )
+            if choice is None:
+                return
+            merge_with_existing = bool(choice)
+
+        cancel_event = threading.Event()
+        prog_win = tk.Toplevel(self)
+        prog_win.title("📂 성적서 폴더 스캔 중...")
+        prog_win.geometry("460x145")
+        prog_win.resizable(False, False)
+        prog_win.transient(self.winfo_toplevel())
+
+        ttk.Label(prog_win, text=f"폴더: {folder}", wraplength=430).pack(anchor="w", padx=14, pady=(12, 4))
+        status_var = tk.StringVar(value="준비 중...")
+        ttk.Label(prog_win, textvariable=status_var, foreground="#1d4ed8").pack(anchor="w", padx=14, pady=(0, 6))
+        pbar = ttk.Progressbar(prog_win, mode="indeterminate")
+        pbar.pack(fill="x", padx=14, pady=(0, 10))
+        pbar.start(12)
+
+        def _on_cancel():
+            cancel_event.set()
+            status_var.set("취소 요청됨... 현재 파일 마무리 중")
+
+        ttk.Button(prog_win, text="취소", command=_on_cancel).pack(pady=(0, 8))
+        prog_win.protocol("WM_DELETE_WINDOW", _on_cancel)
+
+        state: dict = {"label": "준비 중...", "count": 0, "done": False, "catalog": None, "error": None}
+
+        def _progress(name: str):
+            if "(" not in name:
+                state["count"] += 1
+            state["label"] = f"[{state['count']}번째 거래처] {name}"
+
+        def _worker():
+            try:
+                catalog = scan_report_archive(
+                    folder,
+                    max_reports_per_client=100,
+                    progress_cb=_progress,
+                    cancel_event=cancel_event,
+                )
+                if not cancel_event.is_set():
+                    final_catalog = merge_report_catalogs(existing, catalog) if merge_with_existing else catalog
+                    save_report_catalog(final_catalog, self.profile)
+                    state["catalog"] = final_catalog
+                else:
+                    state["catalog"] = catalog
+            except Exception as err:
+                state["error"] = err
+            finally:
+                state["done"] = True
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _poll():
+            if not prog_win.winfo_exists():
+                return
+            status_var.set(state["label"])
+            if not state["done"]:
+                self.after(120, _poll)
+                return
+            pbar.stop()
+            prog_win.destroy()
+            if state["error"] is not None:
+                messagebox.showerror("스캔 오류", f"성적서 폴더 스캔 중 오류가 발생했습니다:\n{state['error']}", parent=self)
+                return
+            if cancel_event.is_set():
+                messagebox.showinfo("스캔 취소", "성적서 폴더 스캔이 취소되었습니다.", parent=self)
+                return
+
+            catalog = state["catalog"]
+            stats = catalog.get("stats", {})
+            xls_note = ""
+            if stats.get("skipped_xls_count", 0) > 0 and not has_xls_support():
+                xls_note = f"\n※ 구형 .xls 파일 {stats['skipped_xls_count']}건은 xlrd 미설치로 건너뛰었습니다."
+            summary = (
+                f"읽기 전용 스캔이 완료되었습니다.\n\n"
+                f"- 대상 폴더: {folder}\n"
+                f"- 거래처 폴더: {stats.get('client_count', 0)}개\n"
+                f"- 발행대장 파싱: {stats.get('ledger_count', 0)}건\n"
+                f"- 추출된 품목·사양: {stats.get('item_count', 0)}건"
+                f"{xls_note}\n\n"
+                "스캔된 거래처를 [거래처 마스터]에 일괄 등록할까요?\n(이미 등록된 거래처는 중복 추가되지 않습니다.)"
+            )
+            if messagebox.askyesno("성적서 카탈로그 스캔 완료", summary, parent=self):
+                res = import_catalog_clients_to_store(catalog, profile=self.profile)
+                self.refresh_all()
+                self._notify_app_companies_changed()
+                messagebox.showinfo(
+                    "거래처 일괄 등록 완료",
+                    f"신규 등록: {res['added']}개 · 기존 유지(건너뜀): {res['skipped']}개",
+                    parent=self,
+                )
+
+        self.after(120, _poll)
+
+    def _scan_selected_client_full(self):
+        """Read-only background full scan of ALL Excel reports for the selected client."""
+        import threading
+
+        cid = self._selected_client_id()
+        if not cid or cid not in self._clients_by_id:
+            messagebox.showinfo("안내", "전수 스캔할 거래처를 좌측 목록에서 먼저 선택해 주세요.", parent=self)
+            return
+        client_name = str(self._clients_by_id[cid].get("name") or "").strip()
+        existing = load_report_catalog(self.profile)
+        root_dir = (existing.get("source_roots") or [""])[0]
+        if not root_dir or not os.path.isdir(root_dir):
+            default_mybox = r"N:\개인\1.5 2025 성적서"
+            root_dir = default_mybox if os.path.isdir(default_mybox) else filedialog.askdirectory(
+                title=f"'{client_name}' 성적서 상위 폴더 선택",
+                parent=self,
+            )
+        if not root_dir:
+            return
+
+        cancel_event = threading.Event()
+        prog_win = tk.Toplevel(self)
+        prog_win.title(f"🔍 [{client_name}] 성적서 전수 스캔 중...")
+        prog_win.geometry("460x145")
+        prog_win.resizable(False, False)
+        prog_win.transient(self.winfo_toplevel())
+
+        ttk.Label(prog_win, text=f"거래처: {client_name} ({root_dir})", wraplength=430).pack(anchor="w", padx=14, pady=(12, 4))
+        status_var = tk.StringVar(value="파일 탐색 중...")
+        ttk.Label(prog_win, textvariable=status_var, foreground="#1d4ed8").pack(anchor="w", padx=14, pady=(0, 6))
+        pbar = ttk.Progressbar(prog_win, mode="indeterminate")
+        pbar.pack(fill="x", padx=14, pady=(0, 10))
+        pbar.start(12)
+
+        def _on_cancel():
+            cancel_event.set()
+            status_var.set("취소 요청됨...")
+
+        ttk.Button(prog_win, text="취소", command=_on_cancel).pack(pady=(0, 8))
+        prog_win.protocol("WM_DELETE_WINDOW", _on_cancel)
+
+        state: dict = {"label": "파일 탐색 중...", "done": False, "catalog": None, "error": None}
+
+        def _worker():
+            try:
+                updated = scan_single_client_archive(
+                    root_dir,
+                    client_name,
+                    existing_catalog=existing,
+                    progress_cb=lambda msg: state.__setitem__("label", msg),
+                    cancel_event=cancel_event,
+                )
+                if not cancel_event.is_set():
+                    save_report_catalog(updated, self.profile)
+                state["catalog"] = updated
+            except Exception as err:
+                state["error"] = err
+            finally:
+                state["done"] = True
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _poll():
+            if not prog_win.winfo_exists():
+                return
+            status_var.set(state["label"])
+            if not state["done"]:
+                self.after(120, _poll)
+                return
+            pbar.stop()
+            prog_win.destroy()
+            if state["error"] is not None:
+                messagebox.showerror("전수 스캔 오류", str(state["error"]), parent=self)
+                return
+            if cancel_event.is_set():
+                messagebox.showinfo("취소", "전수 스캔이 취소되었습니다.", parent=self)
+                return
+            st = state["catalog"].get("stats", {})
+            messagebox.showinfo(
+                "전수 스캔 완료",
+                f"[{client_name}] 성적서 전수 스캔이 완료되었습니다.\n\n"
+                f"- 스캔한 엑셀 성적서: {st.get('last_single_client_files', 0)}개\n"
+                f"- 추출된 고유 품목·사양: {st.get('last_single_client_items', 0)}건\n\n"
+                "이제 [비파괴검사결과서] → [📚 카탈로그에서 품목 채우기]에서 바로 사용하실 수 있습니다.",
+                parent=self,
+            )
+
+        self.after(120, _poll)
+
+    def _open_report_catalog_dialog(self):
+        """Searchable viewer for scanned per-client items, materials, standards, and prefixes."""
+        catalog = load_report_catalog(self.profile)
+        if not catalog.get("clients") and not catalog.get("items"):
+            if messagebox.askyesno(
+                "카탈로그 비어 있음",
+                "저장된 성적서 카탈로그가 없습니다.\n지금 기존 성적서 폴더를 읽기 전용으로 스캔할까요?",
+                parent=self,
+            ):
+                self._scan_report_archive_folder()
+                catalog = load_report_catalog(self.profile)
+            if not catalog.get("clients") and not catalog.get("items"):
+                return
+
+        win = tk.Toplevel(self)
+        win.title("📚 기존 성적서 품목·사양 카탈로그")
+        win.geometry("1040x580")
+        win.transient(self.winfo_toplevel())
+
+        top = ttk.Frame(win, padding=8)
+        top.pack(fill="x")
+        client_choices = ["전체"] + sorted({
+            str(it.get("client") or "").strip()
+            for it in catalog.get("items", [])
+            if str(it.get("client") or "").strip()
+        })
+        ttk.Label(top, text="거래처:").pack(side="left")
+        c_var = tk.StringVar(value="전체")
+        ttk.Combobox(top, textvariable=c_var, values=client_choices, width=18).pack(side="left", padx=(4, 10))
+        ttk.Label(top, text="검사방법:").pack(side="left")
+        m_var = tk.StringVar(value="ALL")
+        ttk.Combobox(
+            top,
+            textvariable=m_var,
+            values=("ALL", "MT", "PT", "RT", "UT", "PAUT", "PMI"),
+            state="readonly",
+            width=8,
+        ).pack(side="left", padx=(4, 10))
+        ttk.Label(top, text="검색:").pack(side="left")
+        q_var = tk.StringVar()
+        q_entry = ttk.Entry(top, textvariable=q_var, width=20)
+        q_entry.pack(side="left", padx=(4, 8))
+        include_ledger_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text="발행대장 요약 포함", variable=include_ledger_var).pack(side="left")
+
+        def _bulk_import():
+            res = import_catalog_clients_to_store(catalog, profile=self.profile)
+            self.refresh_all()
+            self._notify_app_companies_changed()
+            messagebox.showinfo(
+                "거래처 일괄 등록 완료",
+                f"신규 등록: {res['added']}개 · 기존 유지(건너뜀): {res['skipped']}개",
+                parent=win,
+            )
+
+        ttk.Button(top, text="📥 스캔 거래처 일괄 등록", command=_bulk_import, style="Primary.TButton").pack(side="right", padx=2)
+
+        stats = catalog.get("stats", {})
+        roots = catalog.get("source_roots") or []
+        roots_text = ", ".join(os.path.basename(r) or r for r in roots) if roots else "-"
+        meta_text = (
+            f"누적 폴더({len(roots)}): {roots_text} · "
+            f"최근 스캔: {catalog.get('scanned_at', '-')} · "
+            f"거래처 {stats.get('client_count', 0)}개 · "
+            f"품목·사양 {stats.get('item_count', 0)}건"
+        )
+        ttk.Label(win, text=meta_text, foreground="#475569").pack(anchor="w", padx=10, pady=(0, 4))
+
+        cols = ("corp", "client", "customer", "item", "material", "thickness", "method", "standard", "latest_no", "count")
+        frame = ttk.Frame(win, padding=(8, 0, 8, 8))
+        frame.pack(fill="both", expand=True)
+        tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
+        headers = [
+            ("corp", "법인", 75),
+            ("client", "거래처", 125),
+            ("customer", "발주처", 130),
+            ("item", "품명/공사명", 180),
+            ("material", "재질", 95),
+            ("thickness", "두께", 65),
+            ("method", "방법", 55),
+            ("standard", "규격", 65),
+            ("latest_no", "최근 발행번호", 165),
+            ("count", "건수", 50),
+        ]
+        for cid, text, width in headers:
+            tree.heading(cid, text=text)
+            tree.column(cid, width=width, anchor="center" if cid in ("corp", "method", "standard", "thickness", "count") else "w")
+        yscroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=yscroll.set)
+        yscroll.pack(side="right", fill="y")
+        tree.pack(fill="both", expand=True)
+
+        status_var = tk.StringVar()
+        ttk.Label(win, textvariable=status_var, foreground="#334155").pack(anchor="w", padx=10, pady=(0, 8))
+
+        def refresh_list(*_):
+            tree.delete(*tree.get_children())
+            c_sel = "" if c_var.get().strip() in ("", "전체") else c_var.get().strip()
+            matched = search_catalog_items(
+                catalog,
+                query=q_var.get(),
+                client_name=c_sel,
+                method=m_var.get(),
+                only_from_report=not include_ledger_var.get(),
+            )
+            for it in matched[:500]:
+                tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        it.get("corp", ""),
+                        it.get("client", ""),
+                        it.get("customer", ""),
+                        it.get("item_name", ""),
+                        it.get("material", ""),
+                        it.get("thickness", ""),
+                        it.get("method", ""),
+                        it.get("standard", ""),
+                        it.get("latest_report_no", ""),
+                        it.get("count", 0),
+                    ),
+                )
+            status_var.set(f"표시: {min(len(matched), 500)} / 검색 결과 {len(matched)}건")
+
+        c_var.trace_add("write", refresh_list)
+        q_var.trace_add("write", refresh_list)
+        m_var.trace_add("write", refresh_list)
+        include_ledger_var.trace_add("write", refresh_list)
+        refresh_list()
+        q_entry.focus_set()
 

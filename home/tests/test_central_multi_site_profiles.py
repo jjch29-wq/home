@@ -51,7 +51,7 @@ class CentralMultiSiteProfileTests(unittest.TestCase):
         smb = site_profile.load_site_profile("smb_general")
         self.assertEqual(smb.site_type, "smb_general")
         self.assertEqual(smb.inventory_mode, "shared")
-        self.assertFalse(smb.is_tab_enabled("work_log"))
+        self.assertTrue(smb.is_tab_enabled("work_log"))
         self.assertFalse(smb.is_tab_enabled("ndt_billing"))
         self.assertTrue(smb.is_tab_enabled("daily_usage"))
         self.assertTrue(smb.is_tab_enabled("monthly"))
@@ -180,6 +180,133 @@ class CentralMultiSiteProfileTests(unittest.TestCase):
             self.assertEqual(ws["J8"].value, 300000)
             self.assertEqual(ws["J9"].value, 400000)
             self.assertEqual(ws["J10"].value, 700000)
+
+    def test_ndt_history_import_resolves_active_multi_site_profile(self):
+        import json
+        from site_apps.central.src.reports import ndt_history_import
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(site_profile, "get_profiles_root", return_value=tmp):
+                prof = site_profile.create_site_profile(
+                    "smb_report_test",
+                    "테스트 건별업체",
+                    site_type="smb_general",
+                    inventory_mode="shared",
+                )
+                site_profile.set_active_profile_id("smb_report_test")
+                hist_file = Path(site_profile.get_profile_data_dir(prof)) / "daily_work_history.json"
+                hist_file.parent.mkdir(parents=True, exist_ok=True)
+                hist_file.write_text(
+                    json.dumps(
+                        {
+                            "2026-11-28": {
+                                "현장명": "A공장",
+                                "ndt_results": [
+                                    {
+                                        "업체": "테스트 건별업체",
+                                        "검사방법": "MT",
+                                        "라인번호": "L-101",
+                                        "Joint No.": "J-01",
+                                        "구간": "S1",
+                                        "결과": "합격",
+                                        "MT": "2",
+                                    }
+                                ],
+                            }
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+
+                sites = ndt_history_import.get_available_sites()
+                self.assertEqual(sites[0], "[현재 프로필] 테스트 건별업체")
+                resolved = ndt_history_import.history_path(sites[0])
+                self.assertEqual(resolved, hist_file)
+
+                rows = ndt_history_import.read_results(sites[0], "MT")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["라인번호"], "L-101")
+                self.assertEqual(rows[0]["Joint No."], "J-01")
+                self.assertEqual(rows[0]["_source_site"], sites[0])
+
+    def test_shared_inventory_isolates_daily_usage_and_preserves_central_sheets(self):
+        from types import SimpleNamespace
+        from site_apps.central.src.services.data_loader import load_data_impl, save_data_impl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_db = os.path.join(tmp, "Material_Inventory.xlsx")
+            with pd.ExcelWriter(shared_db, engine="openpyxl") as writer:
+                pd.DataFrame(
+                    [{"MaterialID": 1, "품목명": "필름", "모델명": "MX125", "수량": 100.0, "Active": 1}]
+                ).to_excel(writer, sheet_name="Materials", index=False)
+                pd.DataFrame(
+                    [{"Date": "2026-11-01", "MaterialID": 1, "Site": "중앙지사", "Type": "IN", "Quantity": 100.0, "Note": "", "User": "", "차량번호": "", "주행거리": "", "차량점검": "", "차량비고": ""}]
+                ).to_excel(writer, sheet_name="Transactions", index=False)
+                pd.DataFrame(
+                    [{"Date": "2026-11-25", "Site": "열수송관", "업체명": "다림건설(주)", "MaterialID": 1, "Usage": 5.0, "Note": "", "EntryTime": "2026-11-25 09:00:00"}]
+                ).to_excel(writer, sheet_name="DailyUsage", index=False)
+                pd.DataFrame(
+                    [{"MaterialID": 1, "Year": 2026, "Month": 11, "Site": "열수송관", "Usage": 5.0, "Note": "", "EntryDate": "2026-11-25"}]
+                ).to_excel(writer, sheet_name="MonthlyUsage", index=False)
+                pd.DataFrame(
+                    [{"Site": "중앙지사", "Period": "2026", "Revenue": 1000000.0}]
+                ).to_excel(writer, sheet_name="Budget", index=False)
+                pd.DataFrame(
+                    [{"Category": "Labor", "Name": "부장", "Spec": "", "Unit": "", "Rate": 55250000}]
+                ).to_excel(writer, sheet_name="Settings", index=False)
+
+            with patch.object(site_profile, "get_profiles_root", return_value=os.path.join(tmp, "profiles")):
+                smb = site_profile.create_site_profile(
+                    "smb_iso_ops", "중소업체 테스트", site_type="smb_general", inventory_mode="shared"
+                )
+                ops_path = site_profile.resolve_operations_db_path(smb, shared_db)
+                self.assertTrue(ops_path.endswith(os.path.join("smb_iso_ops", "data", "Operations_Data.xlsx")))
+
+                def make_host(profile):
+                    host = SimpleNamespace(
+                        site_profile=profile,
+                        db_path=shared_db,
+                        bundle_dir=tmp,
+                        config_path=os.path.join(tmp, "cfg.json"),
+                        _sync_dataframe_schema=lambda df, _name: df,
+                        extract_sn_from_model=lambda m, s: (m, s),
+                        refresh_inquiry_filters=lambda: None,
+                        show_error_dialog=lambda title, msg: (_ for _ in ()).throw(AssertionError(f"{title}: {msg}")),
+                    )
+                    host.save_data = lambda: save_data_impl(host)
+                    return host
+
+                # 1. Loading SMB profile shares Materials(100) but sees ZERO central DailyUsage/Budget
+                smb_host = make_host(smb)
+                load_data_impl(smb_host)
+                self.assertEqual(float(smb_host.materials_df.loc[0, "수량"]), 100.0)
+                self.assertTrue(smb_host.daily_usage_df.empty)
+                self.assertTrue(smb_host.budget_df.empty)
+
+                # 2. Saving SMB DailyUsage writes Operations_Data.xlsx without touching central DailyUsage
+                smb_host.daily_usage_df = pd.DataFrame(
+                    [{"Date": "2026-11-28", "Site": "알파공장", "업체명": "알파기계", "MaterialID": 1, "Usage": 2.0, "Note": "", "EntryTime": "2026-11-28 10:00:00"}]
+                )
+                self.assertTrue(save_data_impl(smb_host))
+                self.assertTrue(os.path.isfile(ops_path))
+
+                # 3. Updating shared stock in SMB updates Materials in shared_db while preserving central DailyUsage
+                smb_host.materials_df.loc[0, "수량"] = 90.0
+                self.assertTrue(save_data_impl(smb_host))
+
+                # 4. Reload SMB -> sees 알파기계 + shared stock 90
+                smb_reload = make_host(smb)
+                load_data_impl(smb_reload)
+                self.assertEqual(float(smb_reload.materials_df.loc[0, "수량"]), 90.0)
+                self.assertEqual(list(smb_reload.daily_usage_df["업체명"]), ["알파기계"])
+
+                # 5. Reload Central -> still sees 다림건설(주) intact + shared stock 90
+                central = site_profile.load_site_profile("central")
+                central_host = make_host(central)
+                load_data_impl(central_host)
+                self.assertEqual(float(central_host.materials_df.loc[0, "수량"]), 90.0)
+                self.assertEqual(list(central_host.daily_usage_df["업체명"]), ["다림건설(주)"])
 
 
 if __name__ == "__main__":

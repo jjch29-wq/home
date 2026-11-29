@@ -109,6 +109,39 @@ def delete_client(client_id: str, *, profile: SiteProfile | None = None) -> bool
     return True
 
 
+def list_managed_company_names(
+    profile: SiteProfile | None = None,
+    *,
+    include_catalog: bool = True,
+) -> list[str]:
+    """Return sorted unique client/company names from Client Master (+ optional report catalog)."""
+    active = profile or get_active_profile()
+    names: set[str] = set()
+    store = load_client_contract_store(active)
+    for client in store.get("clients", []):
+        name = str(client.get("name") or "").strip()
+        if name:
+            names.add(name)
+    if include_catalog:
+        try:
+            profile_dir = get_profile_data_dir(active)
+            cat_path = (
+                os.path.join(profile_dir, "report_catalog.json")
+                if profile_dir
+                else os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data", "report_catalog.json"))
+            )
+            if os.path.isfile(cat_path):
+                with open(cat_path, "r", encoding="utf-8") as stream:
+                    cat = json.load(stream)
+                for entry in cat.get("clients", []) if isinstance(cat, dict) else []:
+                    cname = str(entry.get("name") or "").strip()
+                    if cname:
+                        names.add(cname)
+        except Exception:
+            pass
+    return sorted(names)
+
+
 def _normalize_rate_items(rate_items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(rate_items or [], 1):

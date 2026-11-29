@@ -1580,7 +1580,10 @@ class ReportExtractionMixin:
                 else: mode = "PMI"
             except: mode = "PMI"
             
-            from site_apps.central.src.reports.ndt_history_import import select_history_rows
+            from site_apps.central.src.reports.ndt_history_import import (
+                select_history_rows, smb_history_preview_row, uses_smb_result_columns,
+            )
+            smb_columns = uses_smb_result_columns(mode)
             ndt_list = select_history_rows(self.root, mode)
             if not ndt_list:
                 return
@@ -1636,17 +1639,31 @@ class ReportExtractionMixin:
                 if "Th'k(mm)" in keys_attr: new_row["Th'k(mm)"] = thickness
                 if not thickness and any(k in keys_attr for k in ('T', "Th'k(mm)")):
                     new_row['Remarks'] = '두께 확인 필요'
+                if any(k in keys_attr for k in ('Test Item', 'Item')):
+                    item_val = r.get("품명", "")
+                    if item_val:
+                        if 'Test Item' in keys_attr:
+                            new_row['Test Item'] = item_val
+                        if 'Item' in keys_attr:
+                            new_row['Item'] = item_val
                 if any(k in keys_attr for k in ('Material', 'Mat')):
-                    from site_apps.central.src.reports.pipe_material_spec import infer_row_pipe_material
-                    inferred_mat = infer_row_pipe_material(
-                        {'Size': size, 'Line No.': dwg},
-                        item_name=self._mode_item_name(mode) if hasattr(self, '_mode_item_name') else '',
-                    )
-                    if inferred_mat:
-                        if 'Material' in keys_attr and not new_row.get('Material'):
-                            new_row['Material'] = inferred_mat
-                        if 'Mat' in keys_attr and not new_row.get('Mat'):
-                            new_row['Mat'] = inferred_mat
+                    explicit_mat = r.get("재질", "")
+                    if explicit_mat:
+                        if 'Material' in keys_attr:
+                            new_row['Material'] = explicit_mat
+                        if 'Mat' in keys_attr:
+                            new_row['Mat'] = explicit_mat
+                    elif not smb_columns:
+                        from site_apps.central.src.reports.pipe_material_spec import infer_row_pipe_material
+                        inferred_mat = infer_row_pipe_material(
+                            {'Size': size, 'Line No.': dwg},
+                            item_name=self._mode_item_name(mode) if hasattr(self, '_mode_item_name') else '',
+                        )
+                        if inferred_mat:
+                            if 'Material' in keys_attr and not new_row.get('Material'):
+                                new_row['Material'] = inferred_mat
+                            if 'Mat' in keys_attr and not new_row.get('Mat'):
+                                new_row['Mat'] = inferred_mat
                 
                 # 용접사 / Welder
                 welder = self._normalize_daily_photo_welder(
@@ -1655,7 +1672,7 @@ class ReportExtractionMixin:
                 if "Welder" in keys_attr: new_row["Welder"] = welder
                 
                 # 검사길이 / Tested Length
-                test_len = r.get("검사길이", "")
+                test_len = r.get("검사길이", "") or r.get("수량", "")
                 if not test_len and mode in ["PAUT", "MT", "PT"]:
                     test_len = r.get(mode, "")
                 if "Tested Length" in keys_attr: new_row["Tested Length"] = test_len
@@ -1689,6 +1706,9 @@ class ReportExtractionMixin:
                 elif res == "불합격":
                     if "Rej" in keys_attr: new_row["Rej"] = "X"
                     if "Evaluation" in keys_attr: new_row["Evaluation"] = "Rej"
+
+                if smb_columns:
+                    new_row.update(smb_history_preview_row(r))
                 
                 new_row["selected"] = True
                 new_row["_status"] = "new"
@@ -2946,10 +2966,33 @@ class ReportExtractionMixin:
             activebackground="#e2e8f0", activeforeground="#1e293b",
             relief="solid", bd=1, cursor="hand2", padx=10, pady=5
         )
-        has_extra = mode in ("RT", "PAUT")
+        from site_apps.central.src.site_profile import get_active_profile
+        is_multi_profile = not get_active_profile().is_central
+        has_extra = mode in ("RT", "PAUT") or is_multi_profile
         btn_daily.pack(side='left', fill='x', expand=True, padx=(0, 6) if has_extra else 0)
         btn_daily.bind("<Enter>", lambda e, b=btn_daily: b.configure(bg="#e2e8f0"))
         btn_daily.bind("<Leave>", lambda e, b=btn_daily: b.configure(bg="#f8fafc"))
+
+        # 멀티사업장 프로필: 기존 성적서 카탈로그 기반 업체·품목 자동채움
+        if is_multi_profile:
+            btn_catalog = tk.Button(
+                action_bar,
+                text="📚 업체·품목 자동채움",
+                command=lambda m=mode: self._open_catalog_autofill_dialog(m),
+                font=("Malgun Gothic", 9, "bold"),
+                bg="#eef2ff",
+                fg="#3730a3",
+                activebackground="#e0e7ff",
+                activeforeground="#312e81",
+                relief="solid",
+                bd=1,
+                cursor="hand2",
+                padx=8,
+                pady=5,
+            )
+            btn_catalog.pack(side='left', fill='x', expand=True, padx=(0, 6) if mode in ("RT", "PAUT") else 0)
+            btn_catalog.bind("<Enter>", lambda e, b=btn_catalog: b.configure(bg="#e0e7ff"))
+            btn_catalog.bind("<Leave>", lambda e, b=btn_catalog: b.configure(bg="#eef2ff"))
 
         # RT 모드 추가 액션: 의뢰서 결과 반영
         if mode == "RT":
@@ -3005,26 +3048,64 @@ class ReportExtractionMixin:
 
         if mode == "RT":
             target_file = self.rt_target_file_path.get()
-            template_path = self.rt_template_file_path.get()
+            template_var = self.rt_template_file_path
             data = self.rt_extracted_data
         elif mode == "KOGAS":
             target_file = self.kogas_target_file_path.get()
-            template_path = self.kogas_template_file_path.get()
+            template_var = self.kogas_template_file_path
             data = self.kogas_extracted_data
         elif mode == "PT":
             target_file = self.pt_target_file_path.get()
-            template_path = self.pt_template_file_path.get()
+            template_var = self.pt_template_file_path
             data = self.pt_extracted_data
         elif mode == "MT":
             target_file = self.mt_target_file_path.get()
-            template_path = self.mt_template_file_path.get()
+            template_var = self.mt_template_file_path
             data = self.mt_extracted_data
         else:
             target_file = self.target_file_path.get()
-            template_path = self.template_file_path.get()
+            template_var = self.template_file_path
             data = self.extracted_data
+
+        template_path = template_var.get()
+        from site_apps.central.src.site_profile import get_active_profile
+
+        profile = get_active_profile()
+        catalog_item = getattr(self, "_report_catalog_items_by_mode", {}).get(mode)
+        smb_mode = profile.site_type == "smb_general" and mode in ("MT", "PT")
+        if catalog_item and not profile.is_central and not smb_mode and mode != "KOGAS":
+            from tkinter import filedialog
+            from site_apps.central.src.services.template_library import resolve_template_for_client_name
+
+            code = str(catalog_item.get("standard") or "").strip().upper()
+            entry = resolve_template_for_client_name(mode, catalog_item.get("client"), code=code, profile=profile) if code else None
+            if entry:
+                template_path = entry["path"]
+            else:
+                detail = catalog_item.get("code_detail") or code or "원본 코드 미확인"
+                if not messagebox.askokcancel(
+                    "성적서 양식 확인",
+                    f"{mode} / {detail}\n\n해당 코드로 등록된 양식이 없습니다. "
+                    "적용 가능한 양식을 직접 확인하고 선택하시겠습니까?",
+                ):
+                    return
+                template_path = filedialog.askopenfilename(
+                    title=f"{mode} / {code or '코드 미확인'} 성적서 양식 선택",
+                    filetypes=[("Excel 양식", "*.xlsx *.xlsm")],
+                )
+                if not template_path:
+                    return
+            template_var.set(template_path)
+        elif not smb_mode and not os.path.isfile(template_path):
+            from site_apps.central.src.services.template_library import resolve_template
+
+            if not profile.is_central and mode != "KOGAS":
+                entry = resolve_template(mode, profile=profile)
+                if entry:
+                    template_path = entry["path"]
+                    template_var.set(template_path)
         
-        if not template_path:
+        if not smb_mode and not template_path:
             messagebox.showwarning("파일 미선택", f"{mode} 양식(Template) 파일을 선택해주세요.")
             return
             
@@ -3033,7 +3114,7 @@ class ReportExtractionMixin:
             return
 
         # [NEW] 템플릿 파일 존재 여부 및 기본 구조 확인
-        if not os.path.exists(template_path):
+        if not smb_mode and not os.path.isfile(template_path):
             messagebox.showerror("오류", f"템플릿 파일을 찾을 수 없습니다:\n{template_path}")
             return
         self.save_settings() # This now captures all setting_vars (Logo X/Y, Print Area, etc.)
@@ -3061,14 +3142,58 @@ class ReportExtractionMixin:
             messagebox.showwarning("항목 미선택", f"선택된 {mode} 데이터가 없습니다. 미리보기에서 항목을 체크해주세요.")
             return
 
+        smb_context = None
+        if smb_mode:
+            from tkinter import filedialog
+            from site_apps.central.src.services.report_catalog_service import load_report_catalog
+            from site_apps.central.src.services.smb_template_filler import smb_report_context
+            from site_apps.central.src.services.template_library import resolve_template_for_client_name
+
+            try:
+                smb_context = smb_report_context(final_list, mode, load_report_catalog(profile), catalog_item)
+            except ValueError as exc:
+                messagebox.showwarning("성적서 데이터 확인", str(exc))
+                return
+            code = smb_context["standard"]
+            entry = resolve_template_for_client_name(mode, smb_context["client"], code=code, profile=profile) if code else None
+            if entry:
+                template_path = entry["path"]
+                if str(entry.get("source_check_code") or "").casefold() == smb_context["code"].casefold():
+                    smb_context["source_check_cells"] = entry.get("source_check_cells") or ()
+                    smb_context["source_condition_cells"] = entry.get("source_condition_cells") or {}
+            elif code or smb_context["code"] or any(row.get("_source_id") for row in final_list):
+                detail = smb_context["code"] or code or "원본 코드 미확인"
+                if not messagebox.askokcancel(
+                    "성적서 양식 확인",
+                    f"{mode} / {detail}\n\n해당 코드로 등록된 양식이 없습니다. "
+                    "적용 가능한 양식을 직접 확인하고 선택하시겠습니까?",
+                ):
+                    return
+                template_path = filedialog.askopenfilename(
+                    title=f"{mode} 성적서 양식 선택", filetypes=[("Excel 양식", "*.xlsx *.xlsm")],
+                )
+                if not template_path:
+                    return
+            if not os.path.isfile(template_path):
+                messagebox.showerror("양식 확인", f"{mode} 양식 파일을 선택해 주세요.\n{template_path}")
+                return
+            template_var.set(template_path)
+            self.save_settings()
+
         if mode == "RT":
             self._run_rt_process(final_list, template_path, mode="RT")
         elif mode == "KOGAS":
             self._run_rt_process(final_list, template_path, mode="KOGAS")
         elif mode == "PT":
-            self._run_pt_process(final_list, template_path)
+            if smb_mode:
+                self._run_pt_process(final_list, template_path, smb_context=smb_context)
+            else:
+                self._run_pt_process(final_list, template_path)
         elif mode == "MT":
-            self._run_mt_process(final_list, template_path)
+            if smb_mode:
+                self._run_mt_process(final_list, template_path, smb_context=smb_context)
+            else:
+                self._run_mt_process(final_list, template_path)
         else:
             self._run_pmi_process(final_list, template_path)
 
@@ -3080,3 +3205,169 @@ class ReportExtractionMixin:
                 widget.selection_clear()
             self.root.focus_set()
         except: pass
+
+    def _open_catalog_autofill_dialog(self, mode, *, on_select=None, client="", allow_other_methods=True):
+        """Pick a client/item entry from the scanned report catalog and auto-fill Gapji fields."""
+        from site_apps.central.src.services.report_catalog_service import (
+            load_report_catalog,
+            search_catalog_items,
+        )
+
+        catalog = load_report_catalog()
+        if not catalog.get("items"):
+            messagebox.showinfo(
+                "성적서 카탈로그 없음",
+                "저장된 기존 성적서 카탈로그가 없습니다.\n"
+                "[거래처·계약 관리] 탭 → [📂 기존 성적서 폴더 스캔]을 먼저 실행해 주세요.",
+                parent=self.root,
+            )
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title(f"📚 업체·품목 자동채움 ({mode})")
+        win.geometry("960x520")
+        win.transient(self.root)
+
+        top = ttk.Frame(win, padding=8)
+        top.pack(fill="x")
+        client_choices = ["전체"] + sorted({
+            str(it.get("client") or "").strip()
+            for it in catalog.get("items", [])
+            if str(it.get("client") or "").strip()
+        })
+        ttk.Label(top, text="거래처:").pack(side="left")
+        c_var = tk.StringVar(value=client or "전체")
+        ttk.Combobox(top, textvariable=c_var, values=client_choices, width=18).pack(side="left", padx=(4, 10))
+        ttk.Label(top, text="검색:").pack(side="left")
+        q_var = tk.StringVar()
+        q_entry = ttk.Entry(top, textvariable=q_var, width=24)
+        q_entry.pack(side="left", padx=(4, 10))
+        all_modes_var = tk.BooleanVar(value=False)
+        if allow_other_methods:
+            ttk.Checkbutton(top, text=f"전체 방법({mode})", variable=all_modes_var).pack(side="left", padx=(0, 8))
+        include_ledger_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text="발행대장 요약 포함", variable=include_ledger_var).pack(side="left")
+
+        cols = ("corp", "client", "customer", "project", "item", "material", "method", "standard", "prefix")
+        frame = ttk.Frame(win, padding=(8, 0, 8, 8))
+        frame.pack(fill="both", expand=True)
+        tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
+        for cid, label, width in (
+            ("corp", "법인", 70),
+            ("client", "거래처", 120),
+            ("customer", "발주처", 120),
+            ("project", "공사명", 140),
+            ("item", "품명", 150),
+            ("material", "재질", 90),
+            ("method", "방법", 50),
+            ("standard", "규격", 60),
+            ("prefix", "번호 접두어", 140),
+        ):
+            tree.heading(cid, text=label)
+            tree.column(cid, width=width, anchor="center" if cid in ("corp", "method", "standard") else "w")
+        yscroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=yscroll.set)
+        yscroll.pack(side="right", fill="y")
+        tree.pack(fill="both", expand=True)
+
+        matched_rows = []
+        status_var = tk.StringVar()
+        ttk.Label(win, textvariable=status_var, foreground="#334155").pack(anchor="w", padx=10, pady=(0, 4))
+
+        def refresh_list(*_):
+            tree.delete(*tree.get_children())
+            matched_rows.clear()
+            method_filter = "ALL" if all_modes_var.get() else mode
+            c_sel = "" if c_var.get().strip() in ("", "전체") else c_var.get().strip()
+            found = search_catalog_items(
+                catalog,
+                query=q_var.get(),
+                client_name=c_sel,
+                method=method_filter,
+                only_from_report=not include_ledger_var.get(),
+            )
+            matched_rows.extend(found[:400])
+            for idx, it in enumerate(matched_rows):
+                tree.insert(
+                    "",
+                    "end",
+                    iid=str(idx),
+                    values=(
+                        it.get("corp", ""),
+                        it.get("client", ""),
+                        it.get("customer", ""),
+                        it.get("project_name", ""),
+                        it.get("item_name", ""),
+                        it.get("material", ""),
+                        it.get("method", ""),
+                        it.get("standard", ""),
+                        it.get("report_prefix", ""),
+                    ),
+                )
+            status_var.set(f"표시 {len(matched_rows)}건 / 전체 검색 {len(found)}건 (더블클릭으로 갑지 적용)")
+
+        def apply_selected(_event=None):
+            sel = tree.selection()
+            if not sel:
+                return
+            item = matched_rows[int(sel[0])]
+            if on_select is not None:
+                if on_select(item) is not False:
+                    win.destroy()
+                return
+            if not hasattr(self, "_report_catalog_items_by_mode"):
+                self._report_catalog_items_by_mode = {}
+            self._report_catalog_items_by_mode[mode] = item
+            customer = item.get("customer") or ""
+            project = item.get("project_name") or item.get("client") or ""
+            if hasattr(self, "gapji_project") and project:
+                self.gapji_project.set(project)
+            if hasattr(self, "gapji_customer"):
+                self.gapji_customer.set(customer)
+            if hasattr(self, "gapji_item") and item.get("item_name"):
+                self.gapji_item.set(item["item_name"])
+            if hasattr(self, "gapji_material") and item.get("material"):
+                self.gapji_material.set(item["material"])
+            if hasattr(self, "gapji_report_no") and item.get("report_prefix"):
+                self.gapji_report_no.set(item["report_prefix"])
+            # Auto-link client-specific or profile default template if registered
+            try:
+                from site_apps.central.src.services.template_library import resolve_template_for_client_name
+                code = str(item.get("standard") or "").strip().upper()
+                tpl_entry = resolve_template_for_client_name(mode, item.get("client") or customer, code=code) if code else None
+                if tpl_entry and tpl_entry.get("path"):
+                    tpl_attr = {
+                        "MT": "mt_template_file_path",
+                        "PT": "pt_template_file_path",
+                        "RT": "rt_template_file_path",
+                        "PAUT": "paut_template_file_path",
+                        "PMI": "template_file_path",
+                    }.get(mode)
+                    if tpl_attr and hasattr(self, tpl_attr):
+                        getattr(self, tpl_attr).set(tpl_entry["path"])
+            except Exception:
+                pass
+            if hasattr(self, "save_settings"):
+                try:
+                    self.save_settings()
+                except Exception:
+                    pass
+            if hasattr(self, "update_gapji_preview"):
+                try:
+                    self.update_gapji_preview()
+                except Exception:
+                    pass
+            win.destroy()
+
+        btns = ttk.Frame(win, padding=(8, 4, 8, 8))
+        btns.pack(fill="x")
+        ttk.Button(btns, text="취소", command=win.destroy).pack(side="right", padx=4)
+        ttk.Button(btns, text="✅ 갑지에 자동채움 적용", command=apply_selected).pack(side="right", padx=4)
+
+        c_var.trace_add("write", refresh_list)
+        q_var.trace_add("write", refresh_list)
+        all_modes_var.trace_add("write", refresh_list)
+        include_ledger_var.trace_add("write", refresh_list)
+        tree.bind("<Double-1>", apply_selected)
+        refresh_list()
+        q_entry.focus_set()
