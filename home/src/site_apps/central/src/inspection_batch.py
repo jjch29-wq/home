@@ -134,6 +134,15 @@ def allocate_labor(records, date, ot_calculator=None):
     return sum(meals.values())
 
 
+def resolve_daily_work_site(app):
+    site = app.cb_daily_site.get().strip()
+    if not site and getattr(getattr(app, 'site_profile', None), 'site_type', None) == 'smb_general':
+        site = app.cb_daily_company.get().strip()
+        if site:
+            app.cb_daily_site.set(site)
+    return site
+
+
 def combine_plans(plans, shared, ot_calculator=None):
     """Preserve each inspection's crew, sharing only daily site/vehicle expenses."""
     result = deepcopy(plans)
@@ -276,7 +285,7 @@ class InspectionBatch(ttk.LabelFrame):
     def add(self):
         app = self.app
         try:
-            site = app.cb_daily_site.get().strip()
+            site = resolve_daily_work_site(app)
             method = app.cb_daily_test_method.get().strip().upper()
             if not site or not method:
                 raise ValueError('현장명과 검사방법을 입력하세요.')
@@ -484,7 +493,7 @@ class InspectionBatch(ttk.LabelFrame):
     def shared(self):
         app = self.app
         client_val = app.cb_daily_client.get().strip() if hasattr(app, 'cb_daily_client') else '한국지역난방공사'
-        shared = {'Date': app.ent_daily_date.get_date(), 'Site': app.cb_daily_site.get().strip(),
+        shared = {'Date': app.ent_daily_date.get_date(), 'Site': resolve_daily_work_site(app),
                   '발주처': client_val or '한국지역난방공사',
                   '업체명': app.cb_daily_company.get().strip(),
                   '출장비': number(app.ent_daily_travel_cost.get(), '출장비'),
@@ -561,6 +570,11 @@ class InspectionBatch(ttk.LabelFrame):
             return
         # Persistence succeeded: never retain a retryable batch after this point.
         self.clear()
+        from site_apps.central.src.views.daily_contract_registration import offer_daily_contract_registration
+        offer_daily_contract_registration(
+            self.app, (plan["common_data"] for plan in plans),
+            company=shared["업체명"], day=shared["Date"], trip_fee=shared["출장비"],
+        )
         try:
             self.app.save_tab_config()
             self.app.clear_daily_usage_form_all(keep_date=True, keep_workers=True)

@@ -571,6 +571,15 @@ def _parse_report_sheet(raw_rows, file_path: Path, *, corp_name: str, client_nam
             elif ("규격" in compact or "Code" in compact or "Procedure" in compact) and not info["code_detail"]:
                 code_val = neighbor_value(r_idx, c_idx)
                 if code_val:
+                    if not re.search(r"\bRev\.?\s*\d", code_val, re.I) and r_idx + 1 < len(raw_rows):
+                        for rev_col in range(c_idx + 1, len(row)):
+                            if not re.fullmatch(r"Rev\.?|Revision|개정번호", _clean_text(row[rev_col]), re.I):
+                                continue
+                            next_row = raw_rows[r_idx + 1]
+                            revision = _clean_text(next_row[rev_col]) if rev_col < len(next_row) else ""
+                            if re.fullmatch(r"\d+[A-Za-z]?", revision):
+                                code_val = f"{code_val} (Rev. {revision})"
+                            break
                     info["code_detail"] = code_val
                     std = _extract_standard_from_text(code_val)
                     if std:

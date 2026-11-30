@@ -552,7 +552,10 @@ class DailyWorkReportManager:
         memo_text = str(data.get('note', '') or '').strip()
         if pad_details and memo_text.startswith('[PAD 세부내역]'):
             memo_text = ""
-        note_text = "\n\n".join(text for text in (detail_text, memo_text) if text)
+        ndt_memo = str(data.get('ndt_diameter_memo', '') or '').strip()
+        if ndt_memo and ndt_memo in memo_text:
+            ndt_memo = ''
+        note_text = "\n\n".join(text for text in (detail_text, memo_text, ndt_memo) if text)
         if note_text:
             start_cell = sheet.cell(row=note_range_start, column=2)
             start_cell.value = note_text

@@ -11,6 +11,7 @@ from site_apps.central.src.data_sync import (
     get_data_connection_error,
     get_history_path,
     get_process_photos_dir,
+    read_daily_work_history,
 )
 import sys
 import json
@@ -1082,6 +1083,7 @@ class DailyWorkLogTab(ttk.Frame):
         lines = set()
         companies = set()
         welders = set(self.welder_names)
+        self._history_size_rows = []
         for day_data in history.values():
             for row in day_data.get('ndt_results', []):
                 section = str(row.get('구간', '') or '').strip()
@@ -1094,6 +1096,8 @@ class DailyWorkLogTab(ttk.Frame):
                     lines.add(line_no)
                 if company:
                     companies.add(company)
+                if getattr(self, '_is_smb_profile', False) and (size := str(row.get('관경') or '').strip()):
+                    self._history_size_rows.append((company, str(row.get('품명') or '').strip(), size))
                 if welder:
                     welders.add(welder)
 
@@ -1152,8 +1156,8 @@ class DailyWorkLogTab(ttk.Frame):
 
         if getattr(self, '_is_smb_profile', False):
             self.ndt_cols = (
-                '업체', '검사방법', '품명', '라인번호', 'Joint No.',
-                '재질', '관경', '두께', '규격', '결과', '구간정보', '수량'
+                '업체', '공사명', '검사방법', '품명', '라인번호', 'Joint No.',
+                '재질', '관경', '두께', '규격', '결과', '분류', '구간정보', '수량'
             )
         else:
             self.ndt_cols = (
@@ -1169,6 +1173,16 @@ class DailyWorkLogTab(ttk.Frame):
         selection_menu = tk.Menu(selection_button, tearoff=False)
         selection_menu.add_command(label='입력된 행 선택', command=self._select_filled_ndt_rows)
         selection_menu.add_command(label='전체 해제', command=self._clear_ndt_selection)
+        if self._is_smb_profile:
+            selection_menu.add_separator()
+            selection_menu.add_command(label='선택 행 품번을 품명으로 이동…', command=self._move_checked_part_numbers)
+            selection_menu.add_command(label='선택 행 규격/사이즈 일괄 적용…', command=self._apply_checked_sizes)
+            selection_menu.add_command(label='선택 행 위로', command=lambda: self._move_checked_rows(-1))
+            selection_menu.add_command(label='선택 행 아래로', command=lambda: self._move_checked_rows(1))
+            selection_menu.add_command(label='선택 범위 아래로 채우기 (Ctrl+D)',
+                                       command=lambda: self._ndt_clipboard.fill_down())
+            selection_menu.add_command(label='셀 복사 (Ctrl+C)', command=lambda: self._ndt_clipboard.copy())
+            selection_menu.add_command(label='셀 붙여넣기 (Ctrl+V)', command=lambda: self._ndt_clipboard.paste())
         selection_button.configure(menu=selection_menu)
         selection_button.grid(row=0, column=0, padx=(2, 6), pady=(0, 3), sticky='w')
         self._ndt_selection_menu = selection_menu
@@ -1220,6 +1234,8 @@ class DailyWorkLogTab(ttk.Frame):
             '공사구분': 85,
             '검사방법': 72,
             '품명': 165,
+            '공사명': 100,
+            '분류': 55,
             '구간': 85,
             '작업구분': 85,
             '핫태핑개소': 80,
@@ -1249,7 +1265,7 @@ class DailyWorkLogTab(ttk.Frame):
             '규격': '적용규격',
             '구간정보': '판정/비고',
         }
-        left_aligned = {'라인번호', 'Joint No.', '구간정보', '품명', '업체'} if getattr(self, '_is_smb_profile', False) else {'라인번호', '구간정보'}
+        left_aligned = {'라인번호', 'Joint No.', '구간정보', '품명', '업체', '공사명'} if getattr(self, '_is_smb_profile', False) else {'라인번호', '구간정보'}
         for col in tree_columns:
             if getattr(self, '_is_smb_profile', False):
                 label = smb_header_labels.get(col, col)
@@ -1276,6 +1292,9 @@ class DailyWorkLogTab(ttk.Frame):
         self.ndt_grid_entries = []
         self._active_editor_state = None  # {'row': int, 'col': str, 'widget': Widget, 'full_values': list}
         self._init_ndt_inplace_editors()
+        if self._is_smb_profile:
+            from site_apps.central.src.views.ndt_grid_clipboard import NDTGridClipboard
+            self._ndt_clipboard = NDTGridClipboard(self)
 
         self.ndt_tree.bind('<ButtonPress-1>', self._on_ndt_tree_click)
         self.ndt_tree.bind('<ButtonRelease-1>', self._on_ndt_tree_release, add='+')
@@ -1495,10 +1514,19 @@ class DailyWorkLogTab(ttk.Frame):
             finally:
                 state['in_live_edit'] = False
 
+            if col_name == '검사방법':
+                self._default_mt_class_for_new_method(row, state.get('initial_value'))
             if run_triggers and cell.get() != state.get('initial_value') or state.get('combo_picked'):
                 cell.event_generate('<FocusOut>')
         finally:
             state['committing'] = False
+
+    @staticmethod
+    def _default_mt_class_for_new_method(row, previous_method):
+        if ('분류' in row and not str(previous_method or '').strip()
+                and row['검사방법'].get().strip().upper() == 'MT'
+                and not row['분류'].get().strip()):
+            row['분류'].set('1')
 
     def _prepare_dynamic_cell_options(self, row_idx, col_name):
         """셀 에디터를 열기 직전 현재 행의 업체/구간/검사방법에 맞춰 드롭다운 후보를 최신화한다."""
@@ -1512,13 +1540,11 @@ class DailyWorkLogTab(ttk.Frame):
                 choices = sorted({name for name in [*self.history_companies, *clients] if name}, key=str.casefold)
             elif col_name == '품명':
                 choices = report_item_names(catalog, row['업체'].get(), row['검사방법'].get())
+            elif col_name == '관경':
+                choices = self._smb_size_choices(row, catalog)
             else:
                 specs = self._catalog_specs_for_row(row, catalog)
-                material = row['재질'].get().strip().casefold()
-                if col_name == '관경' and material:
-                    specs = [(mat, size) for mat, size in specs if mat.casefold() == material]
-                index = 0 if col_name == '재질' else 1
-                choices = sorted({pair[index] for pair in specs if pair[index]}, key=str.casefold)
+                choices = sorted({material for material, _ in specs if material}, key=str.casefold)
             row[col_name]['values'] = [''] + choices
             return
         if col_name == '공사구분':
@@ -1549,6 +1575,29 @@ class DailyWorkLogTab(ttk.Frame):
                 row['규격']['values'] = ['', 'KS', 'ASME', 'ASTM', 'JIS', 'ISO', 'AWS']
             else:
                 self._sync_ndt_spec(row)
+
+    def _smb_size_choices(self, row, catalog=None):
+        from site_apps.central.src.services.report_catalog_service import load_report_catalog
+        from site_apps.central.src.services.work_history_rates import _client_key
+
+        if catalog is None:
+            catalog = load_report_catalog()
+        company = _client_key(row['업체'].get())
+        item = row['품명'].get().strip().casefold()
+        material = row['재질'].get().strip().casefold()
+        preferred = {size for mat, size in self._catalog_specs_for_row(row, catalog)
+                     if size and (not material or mat.casefold() == material)}
+        history = list(getattr(self, '_history_size_rows', []))
+        history.extend((entry['업체'].get(), entry['품명'].get(), entry['관경'].get().strip())
+                       for entry in self.ndt_grid_entries if entry['관경'].get().strip())
+        preferred.update(size for name, product, size in history
+                         if company and item and _client_key(name) == company and product.strip().casefold() == item)
+        all_sizes = {size for _, _, size in history}
+        for entry in catalog.get('items', []):
+            all_sizes.update(str(size).strip() for _, size in
+                             (entry.get('item_specs') or [(entry.get('material'), entry.get('size'))]) if size)
+        return list(dict.fromkeys(sorted(preferred, key=str.casefold) +
+                                  sorted(all_sizes - preferred, key=str.casefold)))
 
     def _catalog_specs_for_row(self, row, catalog=None):
         from site_apps.central.src.services.report_catalog_service import load_report_catalog, report_item_specs
@@ -1730,6 +1779,8 @@ class DailyWorkLogTab(ttk.Frame):
             cell.set(self._cell_combo_var.get())
         finally:
             state['in_live_edit'] = False
+        if col == '검사방법':
+            self._default_mt_class_for_new_method(row, state.get('initial_value'))
         cell.event_generate('<<ComboboxSelected>>')
         if self._is_smb_profile and col in ('품명', '재질'):
             specs = self._catalog_specs_for_row(row)
@@ -1836,12 +1887,20 @@ class DailyWorkLogTab(ttk.Frame):
         col_name = state['col']
         self._commit_active_cell_editor()
         self._hide_active_cell_editor()
+        if self._is_smb_profile and col_name == '수량':
+            if row_idx + 1 == len(self.ndt_grid_entries):
+                self._append_ndt_rows(10)
+            self._open_cell_editor(row_idx + 1, col_name)
+            return 'break'
         self.ndt_grid_entries[row_idx][col_name].event_generate('<Return>')
         return 'break'
 
     def _on_ndt_escape(self, _event=None):
         self._commit_active_cell_editor()
         self._hide_active_cell_editor()
+        clipboard = getattr(self, '_ndt_clipboard', None)
+        if clipboard is not None:
+            clipboard.reset()
         self._clear_ndt_selection()
         return 'break'
 
@@ -1870,6 +1929,9 @@ class DailyWorkLogTab(ttk.Frame):
 
         if col_num == 1:
             self._hide_active_cell_editor()
+            clipboard = getattr(self, '_ndt_clipboard', None)
+            if clipboard is not None:
+                clipboard.reset()
             if event.state & 0x0001:
                 return self._select_ndt_range(row_idx)
             var = self.ndt_selection_vars[row_idx]
@@ -1879,11 +1941,18 @@ class DailyWorkLogTab(ttk.Frame):
 
         col_idx = col_num - 2
         if 0 <= col_idx < len(self.ndt_cols):
+            clipboard = getattr(self, '_ndt_clipboard', None)
+            if clipboard is not None:
+                clipboard.start(row_idx, col_idx, event)
+                return 'break'
             col_name = self.ndt_cols[col_idx]
             self._open_cell_editor(row_idx, col_name)
             return 'break'
 
     def _on_ndt_tree_release(self, _event):
+        clipboard = getattr(self, '_ndt_clipboard', None)
+        if clipboard is not None and clipboard.drag_start is not None:
+            return clipboard.release()
         if getattr(self, '_resizing_ndt_col', False):
             self._resizing_ndt_col = False
 
@@ -1910,6 +1979,14 @@ class DailyWorkLogTab(ttk.Frame):
         except (IndexError, ValueError):
             return
         if 0 <= row_idx < len(self.ndt_grid_entries):
+            clipboard = getattr(self, '_ndt_clipboard', None)
+            column_id = self.ndt_tree.identify_column(event.x)
+            if clipboard is not None and column_id:
+                col_idx = int(column_id[1:]) - 2
+                if 0 <= col_idx < len(self.ndt_cols):
+                    clipboard.select_context_cell(row_idx, col_idx)
+                else:
+                    clipboard.reset()
             self._show_ndt_context_menu_for_row(event, self.ndt_grid_entries[row_idx])
 
     def _on_editor_right_click(self, event):
@@ -1918,6 +1995,9 @@ class DailyWorkLogTab(ttk.Frame):
             return
         row_idx = state['row']
         self._commit_active_cell_editor()
+        clipboard = getattr(self, '_ndt_clipboard', None)
+        if clipboard is not None:
+            clipboard.select_context_cell(row_idx, self.ndt_cols.index(state['col']))
         if 0 <= row_idx < len(self.ndt_grid_entries):
             self._show_ndt_context_menu_for_row(event, self.ndt_grid_entries[row_idx])
         return 'break'
@@ -1925,6 +2005,13 @@ class DailyWorkLogTab(ttk.Frame):
     def _show_ndt_context_menu_for_row(self, event, row_entries):
         self._select_ndt_row(row_entries)
         menu = tk.Menu(self, tearoff=0)
+        clipboard = getattr(self, '_ndt_clipboard', None)
+        if clipboard is not None and clipboard.anchor is not None:
+            menu.add_command(label="복사 (Ctrl+C)", command=clipboard.copy)
+            menu.add_command(label="붙여넣기 (Ctrl+V)", command=clipboard.paste)
+            if clipboard.dragging and clipboard.bounds()[0] < clipboard.bounds()[2]:
+                menu.add_command(label="아래로 채우기 (Ctrl+D)", command=clipboard.fill_down)
+            menu.add_separator()
         menu.add_command(label="➕ 10행 추가", command=lambda: self._append_ndt_rows(10, focus=True))
         menu.add_command(label="🗑️ 선택 행 삭제", command=self._delete_selected_ndt_row)
         menu.add_separator()
@@ -2158,6 +2245,7 @@ class DailyWorkLogTab(ttk.Frame):
                 return 'break'
 
             prev_row = self.ndt_grid_entries[r_idx - 1]
+            previous_method = r['검사방법'].get()
             r.begin_batch()
             try:
                 curr_joint = r['Joint No.'].get().strip()
@@ -2171,7 +2259,10 @@ class DailyWorkLogTab(ttk.Frame):
                             next_num = str(int(num_str) + 1).zfill(len(num_str))
                             r['Joint No.'].set(prefix + next_num)
 
-                for col in ['업체', '공사구분', '검사방법', '구간', '작업구분', '핫태핑개소', '핫태핑차수', '핫태핑개소수', '라인번호', '관경', '두께', '용접사', '구간정보', '결과', '규격', '근무구분']:
+                copy_columns = ['업체', '공사구분', '검사방법', '구간', '작업구분', '핫태핑개소', '핫태핑차수', '핫태핑개소수', '라인번호', '관경', '두께', '용접사', '구간정보', '결과', '규격', '근무구분']
+                if getattr(self, '_is_smb_profile', False):
+                    copy_columns = ['업체', '공사명', '검사방법', '품명', '라인번호', '재질', '관경', '두께', '규격']
+                for col in copy_columns:
                     if col == '규격' and r['검사방법'].get().strip().upper() != prev_row['검사방법'].get().strip().upper():
                         continue
                     if col in ('구간정보', '결과') and (r['검사방법'].get().strip().upper() == 'RT' or prev_row['검사방법'].get().strip().upper() == 'RT'):
@@ -2185,6 +2276,7 @@ class DailyWorkLogTab(ttk.Frame):
                             elif col == '구간':
                                 on_section_selected(r)
 
+                self._default_mt_class_for_new_method(r, previous_method)
                 on_ndt_change(None, r)
                 defaults = default_rt_copy(widget_rt_values(r), self._rt_context())
                 if defaults.get('구간정보', '') != r['구간정보'].get():
@@ -2415,6 +2507,164 @@ class DailyWorkLogTab(ttk.Frame):
         ttk.Button(buttons, text='취소', command=dialog.destroy).pack(side='left')
         dialog.grab_set()
         entry.focus_set()
+
+    def _move_checked_rows(self, direction):
+        self._commit_active_cell_editor()
+        self._hide_active_cell_editor()
+        rows = self.ndt_grid_entries
+        checks = self.ndt_selection_vars
+        snapshots = [
+            ({key: cell.get() for key, cell in row.items()},
+             dict(getattr(row.get('구간정보'), '_rt_retake_meta', {})), bool(checked.get()))
+            for row, checked in zip(rows, checks)
+        ]
+        end = max((index for index, (values, _, _) in enumerate(snapshots)
+                   if any(str(value).strip() for value in values.values())), default=-1)
+        order = list(range(len(snapshots)))
+        indices = range(1, end + 1) if direction < 0 else range(end - 1, -1, -1)
+        for index in indices:
+            other = index + direction
+            if snapshots[order[index]][2] and not snapshots[order[other]][2]:
+                order[index], order[other] = order[other], order[index]
+        for index, source in enumerate(order):
+            if index == source:
+                continue
+            row = rows[index]
+            values, metadata, checked = snapshots[source]
+            row.begin_batch()
+            try:
+                for key, cell in row.items():
+                    if key != '구간정보':
+                        cell.set(values.get(key, ''))
+                details = row.get('구간정보')
+                if details is not None:
+                    details.set(values.get('구간정보', ''))
+                    details._rt_retake_meta = metadata
+                for key in ('RT_OR', 'RT_RE'):
+                    if key in row:
+                        row[key].set(values.get(key, ''))
+                checks[index].set(checked)
+            finally:
+                row.end_batch()
+        self._ndt_selection_anchor = None
+
+    def checked_draft_ndt_rows(self, mode=None):
+        """Read checked rows in their current order without saving the day."""
+        from collections import Counter
+        from hashlib import sha256
+        from site_apps.central.src.site_profile import get_active_profile
+
+        self._commit_active_cell_editor()
+        self._hide_active_cell_editor()
+        profile = get_active_profile()
+        if profile.site_type != 'smb_general':
+            return []
+        occurrences = Counter()
+        result = []
+        day = self.date_entry.get_date().isoformat()
+        for row, checked in zip(self.ndt_grid_entries, self.ndt_selection_vars):
+            if mode is not None and row['검사방법'].get().strip().upper() != mode:
+                continue
+            values = {key: cell.get() for key, cell in row.items()}
+            if not any(str(values.get(key, '')).strip() for key in ('품명', 'Joint No.', '관경', '결과', '수량')):
+                continue
+            signature = sha256(repr((profile.profile_id, day, sorted(values.items()))).encode()).hexdigest()
+            occurrences[signature] += 1
+            if checked.get():
+                values.update(Date=day, _source_site=profile.display_name, _source_path='',
+                              _source_id=f'draft:{signature}:{occurrences[signature]}')
+                result.append(values)
+        return result
+
+    def _apply_checked_sizes(self):
+        self._commit_active_cell_editor()
+        self._hide_active_cell_editor()
+        rows = [row for row, checked in zip(self.ndt_grid_entries, self.ndt_selection_vars) if checked.get()]
+        if not rows:
+            messagebox.showinfo('규격/사이즈 일괄 적용', '적용할 행을 체크하세요.', parent=self)
+            return
+        options = self._smb_size_choices(rows[0])
+        dialog = tk.Toplevel(self)
+        dialog.title('선택 행 규격/사이즈 일괄 적용')
+        dialog.transient(self.winfo_toplevel())
+        body = ttk.Frame(dialog, padding=12)
+        body.pack(fill='both', expand=True)
+        ttk.Label(body, text=f'체크한 {len(rows)}행에 적용할 사이즈를 선택하거나 직접 입력하세요.').pack(anchor='w')
+        combo = ttk.Combobox(body, values=options, width=55)
+        combo.pack(fill='x', pady=8)
+
+        exact_options = {value.casefold() for value in options}
+
+        def filter_options(_event=None):
+            query = combo.get().strip().casefold()
+            filtered = options if query in exact_options else [value for value in options if query in value.casefold()]
+            combo.configure(values=filtered)
+
+        def apply():
+            size = combo.get().strip()
+            if not size:
+                messagebox.showinfo('규격/사이즈 입력', '사이즈를 선택하거나 입력하세요.', parent=dialog)
+                return
+            replacing = sum(bool(row['관경'].get().strip() and row['관경'].get().strip() != size) for row in rows)
+            if replacing and not messagebox.askyesno(
+                '기존 사이즈 변경', f'이미 사이즈가 있는 {replacing}행을 포함해 적용할까요?',
+                default='no', parent=dialog,
+            ):
+                return
+            for row in rows:
+                row['관경'].set(size)
+            dialog.destroy()
+
+        combo.bind('<KeyRelease>', filter_options)
+        combo.configure(postcommand=filter_options)
+        ttk.Label(body, text='적용 후 상단 저장 버튼을 눌러 확정하세요.').pack(anchor='w')
+        ttk.Button(body, text='선택 행에 적용', command=apply).pack(side='right', pady=(8, 0))
+        ttk.Button(body, text='취소', command=dialog.destroy).pack(side='right', padx=6, pady=(8, 0))
+        dialog.grab_set()
+        combo.focus_set()
+
+    def _move_checked_part_numbers(self):
+        self._commit_active_cell_editor()
+        self._hide_active_cell_editor()
+        changes = []
+        for index, (row, checked) in enumerate(zip(self.ndt_grid_entries, self.ndt_selection_vars), 1):
+            if checked.get() and (part := row['Joint No.'].get().strip()):
+                changes.append((index, row, row['품명'].get(), part))
+        if not changes:
+            messagebox.showinfo('품번 이동', '품번/확인번호가 입력된 행을 체크하세요.', parent=self)
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title('선택 행 품번을 품명으로 이동')
+        dialog.transient(self.winfo_toplevel())
+        dialog.geometry('680x400')
+        body = ttk.Frame(dialog, padding=12)
+        body.pack(fill='both', expand=True)
+        ttk.Label(body, text=f'{len(changes)}행의 품명을 아래와 같이 바꾸고 같은 행의 품번/확인번호를 비웁니다.').pack(anchor='w')
+        listing = ttk.Frame(body)
+        listing.pack(fill='both', expand=True, pady=8)
+        preview = tk.Text(listing, wrap='word', height=10)
+        scroll = ttk.Scrollbar(listing, command=preview.yview)
+        preview.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        preview.pack(fill='both', expand=True)
+        preview.insert('1.0', '\n'.join(f'{index}행  {old or "(빈칸)"} → {part}'
+                                       for index, _, old, part in changes))
+        preview.configure(state='disabled')
+        ttk.Label(body, text='변경을 적용한 뒤 상단 저장 버튼을 눌러 확정하세요.').pack(anchor='w')
+
+        def apply():
+            for _, row, _, part in changes:
+                row.begin_batch()
+                try:
+                    row['품명'].set(part)
+                    row['Joint No.'].set('')
+                finally:
+                    row.end_batch()
+            dialog.destroy()
+
+        ttk.Button(body, text='변경 적용', command=apply).pack(side='right', pady=(6, 0))
+        ttk.Button(body, text='취소', command=dialog.destroy).pack(side='right', padx=6, pady=(6, 0))
+        dialog.grab_set()
 
     def _edit_ndt_work_categories(self):
         selected = getattr(self, 'selected_ndt_row', None)
@@ -3246,10 +3496,7 @@ class DailyWorkLogTab(ttk.Frame):
                 current_mtime == self._history_cache_mtime):
                 return self._history_cache
 
-            with open(self.history_path, 'r', encoding='utf-8') as f:
-                history = json.load(f)
-            if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
-                raise ValueError('일보 이력 형식이 올바르지 않습니다.')
+            history = read_daily_work_history(self.history_path)
             self._rt_parent_history = [row for day in sorted(history) for row in history[day].get('ndt_results', [])]
             self._history_cache = history
             self._history_cache_mtime = current_mtime
@@ -4208,11 +4455,79 @@ class DailyWorkLogTab(ttk.Frame):
                 for col, val in mapping.items():
                     if col in row and val:
                         row[col].set(val)
+                self._default_mt_class_for_new_method(row, "")
                 identity = tuple(row[field].get().strip() for field in
                                  ('업체', '검사방법', '품명', 'Joint No.', '라인번호'))
                 recent_rows[id(row)] = (identity, item)
             self._recent_catalog_rows = (self.date_entry.get(), recent_rows)
-            self._mark_dirty()
+            win.destroy()
+
+        def fill_checked_blanks():
+            from site_apps.central.src.services.work_history_rates import _client_key
+
+            selected = tree.selection()
+            if not selected:
+                messagebox.showinfo('카탈로그 선택', '채울 카탈로그 항목을 먼저 선택하세요.', parent=win)
+                return
+            self._commit_active_cell_editor()
+            item = matched_rows[int(selected[0])]
+            mapping = {
+                '업체': item.get('client'), '공사명': item.get('project_name') or item.get('project'),
+                '검사방법': item.get('method'), '품명': item.get('item_name'),
+                '라인번호': item.get('dwg_no'), '재질': item.get('material'),
+                '관경': item.get('size'), '두께': item.get('thickness'),
+                '규격': item.get('code_detail') or item.get('standard'),
+                '구간정보': item.get('interpretation'),
+            }
+            changes = []
+            skipped = 0
+            for row, checked in zip(self.ndt_grid_entries, self.ndt_selection_vars):
+                if not checked.get():
+                    continue
+                company, method = row['업체'].get().strip(), row['검사방법'].get().strip().upper()
+                if ((company and mapping['업체'] and _client_key(company) != _client_key(mapping['업체']))
+                        or (method and mapping['검사방법'] and method != str(mapping['검사방법']).strip().upper())):
+                    skipped += 1
+                    continue
+                cells = {col: str(value).strip() for col, value in mapping.items()
+                         if value and str(value).strip() and col in row and not row[col].get().strip()}
+                if cells:
+                    changes.append((row, cells))
+            if not changes:
+                messagebox.showinfo('빈칸 채우기', '선택 항목으로 채울 수 있는 체크 행의 빈칸이 없습니다.', parent=win)
+                return
+            labels = {'라인번호': '도면번호', '관경': '규격/사이즈', '규격': '적용규격',
+                      '구간정보': '판정/비고'}
+            columns = '\n'.join(
+                f'{labels.get(col, col)}: {mapping[col]}'
+                for col in mapping if any(col in cells for _, cells in changes)
+            )
+            note = ('\n판정/비고는 과거 성적서 문구입니다. 이번 검사에도 적용되는지 확인하세요.'
+                    if any('구간정보' in cells for _, cells in changes) else '')
+            if not messagebox.askyesno(
+                '체크 행 빈칸 채우기',
+                f'{len(changes)}행의 빈칸에 아래 값을 적용할까요?\n'
+                f'업체·검사방법이 다른 행 {skipped}개 제외\n\n{columns}{note}',
+                default='no', parent=win,
+            ):
+                return
+            date = self.date_entry.get()
+            old_date, old_rows = getattr(self, '_recent_catalog_rows', (None, {}))
+            recent_rows = dict(old_rows) if old_date == date else {}
+            for row, cells in changes:
+                previous_method = row['검사방법'].get()
+                row.begin_batch()
+                try:
+                    for col, value in cells.items():
+                        row[col].set(value)
+                    if '검사방법' in cells:
+                        self._default_mt_class_for_new_method(row, previous_method)
+                finally:
+                    row.end_batch()
+                identity = tuple(row[field].get().strip() for field in
+                                 ('업체', '검사방법', '품명', 'Joint No.', '라인번호'))
+                recent_rows[id(row)] = (identity, item)
+            self._recent_catalog_rows = (date, recent_rows)
             win.destroy()
 
         def apply_selected(_event=None):
@@ -4262,6 +4577,8 @@ class DailyWorkLogTab(ttk.Frame):
         btns.pack(fill="x")
         ttk.Button(btns, text="취소", command=win.destroy).pack(side="right", padx=4)
         ttk.Button(btns, text="✅ 결과서 행에 채우기", command=apply_selected).pack(side="right", padx=4)
+        if self._is_smb_profile:
+            ttk.Button(btns, text="체크한 행의 빈칸만 채우기", command=fill_checked_blanks).pack(side="right", padx=4)
 
         c_var.trace_add("write", refresh_list)
         q_var.trace_add("write", refresh_list)

@@ -954,8 +954,10 @@ def add_daily_usage_entry_impl(self):
     """현장별 일일 사용량 단일 등록 (리팩토링 버전)"""
     try:
         # 1. 기본 정보 및 유효성 검사
+        from site_apps.central.src.inspection_batch import resolve_daily_work_site
+
         date_val = self.ent_daily_date.get_date()
-        site = self.cb_daily_site.get().strip()
+        site = resolve_daily_work_site(self)
         if not site:
             messagebox.showwarning("입력 오류", "현장명을 입력해주세요.")
             return
@@ -1029,6 +1031,12 @@ def add_daily_usage_entry_impl(self):
         plan = self._add_single_usage_record_logic(mat_id, date_val, site, prepare_only=True)
         saved_count = save_prepared(self, plan)
         if saved_count > 0:
+            from site_apps.central.src.views.daily_contract_registration import offer_daily_contract_registration
+            common = plan["common_data"]
+            offer_daily_contract_registration(
+                self, (common,), company=self.cb_daily_company.get(), day=date_val,
+                trip_fee=common.get("출장비"),
+            )
             # [SMART VISIBILITY] Adjust filters to ensure the NEW record is visible
             try:
                 current_start = self.ent_daily_start_date.get_date()

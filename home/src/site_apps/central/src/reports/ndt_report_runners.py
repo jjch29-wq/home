@@ -1125,7 +1125,7 @@ class NDTReportRunnersMixin:
     def _ask_smb_mt_conditions(self, template_path, meta, equipment_choices=None, registered_equipment=None, uv_equipment=None):
         import tkinter as tk
         from tkinter import ttk
-        from site_apps.central.src.services.smb_template_filler import mt_condition_fields
+        from site_apps.central.src.services.smb_template_filler import mt_condition_fields, split_procedure_revision
 
         with open(template_path, "rb") as stream:
             workbook = openpyxl.load_workbook(stream)
@@ -1171,6 +1171,10 @@ class NDTReportRunnersMixin:
                     for address, index, _, _ in checks if (address, index) in (fluorescent, color)}, surface_default
 
         default_checks, default_equipment = preset_values(initial_method)
+        temperature = self.mt_surface_temp.get().strip() if hasattr(self, "mt_surface_temp") else ""
+        temperature_key = next((address for address, (label, _) in equipment.items() if label == "표면온도"), None)
+        if temperature_key and temperature:
+            default_equipment = {**default_equipment, temperature_key: temperature}
         used_options = {f"현장 사용 · {label}": values for label, values in (equipment_choices or {}).items()}
         registered_options = {
             label: values for label, values in (registered_equipment or {}).items()
@@ -1193,15 +1197,23 @@ class NDTReportRunnersMixin:
         cover = ttk.LabelFrame(dialog, text="갑지 기본정보", padding=8)
         cover.pack(fill="x", padx=10, pady=6)
         cover_vars = {}
+        code, revision = split_procedure_revision(meta.get("code"))
+        meta = {**meta, "code": code, "revision": meta.get("revision", revision)}
         for index, (key, label) in enumerate((
             ("project", "공사명"), ("customer", "발주처"), ("item", "품명"),
             ("material", "재질"), ("report_no", "보고서 번호"), ("exam_date", "검사일자"),
             ("dwg", "도면·제작번호"), ("thickness", "두께"), ("code", "적용규격"),
+            ("revision", "Rev."), ("examiner", "검사자"), ("approver", "승인자"),
+            ("examiner_grade", "검사자 등급"), ("approver_grade", "승인자 등급"),
         )):
             row, col = divmod(index, 2)
             var = cover_vars[key] = tk.StringVar(dialog, value=meta.get(key) or "")
             ttk.Label(cover, text=label).grid(row=row, column=col * 2, sticky="w", padx=4)
-            ttk.Entry(cover, textvariable=var, width=29).grid(row=row, column=col * 2 + 1, sticky="ew", padx=4)
+            if key.endswith("_grade"):
+                field = ttk.Combobox(cover, textvariable=var, values=("", "기능사", "기사"), state="readonly", width=27)
+            else:
+                field = ttk.Entry(cover, textvariable=var, width=29)
+            field.grid(row=row, column=col * 2 + 1, sticky="ew", padx=4)
         fields = ttk.LabelFrame(dialog, text="장비 및 검사조건 값", padding=8)
         fields.pack(fill="x", padx=10, pady=6)
         equipment_vars = {}
@@ -1288,7 +1300,8 @@ class NDTReportRunnersMixin:
             for address, mark, _, selected in checks:
                 check_vars[address, mark].set(marks.get(f"{address}:{mark}", selected))
             for address, (_, value) in equipment.items():
-                equipment_vars[address].set(values.get(address, value))
+                if address != temperature_key:
+                    equipment_vars[address].set(values.get(address, value))
             uv_choice.set(preset_option)
             apply_used_equipment()
 
@@ -1348,7 +1361,8 @@ class NDTReportRunnersMixin:
             return True
 
         from tkinter import filedialog
-        from site_apps.central.src.services.smb_template_filler import fill_smb_label_template
+        from site_apps.central.src.services.smb_template_filler import fill_smb_label_template, procedure_revision_key
+        from site_apps.central.src.services.procedure_revisions import with_latest_procedure_revision
 
         rep_no = self.gapji_report_no.get().strip() if hasattr(self, "gapji_report_no") else ""
         context = context or {}
@@ -1391,7 +1405,13 @@ class NDTReportRunnersMixin:
             "code": context.get("code") if context else catalog_item.get("code_detail") or "",
             "exam_date": self.gapji_exam_date.get().strip() if hasattr(self, "gapji_exam_date") else "",
         }
+        meta["code"] = with_latest_procedure_revision(meta["code"], mode, meta["exam_date"])
         if mode == "MT":
+            meta.update(examiner="주진철", approver="권인경")
+            revision_key = procedure_revision_key(context.get("client"), meta["project"], meta["code"])
+            revisions = self.config.get("SMB_MT_PROCEDURE_REVISIONS", {})
+            if revision_key and revision_key in revisions:
+                meta["revision"] = revisions[revision_key]
             try:
                 from site_apps.central.src.aux_equipment import (
                     mt_report_equipment_choices, registered_mt_equipment_choices, registered_mt_uv_choices,
@@ -1411,6 +1431,19 @@ class NDTReportRunnersMixin:
             if reviewed is None:
                 return True
             meta, mt_conditions = reviewed
+            if hasattr(self, "mt_surface_temp") and "B21" in mt_conditions[1]:
+                self.mt_surface_temp.set(mt_conditions[1]["B21"])
+            for key, attr in (("project", "gapji_project"), ("customer", "gapji_customer")):
+                field = getattr(self, attr, None)
+                if field is not None:
+                    field.set(meta[key])
+            if hasattr(self, "mt_gapji_revision"):
+                self.mt_gapji_revision.set(meta.get("revision", ""))
+            revision_key = procedure_revision_key(context.get("client"), meta["project"], meta["code"])
+            if revision_key:
+                self.config.setdefault("SMB_MT_PROCEDURE_REVISIONS", {})[revision_key] = meta.get("revision", "")
+                self.save_settings()
+            self._update_gapji_preview(mode)
 
         base_label = re.sub(r'[\\/:*?"<>|]+', "_", meta["report_no"] or meta["customer"] or f"{mode}_Report").strip("_") or f"{mode}_Report"
         out_path = filedialog.asksaveasfilename(
@@ -1427,6 +1460,7 @@ class NDTReportRunnersMixin:
                 checked_cells=() if mode == "MT" else check_cells,
                 condition_cells=None if mode == "MT" else condition_cells,
                 mt_conditions=mt_conditions,
+                default_class=1 if mode == "MT" else None,
             )
             if mode == "MT":
                 self.config["SMB_MT_PHOTO_REPORT_INFO"] = {
@@ -1932,6 +1966,7 @@ class NDTReportRunnersMixin:
         import tkinter as tk
         from tkinter import filedialog, ttk
         from site_apps.central.src.services.smb_rt_report import COVER_FIELDS, write_smb_ks_rt_report
+        from site_apps.central.src.services.procedure_revisions import with_latest_procedure_revision
 
         def row_values(*keys):
             values = []
@@ -1952,6 +1987,7 @@ class NDTReportRunnersMixin:
             dates = sorted({str(record.get("Date") or "").strip() for record in records} - {""})
             if dates:
                 defaults["exam_date"] = dates[0] if len(dates) == 1 else f"{dates[0]}~{dates[-1]}"
+        defaults["code"] = with_latest_procedure_revision(defaults["code"], "RT", defaults["exam_date"])
         dialog = tk.Toplevel(self.root)
         dialog.title("KS RT 갑지 확인 및 수정")
         dialog.transient(self.root)
@@ -2003,13 +2039,19 @@ class NDTReportRunnersMixin:
         self.log(f"🚀 {mode} 성적서 생성 시작 (총 {len(final_list)} 건)...")
         self.progress['value'] = 0
         try:
+            from site_apps.central.src.site_profile import get_active_profile
+            from site_apps.central.src.services.procedure_revisions import asme_rt_procedure
+
+            smb_rt = mode == "RT" and get_active_profile().site_type == "smb_general"
+            asme_code = asme_rt_procedure(final_list, self.gapji_exam_date.get().strip()) if smb_rt else ""
             keep_vba = os.path.splitext(template_path)[1].lower() == '.xlsm'
             wb = openpyxl.load_workbook(template_path, keep_vba=keep_vba)
             from site_apps.central.src.services.smb_rt_report import KS_RT_LAYOUT
             if wb.properties.keywords == KS_RT_LAYOUT:
                 wb.close()
-                from site_apps.central.src.site_profile import get_active_profile
-                if mode == "RT" and get_active_profile().site_type == "smb_general":
+                if asme_code:
+                    messagebox.showwarning("RT 양식 확인", "ASME RT 자료에는 ASME RT 양식을 선택해 주세요.")
+                elif smb_rt:
                     self._run_smb_ks_rt(final_list, template_path)
                 else:
                     messagebox.showwarning("KS RT 양식", "이 양식은 중소업체 프로필의 KS RT 성적서용입니다.")
@@ -2022,6 +2064,16 @@ class NDTReportRunnersMixin:
             ws0 = wb.worksheets[0]
             self.add_logos_to_sheet(ws0, is_cover=True, clear_existing=False, mode=mode)
             self._write_gapji_metadata(ws0, mode=mode, first_item=final_list[0] if final_list else None)
+            if asme_code:
+                from site_apps.central.src.services.smb_template_filler import write_procedure_code
+
+                if not write_procedure_code(ws0, asme_code):
+                    wb.close()
+                    messagebox.showwarning("ASME RT 양식 확인", "양식의 갑지에서 적용규격·절차서 칸을 찾지 못했습니다.")
+                    return
+                if not messagebox.askokcancel("ASME RT 적용규격 확인", f"다음 적용규격으로 생성할까요?\n\n{asme_code}"):
+                    wb.close()
+                    return
             self.force_print_settings(ws0, context="COVER")
             self.apply_custom_dimensions(ws0, f"{mode}_COVER")
 

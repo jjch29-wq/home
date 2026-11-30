@@ -1,6 +1,8 @@
 """Client, Contract, Flexible Billing & Template Library management tab for NDT-Pro."""
 from __future__ import annotations
 
+import csv
+import io
 import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -37,6 +39,12 @@ from site_apps.central.src.services.report_catalog_service import (
     search_catalog_items,
 )
 from site_apps.central.src.site_profile import get_active_profile
+
+
+def _rate_line(fields):
+    buffer = io.StringIO()
+    csv.writer(buffer).writerow(fields)
+    return buffer.getvalue().rstrip("\r\n")
 
 
 class ClientContractTab(ttk.Frame):
@@ -384,6 +392,11 @@ class ClientContractTab(ttk.Frame):
         ).pack(side="left")
 
         rate_text = tk.Text(frm, height=12, font=("Consolas", 10))
+        if default_type_code == "per_job":
+            ttk.Button(
+                frm, text="작업내역서 단가 가져오기…",
+                command=lambda: self._preview_work_history_rates(dlg, client_name, rate_text, trip_var),
+            ).pack(anchor="w", pady=(0, 4))
 
         def _load_client_catalog_rates():
             catalog = load_report_catalog(self.profile)
@@ -420,7 +433,9 @@ class ClientContractTab(ttk.Frame):
         existing_rates = (existing or {}).get("rate_items") or []
         if existing_rates:
             lines = [
-                f"{r.get('code','')}, {r.get('name','')}, {r.get('method','')}, {r.get('spec','')}, {r.get('unit','EA')}, {r.get('unit_price',0)}, {r.get('contract_qty',0)}"
+                _rate_line((r.get("code", ""), r.get("name", ""), r.get("method", ""),
+                            r.get("spec", ""), r.get("unit", "EA"), r.get("unit_price", 0),
+                            r.get("contract_qty", 0)))
                 for r in existing_rates
             ]
             rate_text.insert("1.0", "\n".join(lines))
@@ -431,7 +446,7 @@ class ClientContractTab(ttk.Frame):
                 line = raw_line.strip()
                 if not line:
                     continue
-                parts = [p.strip() for p in line.split(",")]
+                parts = [p.strip() for p in next(csv.reader([line], skipinitialspace=True))]
                 while len(parts) < 7:
                     parts.append("")
                 parsed_rates.append(
@@ -472,6 +487,121 @@ class ClientContractTab(ttk.Frame):
         btns.pack(fill="x", pady=(10, 0))
         ttk.Button(btns, text="취소", command=dlg.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(btns, text="계약 저장", command=save, style="Primary.TButton").pack(side="right")
+
+    def _preview_work_history_rates(self, parent, client_name, rate_text, trip_var):
+        from site_apps.central.src.services.work_history_rates import (
+            read_work_history, recommend_diameter_rates,
+        )
+
+        path = filedialog.askopenfilename(parent=parent, filetypes=[("Excel 통합 문서", "*.xlsx")])
+        if not path:
+            return
+        try:
+            candidates, trip_history = read_work_history(path, client_name)
+        except Exception as err:
+            messagebox.showerror("작업내역서 읽기 오류", str(err), parent=parent)
+            return
+        if not candidates and not trip_history["fees"]:
+            messagebox.showinfo("후보 없음", f"'{client_name}'의 단가나 출장비 후보를 찾지 못했습니다.", parent=parent)
+            return
+
+        candidates = recommend_diameter_rates(client_name, candidates) + candidates
+        preview = tk.Toplevel(parent)
+        preview.title(f"작업내역서 단가 후보 - {client_name}")
+        preview.geometry("1240x530")
+        preview.transient(parent)
+        preview.protocol("WM_DELETE_WINDOW", preview.destroy)
+        frame = ttk.Frame(preview, padding=10)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=f"{len(candidates):,}개 후보 · Ctrl/Shift로 선택하고 계약 저장을 눌러 확정하세요.").pack(anchor="w")
+        if trip_history["fees"]:
+            trip_frame = ttk.LabelFrame(frame, text="출장비 후보", padding=6)
+            trip_frame.pack(fill="x", pady=(6, 0))
+            fee_choices = {f"{fee:,}원 ({count:,}행)": fee for fee, count in trip_history["fees"]}
+            fee_picker = ttk.Combobox(trip_frame, values=tuple(fee_choices), state="readonly", width=24)
+            fee_picker.pack(side="left")
+
+            def apply_trip_fee():
+                fee = fee_choices.get(fee_picker.get())
+                if fee is None:
+                    messagebox.showinfo("출장비 선택", "적용할 출장비 후보를 선택하세요.", parent=preview)
+                    return
+                if messagebox.askyesno(
+                    "기본 출장비 적용",
+                    f"기본 출장비를 {fee:,}원으로 입력할까요? 계약 저장을 눌러 확정하세요.",
+                    parent=preview,
+                ):
+                    trip_var.set(str(fee))
+                    preview.destroy()
+
+            ttk.Button(trip_frame, text="기본 출장비에 입력", command=apply_trip_fee).pack(side="left", padx=6)
+            ttk.Label(
+                trip_frame,
+                text=f'공백 {trip_history["blank_rows"]:,}행 · 같은 날 출장비가 여러 행에 기록된 날짜 '
+                     f'{trip_history["multiple_rows_days"]:,}일 · 방문별 부과 기준 확인',
+            ).pack(side="left")
+        list_frame = ttk.Frame(frame)
+        list_frame.pack(fill="both", expand=True, pady=8)
+        columns = ("job", "item", "detail", "method", "spec", "unit", "price", "count", "latest")
+        tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="extended")
+        for key, title, width in zip(
+            columns, ("공사명", "품명", "검사내역", "검사방법", "필름규격", "단위", "단가", "건수", "최근 작업일"),
+            (210, 145, 250, 80, 120, 60, 100, 60, 100),
+        ):
+            tree.heading(key, text=title)
+            tree.column(key, width=width, stretch=key == "job")
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        tree.pack(fill="both", expand=True)
+        for index, item in enumerate(candidates):
+            tree.insert("", "end", iid=str(index), values=(
+                "추천 규칙" if item.get("recommended") else item["job"],
+                item["item"], item["spec"] if item.get("recommended") else " / ".join(item["detail"].splitlines()),
+                item["method"], item["spec"], item["unit"],
+                f'{item["price"]:,}', item["count"], item["latest"],
+            ))
+
+        detail_text = tk.Text(frame, height=4, wrap="word", state="disabled")
+        detail_text.pack(fill="x", pady=(0, 8))
+
+        def show_detail(_event=None):
+            selected = tree.selection()
+            item = candidates[int(tree.focus() or selected[0])] if selected else None
+            detail_text.configure(state="normal")
+            detail_text.delete("1.0", "end")
+            if item:
+                detail_text.insert("1.0", f'품명  {item["item"] or "기록 없음"}\n검사내역\n{item["detail"] or "기록 없음"}')
+            detail_text.configure(state="disabled")
+
+        tree.bind("<<TreeviewSelect>>", show_detail)
+
+        def apply_selected():
+            if not tree.selection():
+                messagebox.showinfo("단가 선택", "추가할 단가를 선택하세요.", parent=preview)
+                return
+            current = rate_text.get("1.0", "end-1c")
+            codes = {line.split(",", 1)[0].strip() for line in current.splitlines()}
+            lines = []
+            for index in tree.selection():
+                item = candidates[int(index)]
+                if item["code"] in codes:
+                    continue
+                fields = (item["code"], item["item"] or item["job"] or item["method"], item["method"],
+                          item["spec"], item["unit"], str(item["price"]), "0")
+                lines.append(_rate_line(fields))
+            if not lines:
+                messagebox.showinfo("이미 추가된 단가", "선택한 후보가 이미 편집 중인 단가표에 있습니다.", parent=preview)
+                return
+            rate_text.insert("end-1c", ("\n" if current and not current.endswith("\n") else "") + "\n".join(lines))
+            preview.destroy()
+
+        ttk.Button(frame, text="선택 항목 추가", command=apply_selected).pack(side="right")
+        ttk.Button(frame, text="취소", command=preview.destroy).pack(side="right", padx=6)
+        preview.wait_visibility()
+        preview.grab_set()
+        parent.wait_window(preview)
+        parent.grab_set()
 
     def _add_contract(self):
         self._open_contract_dialog(None)

@@ -32,7 +32,7 @@ class ReportPreviewViewMixin:
         setattr(self, f"{prefix}_display_cols", keys)
         tree = ttk.Treeview(frame, columns=keys, show="headings", height=10, selectmode="extended")
         setattr(self, f"{prefix}_preview_tree", tree)
-        widths = {"selected": 45, "Dwg": 145, "Joint": 145, "Code": 190, "Remarks": 200, "TestItem": 140, "Quantity": 55}
+        widths = {"selected": 45, "Dwg": 145, "Joint": 145, "Code": 190, "Class": 110, "Remarks": 200, "TestItem": 140, "Quantity": 55}
         for key, label in labels.items():
             tree.heading(key, text=label, command=lambda col=key: self.sort_by_column(col, mode=mode))
             tree.column(key, width=widths.get(key, 100), anchor="center", stretch=False)
@@ -272,6 +272,8 @@ class ReportPreviewViewMixin:
             ("DATE:", self.gapji_exam_date.get(), y_start + 48),
             ("REPORT NO:", self.gapji_report_no.get(), y_start + 60),
         ]
+        if mode == "MT" and hasattr(self, "mt_gapji_revision"):
+            info.append(("REV.:", self.mt_gapji_revision.get(), y_start + 72))
         
         for label, val, y in info:
             canv.create_text(40*scale, y*scale, text=label, font=("Arial", 9, "bold"), anchor='w')
@@ -354,7 +356,17 @@ class ReportPreviewViewMixin:
             fields.append(('표면온도(℃):', self.mt_surface_temp, 3, 0))
         
         from site_apps.central.src.site_profile import get_active_profile
-        _is_central_profile = get_active_profile().is_central
+        profile = get_active_profile()
+        _is_central_profile = profile.is_central
+        if mode == "MT" and profile.site_type == "smb_general":
+            if not hasattr(self, "mt_gapji_revision"):
+                self.mt_gapji_revision = tk.StringVar(master=block)
+                for field in (self.gapji_project, self.gapji_customer):
+                    field.trace_add("write", lambda *_args: self.mt_gapji_revision.set(""))
+            ttk.Label(block, text="Rev.:").grid(row=3, column=2, sticky='e', padx=2, pady=2)
+            ttk.Entry(block, textvariable=self.mt_gapji_revision, state="readonly", width=15).grid(
+                row=3, column=3, sticky='ew', padx=2, pady=2,
+            )
 
         for lbl, var, r, c in fields:
             tk.Label(block, text=lbl, background="#ffffff", font=("Malgun Gothic", 8)).grid(row=r, column=c, sticky='e', padx=2, pady=2)

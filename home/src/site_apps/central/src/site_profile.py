@@ -421,16 +421,18 @@ def resolve_report_settings_path(profile: SiteProfile, default_report_settings_p
     return os.path.join(data_dir, "report_settings.json")
 
 
-def pick_profile_dialog() -> str | None:
+def pick_profile_dialog(parent=None) -> str | None:
     """Show a startup launcher dialog to select or create a business profile."""
     import tkinter as tk
     from tkinter import filedialog, ttk, messagebox
 
     result: dict[str, str | None] = {"profile_id": None}
-    picker = tk.Tk()
+    picker = tk.Toplevel(parent) if parent is not None else tk.Tk()
+    if parent is not None:
+        picker.transient(parent)
     picker.title("사업장 / 계약 프로필 선택")
-    picker.geometry("620x420")
-    picker.minsize(560, 360)
+    picker.geometry("820x420")
+    picker.minsize(800, 360)
 
     container = ttk.Frame(picker, padding=14)
     container.pack(fill="both", expand=True)
@@ -446,22 +448,20 @@ def pick_profile_dialog() -> str | None:
         foreground="#555555",
     ).pack(anchor="w", pady=(2, 10))
 
-    cols = ("profile_id", "display_name", "site_type", "inventory_mode", "tabs")
+    cols = ("display_name", "site_type", "inventory_mode", "tabs")
     tree = ttk.Treeview(container, columns=cols, show="headings", height=9, selectmode="browse")
-    tree.heading("profile_id", text="ID")
     tree.heading("display_name", text="사업장 / 계약명")
     tree.heading("site_type", text="사업 유형")
     tree.heading("inventory_mode", text="재고 방식")
     tree.heading("tabs", text="활성 탭 수")
-    tree.column("profile_id", width=110, anchor="center")
-    tree.column("display_name", width=180, anchor="w")
-    tree.column("site_type", width=130, anchor="center")
-    tree.column("inventory_mode", width=80, anchor="center")
-    tree.column("tabs", width=75, anchor="center")
+    tree.column("display_name", width=390, anchor="w")
+    tree.column("site_type", width=180, anchor="center", stretch=False)
+    tree.column("inventory_mode", width=90, anchor="center", stretch=False)
+    tree.column("tabs", width=85, anchor="center", stretch=False)
     tree.pack(fill="both", expand=True)
 
     desc_var = tk.StringVar(value="")
-    ttk.Label(container, textvariable=desc_var, foreground="#333333", wraplength=580).pack(anchor="w", pady=(8, 6))
+    ttk.Label(container, textvariable=desc_var, foreground="#333333", wraplength=750).pack(anchor="w", pady=(8, 6))
 
     profiles_by_id: dict[str, SiteProfile] = {}
 
@@ -476,7 +476,6 @@ def pick_profile_dialog() -> str | None:
                 "end",
                 iid=prof.profile_id,
                 values=(
-                    prof.profile_id,
                     prof.display_name,
                     SITE_TYPE_LABELS.get(prof.site_type, prof.site_type),
                     "공용재고" if prof.inventory_mode == "shared" else "독립재고",
@@ -495,7 +494,10 @@ def pick_profile_dialog() -> str | None:
             desc_var.set("")
             return
         prof = profiles_by_id.get(sel[0])
-        desc_var.set(prof.description if prof else "")
+        if prof:
+            desc_var.set("\n".join(filter(None, (prof.description, f"프로필 ID  {prof.profile_id}"))))
+        else:
+            desc_var.set("")
 
     def launch_selected(_event=None):
         sel = tree.selection()
@@ -594,6 +596,11 @@ def pick_profile_dialog() -> str | None:
     ttk.Button(btn_row, text="선택한 프로필로 실행", command=launch_selected).pack(side="right")
 
     refresh_list(select_id=get_active_profile_id())
-    picker.mainloop()
+    if parent is None:
+        picker.mainloop()
+    else:
+        parent.wait_visibility(picker)
+        picker.grab_set()
+        parent.wait_window(picker)
     return result["profile_id"]
 

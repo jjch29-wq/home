@@ -2612,7 +2612,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         
         curr_val = data_list[actual_idx].get(key, "")
         numeric_keys = ["Th'k(mm)", "Start", "End", "Length(mm)", "Upper", "Lower", "Height(mm)", "TCG MAX(%)", "a/l", "a/t"]
-        if (key in numeric_keys or (key not in ["No", "Joint No.", "Line No.", "Joint", "Loc", "Grade", "Date", "Dwg", "ISO", "ISO/DWG", "Type of Flaw", "Evaluation", "Remarks", "Result", "Location", "Nature", "selected", "_status", "ST", "V"])) and self.to_float(curr_val) > 0:
+        if (key in numeric_keys or (key not in ["No", "Joint No.", "Line No.", "Joint", "Loc", "Grade", "Date", "Dwg", "ISO", "ISO/DWG", "Type of Flaw", "Evaluation", "Remarks", "Result", "Class", "Location", "Nature", "selected", "_status", "ST", "V"])) and self.to_float(curr_val) > 0:
             curr_val = f"{self.to_float(curr_val):.2f}"
             
         entry = ttk.Entry(tree, font=("Malgun Gothic", 10), exportselection=True)

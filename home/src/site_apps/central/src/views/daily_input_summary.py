@@ -2,10 +2,14 @@
 import math
 import re
 import tkinter as tk
+from pathlib import Path
+from time import monotonic
 from tkinter import ttk
 
 from site_apps.central.src.aux_equipment import names
+from site_apps.central.src.data_sync import SharedDataUnavailableError, get_history_path, read_daily_work_history
 from site_apps.central.src.inspection_batch import ot_amount, work_interval
+from site_apps.central.src.services.report_inspection import format_saved_ndt_diameter_memo
 
 
 def _get(app, name):
@@ -21,7 +25,7 @@ def _number(text):
         return None
 
 
-def build_input_summary(app):
+def build_input_summary(app, ndt_summary=''):
     warnings = []
     for attribute, title in (('cb_daily_site', '현장명'), ('cb_daily_test_method', '검사방법'),
                              ('ent_daily_inspection_item', '검사품명'), ('cb_daily_unit', '단위')):
@@ -81,6 +85,8 @@ def build_input_summary(app):
              f"OT 합계 {ot_text}  ·  작업자 일비 {meal_text}\n"
              f"일식(공통) {amount('ent_daily_meal_cost')}  ·  현재 입력값 기준")
     blocks = []
+    if ndt_summary:
+        blocks.append(('저장된 비파괴검사결과', ndt_summary))
     for title, attribute in (('주 장비', 'cb_daily_equip'), ('보조장비', 'daily_aux_equipment_var')):
         selected = names(_get(app, attribute))
         blocks.append((f'{title} · {len(selected)}개', '\n'.join(selected) or '선택 없음'))
@@ -112,6 +118,11 @@ class DailyInputSummary(ttk.LabelFrame):
         self.status = ttk.Label(self, justify='left')
         self.status.grid(row=2, column=0, sticky='ew')
         self._snapshot = None
+        self._ndt_summary = ''
+        self._ndt_key = None
+        self._ndt_checked_at = 0
+        self._ndt_file_version = None
+        self._ndt_history = {}
         self._timer = None
         parent.bind('<Configure>', self.layout, add='+')
         self.bind('<Configure>', self._wrap_labels, add='+')
@@ -140,7 +151,7 @@ class DailyInputSummary(ttk.LabelFrame):
             self.after_cancel(self._timer)
             self._timer = None
         if self.winfo_ismapped():
-            data = build_input_summary(self.app)
+            data = build_input_summary(self.app, self._refresh_saved_ndt_summary())
             if data != self._snapshot:
                 self.text.configure(state='normal')
                 self.text.delete('1.0', 'end')
@@ -153,6 +164,40 @@ class DailyInputSummary(ttk.LabelFrame):
                 self.status.configure(text=data['status'], foreground='#A15300' if data['warnings'] else '#28733B')
                 self._snapshot = data
         self._timer = self.after(300, self.refresh)
+
+    def _refresh_saved_ndt_summary(self):
+        app = self.app
+        if getattr(getattr(app, 'site_profile', None), 'site_type', None) != 'smb_general':
+            return ''
+        company = _get(app, 'cb_daily_company')
+        if not company:
+            return ''
+        day = app.ent_daily_date.get_date()
+        key = (day, company)
+        now = monotonic()
+        if key == self._ndt_key and now - self._ndt_checked_at < 2:
+            return self._ndt_summary
+        self._ndt_key = key
+        self._ndt_checked_at = now
+        try:
+            path = Path(get_history_path())
+            info = path.stat()
+            version = (path, info.st_mtime_ns, info.st_size)
+            if version != self._ndt_file_version:
+                self._ndt_history = read_daily_work_history(path)
+                self._ndt_file_version = version
+        except FileNotFoundError:
+            self._ndt_history = {}
+            self._ndt_file_version = None
+        except (OSError, ValueError, SharedDataUnavailableError):
+            self._ndt_summary = '저장된 검사결과를 읽을 수 없습니다.'
+            return self._ndt_summary
+        try:
+            self._ndt_summary = format_saved_ndt_diameter_memo(self._ndt_history, day, company)
+        except ValueError as exc:
+            self._ndt_summary = str(exc)
+        self._ndt_summary = self._ndt_summary or '이 날짜와 시공사의 GEAR·PINION·SHAFT 기록이 없습니다.'
+        return self._ndt_summary
 
     def _destroy(self, event):
         if event.widget is self and self._timer is not None:

@@ -689,6 +689,8 @@ class ReportTableControllerMixin:
                     if k == "selected": row_vals.append(v_mark)
                     else:
                         val = str(item.get(k, "")).strip()
+                        if k == "Class" and (item.get(k) is None or not val):
+                            val = "1 (출력 기본값)"
                         row_vals.append(val)
             elif mode == "PAUT":
                 # PAUT use paut_column_keys

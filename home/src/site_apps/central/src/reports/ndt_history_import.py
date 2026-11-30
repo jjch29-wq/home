@@ -22,6 +22,7 @@ SMB_RESULT_FIELDS = (
     ("Thk.", "두께", "두께"),
     ("Code", "적용규격", "규격"),
     ("Result", "결과", "결과"),
+    ("Class", "분류", "분류"),
     ("Remarks", "판정/비고", "구간정보"),
     ("Quantity", "수량", "수량"),
 )
@@ -35,6 +36,21 @@ def uses_smb_result_columns(mode):
 
 def smb_history_preview_row(row):
     return {key: row.get(source, "") for key, _, source in SMB_RESULT_FIELDS}
+
+
+def confirm_draft_rows(parent, mode, rows):
+    from tkinter import messagebox
+
+    preview = "\n".join(" / ".join(filter(None, (
+        row.get('업체', ''), row.get('품명', ''), row.get('Joint No.', ''), row.get('관경', ''),
+    ))) for row in rows[:8])
+    if len(rows) > 8:
+        preview += f"\n외 {len(rows) - 8}행"
+    return messagebox.askyesno(
+        "현재 결과서 가져오기",
+        f"현재 보고서에 {mode} {len(rows)}행을 이 순서대로 추가할까요?\n\n{preview}",
+        parent=parent,
+    )
 
 
 def _profile_site_entries():

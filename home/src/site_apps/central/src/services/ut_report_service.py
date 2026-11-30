@@ -96,6 +96,9 @@ def prepare_ut_history_report(rows, catalog, fields, *, selected_item=None):
     def unique_values(key):
         return ", ".join(dict.fromkeys(value for row in rows if (value := _clean_text(row.get(key)))))
 
+    from site_apps.central.src.services.procedure_revisions import with_latest_procedure_revision
+
+    exam_date = fields.get("검사일자") or unique_values("Date")
     return {
         "client": context["client"],
         "code": context["standard"],
@@ -108,8 +111,8 @@ def prepare_ut_history_report(rows, catalog, fields, *, selected_item=None):
             "재질": fields.get("재질") or context["material"],
             "도면/제작번호": fields.get("도면/제작번호") or unique_values("라인번호"),
             "두께": fields.get("두께") or unique_values("두께"),
-            "적용규격 / 절차서 / 개정": context["code"],
-            "검사일자": fields.get("검사일자") or unique_values("Date"),
+            "적용규격 / 절차서 / 개정": with_latest_procedure_revision(context["code"], "UT", exam_date),
+            "검사일자": exam_date,
             **{key: fields.get(key, "") for key in ("계약번호", "표면상태", "용접방법", "시험장비", "장비 일련번호")},
         },
         "rows": inspections,

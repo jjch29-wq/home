@@ -271,9 +271,24 @@ def build_ut_report_tab(app, parent):
         manual_template = None
         update_previews()
 
-    def import_history():
+    def import_history(draft=False):
         nonlocal catalog
-        incoming = select_history_rows(parent, "UT")
+        if draft:
+            from site_apps.central.src.reports.ndt_history_import import confirm_draft_rows
+
+            work_log = getattr(getattr(app, "central_app", None), "tab_daily_work_log", None)
+            incoming = work_log.checked_draft_ndt_rows("UT") if work_log is not None else []
+            if not incoming:
+                messagebox.showinfo("현재 결과서 가져오기", "결과서에서 UT 행을 체크하세요.", parent=parent)
+                return
+            incoming = [row for row in incoming if row["_source_id"] not in seen]
+            if not incoming:
+                messagebox.showinfo("현재 결과서 가져오기", "선택한 행이 이미 보고서에 있습니다.", parent=parent)
+                return
+            if not confirm_draft_rows(parent, "UT", incoming):
+                return
+        else:
+            incoming = select_history_rows(parent, "UT")
         if not incoming:
             return
         catalog = load_report_catalog(profile)
@@ -325,6 +340,9 @@ def build_ut_report_tab(app, parent):
     generate = ttk.Button(tools, text="성적서 초안 생성", command=generate_report, state="disabled")
     generate.pack(side="left", padx=(0, 6))
     ttk.Button(tools, text="일보 NDT 불러오기", command=import_history).pack(side="left", padx=6)
+    if profile.site_type == "smb_general":
+        ttk.Button(tools, text="현재 결과서 선택 행 가져오기",
+                   command=lambda: import_history(draft=True)).pack(side="left", padx=6)
     ttk.Button(tools, text="업체·품목 자동채움", command=pick_catalog_item).pack(side="left", padx=6)
     ttk.Button(tools, text="미리보기 갱신", command=update_previews).pack(side="left", padx=6)
     ttk.Button(tools, text="전체 선택", command=lambda: tree.selection_set(tree.get_children())).pack(side="left", padx=6)

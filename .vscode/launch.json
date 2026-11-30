@@ -38,6 +38,20 @@
             "justMyCode": true
         },
         {
+            "name": "멀티사업장-프로필",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}\\home\\src\\site_apps\\central\\src\\multi_app_launcher.py",
+            "args": ["--pick-profile"],
+            "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+            "cwd": "${workspaceFolder}\\home\\src",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}\\home\\src"
+            }
+        },
+        {
             "name": "롯데건설 앱 실행 (독립 창)",
             "type": "debugpy",
             "request": "launch",

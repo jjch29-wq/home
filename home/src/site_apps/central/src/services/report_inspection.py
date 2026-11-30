@@ -1,6 +1,53 @@
 """Inspection detail lines use original RT points, excluding separate REP records."""
 import re
+from decimal import Decimal
 import pandas as pd
+
+
+def format_saved_ndt_diameter_memo(history, day, company):
+    day_key = day.isoformat()
+    rows = history.get(day_key, {}).get('ndt_results', [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError('저장된 검사결과 형식을 확인해 주세요.')
+    return format_ndt_diameter_memo((dict(row, Date=day_key) for row in rows), day, company)
+
+
+def format_ndt_diameter_memo(rows, day, company):
+    """Summarize result rows belonging to this daily report."""
+    company = str(company or '').strip().casefold()
+    if not company:
+        return ''
+    groups = {}
+    for row in rows:
+        if str(row.get('Date')) != day.isoformat() or str(row.get('업체') or '').strip().casefold() != company:
+            continue
+        identifier = str(row.get('Joint No.') or '').upper()
+        kinds = re.findall(r'\b(?:GEAR|SHAFT|PINION)\b', identifier)
+        quantity = str(row.get('수량') or '').strip().replace(',', '')
+        if not kinds or not re.fullmatch(r'\d+(?:\.\d+)?', quantity) or not Decimal(quantity):
+            continue
+        match = re.search(r'[ΦφØø⌀]\s*(\d+(?:\.\d+)?)', str(row.get('관경') or ''))
+        diameter = Decimal(match[1]) if match else None
+        project = str(row.get('공사명') or '').strip()
+        method = str(row.get('검사방법') or '').strip().upper()
+        diameters = groups.setdefault((project, method), {}).setdefault(kinds[-1], {})
+        diameters[diameter] = diameters.get(diameter, Decimal(0)) + Decimal(quantity)
+
+    def number(value):
+        return format(value.normalize(), 'f')
+
+    lines = []
+    for (project, method), types in groups.items():
+        parts = []
+        for kind, diameters in sorted(types.items()):
+            sizes = [f'Φ{number(diameter)} {number(quantity)}ea'
+                     for diameter, quantity in sorted((d, q) for d, q in diameters.items() if d is not None)]
+            if None in diameters:
+                sizes.append(f'직경 미기재 {number(diameters[None])}ea')
+            parts.append(f'{kind} {number(sum(diameters.values()))}ea({", ".join(sizes)})')
+        label = ' '.join(filter(None, (project, method)))
+        lines.append(f'{label} — {" / ".join(parts)}' if label else ' / '.join(parts))
+    return '\n'.join(lines)
 
 
 def inspection_method_shift(row):

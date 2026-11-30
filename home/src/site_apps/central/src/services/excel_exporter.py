@@ -66,8 +66,26 @@ def export_daily_work_report_impl(self):
         # data['company']는 시공사(cb_daily_company)를 유지하며 NDT 자재 제조사(_company)로 덮어쓰지 않음
 
         # DB 데이터 집합 (Option 1: 전체 합산 버전)
+        from site_apps.central.src.site_profile import get_active_profile
+
+        is_smb = get_active_profile().site_type == 'smb_general'
+        batch = getattr(self, 'inspection_batch', None)
         site_records = pd.DataFrame()
-        if not self.daily_usage_df.empty:
+        if is_smb and batch is not None and batch.plans:
+            if batch.editing is not None:
+                messagebox.showwarning("작업 수정 중", "수정 내용 반영을 누른 뒤 작업일보를 출력하세요.")
+                return
+            from site_apps.central.src.aux_equipment import report_names
+            from site_apps.central.src.inspection_batch import combine_plans
+
+            shared = batch.shared()
+            plans = combine_plans(batch.plans, shared, getattr(self, '_calculate_ot_from_worktime', None))
+            site_records = pd.DataFrame(record for plan in plans for record in plan['records_to_save'])
+            data['equipment'] = ", ".join(report_names(site_records))
+            data['inspection_item'] = ", ".join(dict.fromkeys(
+                item for value in site_records['검사품명'] if (item := _clean_str(value))
+            ))
+        elif not self.daily_usage_df.empty:
             try:
                 df_copy = self.daily_usage_df.copy()
                 
@@ -101,6 +119,11 @@ def export_daily_work_report_impl(self):
                             (df_copy['Date_norm'] == check_date) & 
                             (df_copy[site_col].astype(str).str.strip().str.upper() == str(site).strip().upper())
                         ]
+                        if is_smb and '업체명' in site_records.columns and self.cb_daily_company.get().strip():
+                            company = self.cb_daily_company.get().strip().casefold()
+                            site_records = site_records[
+                                site_records['업체명'].astype(str).str.strip().str.casefold() == company
+                            ]
                 
                 # [NEW] site_records에서 장비명, 업체명 및 검사품명 집계 업데이트
                 if not site_records.empty:
@@ -157,6 +180,15 @@ def export_daily_work_report_impl(self):
                         if v_clean and v_clean.lower() != 'nan' and v_clean not in note_texts:
                             note_texts.append(v_clean)
 
+        if is_smb:
+            from site_apps.central.src.data_sync import read_daily_work_history
+            from site_apps.central.src.services.report_inspection import format_saved_ndt_diameter_memo
+
+            try:
+                history = read_daily_work_history(get_history_path())
+            except FileNotFoundError:
+                history = {}
+            data['ndt_diameter_memo'] = format_saved_ndt_diameter_memo(history, date_val, data['company'])
         data['note'] = "\n".join(note_texts)
 
         # [NEW] 공사 수행현황 (Section 1) - DB site_records에 있는 모든 방식 집계

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 
 APP_BRAND_NAME = "NDT-Pro 통합 자재·비파괴검사 관리"
@@ -56,7 +57,33 @@ def main(argv: list[str] | None = None) -> int:
             root.destroy()
             return 1
         root.deiconify()
-    MaterialManager(root, profile_id=profile_id)
+    app = MaterialManager(root, profile_id=profile_id)
+    if app.site_profile.is_central:
+        root.title(f"{root.title()} · {app.site_profile.display_name}")
+    next_profile = None
+
+    def switch_profile():
+        nonlocal next_profile
+        selected = pick_profile_dialog(root)
+        if not selected or selected == profile_id:
+            return
+        if not messagebox.askokcancel(
+            "프로필 전환",
+            "프로필을 전환하면 현재 창을 닫습니다. 작성 중인 내용이 있다면 취소하고 저장해 주세요.",
+            parent=root,
+        ):
+            return
+        app.on_closing()
+        try:
+            root.winfo_exists()
+        except tk.TclError:
+            next_profile = selected
+
+    menu_bar = tk.Menu(root)
+    profile_menu = tk.Menu(menu_bar, tearoff=False)
+    profile_menu.add_command(label="프로필 전환…", command=switch_profile)
+    menu_bar.add_cascade(label="프로필", menu=profile_menu)
+    root.configure(menu=menu_bar)
     try:
         root.mainloop()
     except KeyboardInterrupt:
@@ -64,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
             root.destroy()
         except Exception:
             pass
+    if next_profile:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--profile", next_profile])
     return 0
 
 

@@ -3,7 +3,8 @@ from site_apps.central.src.views.components import *
 from site_apps.central.src.utils.helpers import MARKER_PATTERN
 import pandas as pd
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, simpledialog
+from tkinter import font as tkfont
 import math
 import os
 import datetime
@@ -211,6 +212,19 @@ def setup_daily_usage_tab_impl(self):
     co_container = ttk.Frame(common_frame)
     co_container.grid(row=0, column=3, padx=(2, 8), pady=1, sticky='w')
     self.cb_daily_company = ttk.Combobox(co_container, width=18, values=self.companies)
+    if is_smb:
+        from site_apps.central.src.services.client_contract_store import list_managed_company_names
+
+        def refresh_company_dropdown():
+            try:
+                names = list_managed_company_names(self.site_profile, include_catalog=False)
+            except (OSError, ValueError) as err:
+                messagebox.showerror("시공사 목록 조회 오류", str(err), parent=self.root)
+                return
+            self.cb_daily_company.configure(values=sorted(set(self.companies) | set(names)))
+
+        self.cb_daily_company.configure(postcommand=refresh_company_dropdown)
+        refresh_company_dropdown()
     self.cb_daily_company.pack(side='left')
     btn_company_mgr = tk.Button(co_container, text="⚙️ 관리", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
                                command=lambda: self.open_list_management_dialog('companies', target_cb=self.cb_daily_company))
@@ -306,23 +320,58 @@ def setup_daily_usage_tab_impl(self):
     ttk.Label(form_content, text='방법별 선택 목록 · 방법 변경 시 기존 선택은 유지되므로 확인해주세요.',
               foreground='#725500').grid(row=8, column=0, columnspan=4, sticky='w', padx=5, pady=6)
     
-    ttk.Label(form_content, text="검사품명:").grid(row=3, column=2, padx=(5, 0), pady=1, sticky='e')
+    ttk.Label(form_content, text="검사품명:").grid(row=3, column=2, padx=(5, 0), pady=(4, 1), sticky='ne')
     insp_container = ttk.Frame(form_content)
-    insp_container.grid(row=3, column=3, padx=(2, 5), pady=1, sticky='w')
+    insp_container.grid(row=3, column=3, padx=(2, 5), pady=1, sticky='nw')
+    insp_controls = ttk.Frame(insp_container)
+    insp_controls.grid(row=0, column=0, sticky='w')
     if is_smb:
-        self.ent_daily_inspection_item = ttk.Combobox(insp_container, width=23)
+        inspection_name = tk.StringVar(master=insp_container)
+        self.ent_daily_inspection_item = ttk.Combobox(insp_controls, width=23, textvariable=inspection_name)
+        item_combo = self.ent_daily_inspection_item
+        name_font = tkfont.Font(root=insp_container, font=item_combo.cget("font"))
+        full_name = ttk.Label(insp_container, textvariable=inspection_name, justify="left",
+                              wraplength=245, foreground="#555555", padding=(0, 2, 0, 3))
+        full_name.grid(row=1, column=0, sticky='w')
+        full_name.grid_remove()
+
+        def resize_inspection_name():
+            text_width = name_font.measure(inspection_name.get())
+            char_width = max(1, name_font.measure("0"))
+            offset = item_combo.winfo_rootx() - inspection_page.winfo_rootx()
+            reserved_width = 300 + btn_insp_item_mgr.winfo_reqwidth() + 30
+            available_width = max(0, inspection_page.winfo_width() - offset - reserved_width)
+            desired = math.ceil((text_width + 12) / char_width)
+            limit = (available_width - 26) // char_width
+            width = max(23, min(desired, limit))
+            if int(item_combo.cget("width")) != width:
+                item_combo.configure(width=width)
+                return
+            visible_width = item_combo.winfo_width() - 26
+            if visible_width > 0 and text_width > visible_width:
+                full_name.configure(wraplength=max(160, item_combo.winfo_width()))
+                full_name.grid()
+            else:
+                full_name.grid_remove()
+
+        def show_full_inspection_name(*_args):
+            item_combo.after_idle(resize_inspection_name)
+
+        inspection_name.trace_add("write", show_full_inspection_name)
+        item_combo.bind("<Configure>", show_full_inspection_name, add="+")
+        inspection_page.bind("<Configure>", show_full_inspection_name, add="+")
     else:
-        self.ent_daily_inspection_item = ttk.Entry(insp_container, width=15)
+        self.ent_daily_inspection_item = ttk.Entry(insp_controls, width=15)
     self.ent_daily_inspection_item.pack(side='left')
     
-    btn_insp_item_mgr = tk.Button(insp_container, text="⚙️ 관리", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
+    btn_insp_item_mgr = tk.Button(insp_controls, text="⚙️ 관리", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
                                  command=lambda: self.open_list_management_dialog('test_items', target_cb=self.ent_daily_inspection_item))
     btn_insp_item_mgr.pack(side='left', padx=(2, 0))
 
     # Row 4: 수량, 단위
-    ttk.Label(form_content, text="수량:").grid(row=3, column=0, padx=(5, 0), pady=1, sticky='e')
+    ttk.Label(form_content, text="수량:").grid(row=3, column=0, padx=(5, 0), pady=(4, 1), sticky='ne')
     self.ent_daily_test_amount = ttk.Entry(form_content, width=15)
-    self.ent_daily_test_amount.grid(row=3, column=1, padx=(2, 10), pady=1, sticky='w')
+    self.ent_daily_test_amount.grid(row=3, column=1, padx=(2, 10), pady=1, sticky='nw')
     
     ttk.Label(form_content, text="단위:").grid(row=4, column=2, padx=(5, 0), pady=1, sticky='e')
     unit_container = ttk.Frame(form_content)
@@ -336,8 +385,47 @@ def setup_daily_usage_tab_impl(self):
 
     # Row 5: 단가, 출장비
     ttk.Label(form_content, text="단가:").grid(row=4, column=0, padx=(5, 0), pady=1, sticky='e')
-    self.ent_daily_unit_price = ttk.Entry(form_content, width=15)
-    self.ent_daily_unit_price.grid(row=4, column=1, padx=(2, 10), pady=1, sticky='w')
+    rate_container = ttk.Frame(form_content)
+    rate_container.grid(row=4, column=1, padx=(2, 10), pady=1, sticky='w')
+    self.ent_daily_unit_price = ttk.Entry(rate_container, width=15)
+    self.ent_daily_unit_price.pack(side='left')
+    if self.site_profile.site_type == "smb_general":
+        def apply_saved_diameter_rate():
+            from site_apps.central.src.services.client_contract_store import load_client_contract_store
+            from site_apps.central.src.services.work_history_rates import find_saved_diameter_prices
+
+            dimensions = (self.ent_daily_inspection_item.get(), self.cb_daily_test_method.get(),
+                          self.cb_daily_unit.get())
+            if tuple(value.strip().upper() for value in dimensions) != ("U-JOINT", "MT", "EA"):
+                messagebox.showinfo("계약 단가", "지름 규칙을 조회하려면 U-JOINT / MT / EA를 입력하세요.", parent=self.root)
+                return
+            diameter = simpledialog.askfloat(
+                "계약 단가", "일반 검사에 적용할 지름(mm)을 입력하세요. 입회 등 별도 조건은 단가를 직접 입력하세요.",
+                minvalue=0.01, parent=self.root,
+            )
+            if diameter is None or not math.isfinite(diameter):
+                return
+            try:
+                prices = find_saved_diameter_prices(
+                    load_client_contract_store(self.site_profile),
+                    self.cb_daily_company.get(), diameter, self.ent_daily_date.get_date().isoformat(),
+                )
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                messagebox.showerror("계약 단가 조회 오류", str(exc), parent=self.root)
+                return
+            if len(prices) != 1:
+                msg = "유효한 지름 단가 규칙이 없습니다." if not prices else "유효한 계약의 단가가 서로 다릅니다."
+                messagebox.showinfo("계약 단가", msg, parent=self.root)
+                return
+            price = prices.pop()
+            if messagebox.askyesno("계약 단가 적용", f"지름 {diameter:g} mm에 {price:,}원/EA를 적용할까요?", parent=self.root):
+                self.ent_daily_unit_price.delete(0, tk.END)
+                self.ent_daily_unit_price.insert(0, f"{price:,}")
+                self.ent_daily_unit_price.event_generate("<FocusOut>")
+
+        from site_apps.central.src.views.daily_contract_rates import show_contract_rates
+        ttk.Button(rate_container, text="계약 단가…",
+                   command=lambda: show_contract_rates(self, apply_saved_diameter_rate)).pack(side='left', padx=(4, 0))
 
     ttk.Label(form_content, text="출장비:").grid(row=5, column=2, padx=(5, 0), pady=1, sticky='e')
     self.ent_daily_travel_cost = ttk.Entry(form_content, width=15)
@@ -884,14 +972,43 @@ def setup_daily_usage_tab_impl(self):
     self._bind_combobox_word_suggest(self.cb_daily_equip, lambda: equipment_candidates(self, 'main'))
     self.cb_daily_equip._allow_multi = True
     if is_smb:
+        from site_apps.central.src.views.daily_contract_rates import daily_contracts
+        from site_apps.central.src.services.common_inspection_items import item_key
+        from site_apps.central.src.services.work_history_rates import _client_key
         from site_apps.central.src.services.report_catalog_service import load_report_catalog, report_item_names
 
         def _report_names():
-            return report_item_names(
+            company = self.cb_daily_company.get().strip()
+            method = self.cb_daily_test_method.get().strip().upper()
+            if not company or not method:
+                return []
+            names = report_item_names(
                 load_report_catalog(self.site_profile),
-                self.cb_daily_company.get(),
-                self.cb_daily_test_method.get(),
+                company,
+                method,
             )
+            try:
+                rates = [rate for contract in daily_contracts(self) for rate in contract.get("rate_items", [])]
+            except (OSError, ValueError, KeyError, TypeError):
+                rates = []
+            contract_names = [rate["name"] for rate in rates
+                              if rate.get("name") and str(rate.get("method") or "").strip().upper() == method]
+            history = getattr(self, "daily_usage_df", None)
+            history_names = []
+            if history is not None and {"업체명", "검사방법", "검사품명"}.issubset(history.columns):
+                company_key = _client_key(company)
+                if company_key:
+                    method_rows = history.loc[
+                        history["검사방법"].fillna("").astype(str).str.strip().str.upper().eq(method)
+                    ]
+                    companies = method_rows["업체명"].fillna("").map(_client_key)
+                    history_names = method_rows.loc[companies.eq(company_key), "검사품명"].dropna().tolist()
+            candidates = {}
+            for name in (*names, *contract_names, *history_names):
+                key = item_key(name)
+                if key not in ("", "nan", "none", "-"):
+                    candidates.setdefault(key, str(name).strip())
+            return list(candidates.values())
 
         def _refresh_report_names(_event=None):
             combo = self.ent_daily_inspection_item
@@ -907,6 +1024,8 @@ def setup_daily_usage_tab_impl(self):
         def _remember_report_choice(_event=None):
             combo = self.ent_daily_inspection_item
             combo._report_item_choice = combo.get().strip()
+            combo.selection_clear()
+            combo.after_idle(self.ent_daily_test_amount.focus_set)
 
         for selector in (self.cb_daily_company, self.cb_daily_test_method):
             selector.bind('<<ComboboxSelected>>', _refresh_report_names, add='+')
@@ -1417,13 +1536,11 @@ def setup_daily_usage_tab_impl(self):
     ttk.Checkbutton(dashboard_tools, text='차량점검 · 메모 패널 표시',
                     variable=self.daily_aux_visible, command=toggle_aux_panels).pack(side='right')
 
-    def initialize_split():
-        height = self.daily_work_split.winfo_height()
-        if height > 480:
-            list_height = max(240, self.inspection_batch.winfo_reqheight() + 35)
-            self.daily_work_split.paneconfigure(lower_panel, minsize=list_height)
-            self.daily_work_split.sash_place(0, 0, max(220, height - list_height))
-    self.root.after(100, initialize_split)
+    from site_apps.central.src.views.pane_layout import remember_divider
+    remember_divider(
+        self, self.daily_work_split, "daily_work_divider_ratio", vertical=True,
+        default=lambda height: max(220, height - max(240, self.inspection_batch.winfo_reqheight() + 35)),
+    )
 
     from site_apps.central.src.views.daily_input_summary import DailyInputSummary
     self.daily_input_summary = DailyInputSummary(inspection_page, self, form_content)

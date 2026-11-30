@@ -167,6 +167,14 @@ def get_history_path():
     return os.path.join(get_data_dir(), 'daily_work_history.json')
 
 
+def read_daily_work_history(path):
+    with open(path, encoding='utf-8-sig') as stream:
+        history = json.load(stream)
+    if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
+        raise ValueError('일보 이력 형식이 올바르지 않습니다.')
+    return history
+
+
 def get_business_data_dir():
     """Use cloud business files when configured, otherwise the site's data folder."""
     local_dir = os.path.dirname(os.path.abspath(__file__))

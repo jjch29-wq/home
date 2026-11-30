@@ -27,9 +27,6 @@ class InoutViewMixin:
         self.inout_top_paned = ttk.Panedwindow(self.inout_paned, orient='horizontal')
         self.inout_paned.add(self.inout_top_paned, weight=1)
         
-        # Save sash position on adjustment
-        self.inout_paned.bind("<ButtonRelease-1>", lambda e: self.save_tab_config())
-        
         # Side 1: New Material Registration
         reg_container = ttk.Frame(self.inout_top_paned)
         self.inout_top_paned.add(reg_container, weight=1)
@@ -343,7 +340,11 @@ class InoutViewMixin:
         self.update_transaction_view()
         
         # Set initial sash position for better balance
-        self.inout_paned.after(200, self._ensure_inout_sash_visibility)
+        from site_apps.central.src.views.pane_layout import remember_divider
+        remember_divider(self, self.inout_paned, "inout_vertical_divider_ratio",
+                         vertical=True, default=lambda height: int(height * 0.4))
+        remember_divider(self, self.inout_top_paned, "inout_horizontal_divider_ratio",
+                         vertical=False, default=lambda width: int(width * 0.45))
 
     def _ensure_inout_sash_visibility(self):
         """Ensure the inout sash position is properly set"""
@@ -354,11 +355,12 @@ class InoutViewMixin:
                 if total_h > 200:
                     # Set vertical sash to 40% of total height (registration area smaller)
                     new_pos = int(total_h * 0.4)
-                    self.inout_paned.sashpos(0, new_pos)
+                    if "inout_vertical_divider_ratio" not in self.tab_config:
+                        self.inout_paned.sashpos(0, new_pos)
                     
                     # Set horizontal sash for side-by-side
                     total_w = self.inout_top_paned.winfo_width()
-                    if total_w > 200:
+                    if total_w > 200 and "inout_horizontal_divider_ratio" not in self.tab_config:
                         self.inout_top_paned.sashpos(0, int(total_w * 0.45))
                     print(f"Set inout sash to {new_pos} (total height: {total_h})")
         except Exception as e:

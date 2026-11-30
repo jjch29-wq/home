@@ -11,7 +11,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkcalendar import DateEntry
 import pandas as pd
 
@@ -810,6 +810,39 @@ class AppDialogsMixin:
         ttk.Button(btn_frame, text="추가", command=add_item).pack(side='left', padx=5, expand=True)
         ttk.Button(btn_frame, text="수정", command=edit_item).pack(side='left', padx=5, expand=True)
         ttk.Button(btn_frame, text="삭제", command=delete_item).pack(side='left', padx=5, expand=True)
+
+        if config_key == "test_items" and getattr(getattr(self, "site_profile", None), "site_type", "") == "smb_general":
+            def import_inspection_items():
+                from site_apps.central.src.services.common_inspection_items import item_key, read_inspection_items
+
+                path = filedialog.askopenfilename(parent=dialog, filetypes=[("Excel 통합 문서", "*.xlsx")])
+                if not path:
+                    return
+                try:
+                    items, methods = read_inspection_items(path)
+                except Exception as exc:
+                    messagebox.showerror("검사품명 가져오기", str(exc), parent=dialog)
+                    return
+                known = {item_key(name) for name in data_list}
+                new_names = [name for key, name in items.items() if key not in known]
+                if not items:
+                    messagebox.showinfo("검사품명 가져오기", "등록할 품명이 없습니다.", parent=dialog)
+                    return
+                if not messagebox.askyesno(
+                    "공통 검사품명 등록",
+                    f"엑셀 품명 {len(items):,}개 중 신규 {len(new_names):,}개를 추가하고 검사방법 정보를 반영할까요?",
+                    parent=dialog,
+                ):
+                    return
+                data_list.extend(new_names)
+                data_list.sort(key=item_key)
+                catalog = self.tab_config.setdefault("common_inspection_item_methods", {})
+                for key, observed in methods.items():
+                    catalog[key] = sorted(set(catalog.get(key, [])) | observed)
+                self.save_tab_config(force=True)
+                refresh_list()
+
+            ttk.Button(btn_frame, text="엑셀 품명 가져오기…", command=import_inspection_items).pack(side='left', padx=5)
         
         if config_key == 'materials':
             ttk.Button(btn_frame, text="📦 재고 일괄 등록", command=bulk_register_to_stock).pack(side='left', padx=5, expand=True)

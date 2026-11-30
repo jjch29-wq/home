@@ -15,11 +15,22 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 import openpyxl
-from openpyxl.styles import Side
 from openpyxl.utils.cell import range_boundaries
 
 
-def smb_report_context(rows, mode, catalog, selected_item=None, *, customer_hint=""):
+def split_procedure_revision(code):
+    code = str(code or "").strip()
+    match = re.search(r"\s*(?:\(\s*)?\bRev\.?\s*[:：]?\s*(\d+[A-Za-z]?)(?:\s*\))?\s*$", code, re.I)
+    return (code[:match.start()].rstrip(), match.group(1)) if match else (code, "")
+
+
+def procedure_revision_key(client, project, code):
+    base, _ = split_procedure_revision(code)
+    parts = [" ".join(str(value or "").split()).casefold() for value in (client, project, base)]
+    return json.dumps(parts, ensure_ascii=False) if all(parts) else ""
+
+
+def smb_report_context(rows, mode, catalog, selected_item=None, *, customer_hint="", project_hint=""):
     """Resolve cover and template identity from the rows actually selected for output."""
     from site_apps.central.src.services.report_catalog_service import _extract_standard_from_text
 
@@ -33,6 +44,8 @@ def smb_report_context(rows, mode, catalog, selected_item=None, *, customer_hint
     companies = values("Company", "_source_contractor")
     details = values("Code")
     names = values("TestItem", "Test Item")
+    projects = values("_source_project")
+    customers = values("_source_customer")
     if len(companies) > 1 or len(details) > 1:
         raise ValueError("업체 또는 적용규격이 다른 행이 선택됐습니다. 같은 업체와 적용규격의 행을 선택하세요.")
     company = companies[0] if companies else ""
@@ -82,9 +95,28 @@ def smb_report_context(rows, mode, catalog, selected_item=None, *, customer_hint
     if mode == "MT" and (reference_item or (company and identifiers and roots)):
         mt_reference = ({**reference_item, "client": company}, roots, identifiers)
 
+    project = projects[0] if len(projects) == 1 else (
+        str(project_hint or "").strip() or confirmed("project_name") if not projects else ""
+    )
+    project_customers = {
+        str(item["customer"]).strip() for item in catalog.get("items", [])
+        if item.get("from_report") and item.get("customer") and company and project
+        and str(item.get("client") or "").strip().casefold() == company.casefold()
+        and str(item.get("project_name") or "").strip().casefold() == project.casefold()
+        and str(item["customer"]).strip()
+    }
+    if len(customers) == 1:
+        customer = customers[0]
+    elif len(project_customers) == 1:
+        customer = next(iter(project_customers))
+    elif project:
+        matched_project = confirmed("project_name")
+        customer = confirmed("customer") if project.casefold() == matched_project.casefold() else ""
+    else:
+        customer = confirmed("customer") if not projects and not customers else ""
     return {
         "client": company, "standard": code, "code": detail,
-        "customer": confirmed("customer"), "project": confirmed("project_name"),
+        "customer": customer, "project": project,
         "item": name or (", ".join(names) if names else confirmed("item_name")),
         "material": ", ".join(values("Material", "Mat")) or confirmed("material"),
         "mt_reference": mt_reference,
@@ -120,7 +152,7 @@ def _find_label_pos(ws, keywords: tuple[str, ...], *, max_row: int = 44, max_col
     return None
 
 
-def _write_below_or_right(ws, r: int, c: int, value: str, *, prefer_right: bool = False) -> None:
+def _write_below_or_right(ws, r: int, c: int, value: str, *, prefer_right: bool = False):
     if not value:
         return
     if prefer_right:
@@ -131,8 +163,9 @@ def _write_below_or_right(ws, r: int, c: int, value: str, *, prefer_right: bool 
             if rng.min_row == tr and rng.min_col == tc:
                 max_col = rng.max_col
                 break
-        _safe_write(ws, r, max_col + 1, value)
-        return
+        target = ws.cell(*_top_left_coord(ws, r, max_col + 1))
+        target.value = value
+        return target
     # Prefer row directly below the label's merged range
     tr, tc = _top_left_coord(ws, r, c)
     max_row = tr
@@ -143,12 +176,45 @@ def _write_below_or_right(ws, r: int, c: int, value: str, *, prefer_right: bool 
     _safe_write(ws, max_row + 1, tc, value)
 
 
+def write_procedure_code(ws, code, revision=None):
+    code_pos = _find_label_pos(ws, ("Code규격", "Procedure절차서", "규격/절차서"), max_row=28)
+    if not code_pos or not str(code or "").strip():
+        return False
+    if code_pos:
+        code_text, embedded_revision = split_procedure_revision(code)
+        revision = str(embedded_revision if revision is None else revision).strip()
+        rev_col = next((column for column in range(code_pos[1] + 1, ws.max_column + 1)
+                        if re.fullmatch(r"Rev\.?|Revision|개정번호", _cell_text(ws, code_pos[0], column), re.I)), None)
+        merged_rev_row = None
+        if rev_col is None and re.search(r"\bRev\.?\s*$", _cell_text(ws, *code_pos), re.I):
+            _, code_col = code_pos
+            header_span = next((area for area in ws.merged_cells.ranges
+                                if (area.min_row, area.min_col) == code_pos), None)
+            if header_span is not None:
+                value_row = header_span.max_row + 1
+                body_span = next((area for area in ws.merged_cells.ranges
+                                  if (area.min_row, area.min_col) == (value_row, code_col)), None)
+                if body_span is not None and body_span.max_col + 1 == header_span.max_col:
+                    rev_col = header_span.max_col
+                    merged_rev_row = value_row
+        if revision and rev_col:
+            _write_below_or_right(ws, *code_pos, code_text)
+            value = int(revision) if revision.isdigit() and str(int(revision)) == revision else revision
+            if merged_rev_row is not None:
+                _safe_write(ws, merged_rev_row, rev_col, value)
+            else:
+                _write_below_or_right(ws, code_pos[0], rev_col, value)
+        else:
+            _write_below_or_right(ws, *code_pos, f"{code_text} (Rev. {revision})" if revision else code_text)
+    return True
+
+
 def _result_table(ws):
     position = _find_label_pos(ws, ("IdentificationNo", "확인번호"), max_row=34)
     if not position:
         return None
     header, ident = position
-    acc = rej = interpretation = None
+    acc = rej = interpretation = remarks = class_col = None
     for row in (header, header + 1):
         for col in range(1, ws.max_column + 1):
             label = re.sub(r"\s+", "", _cell_text(ws, row, col))
@@ -158,6 +224,10 @@ def _result_table(ws):
                 rej = col
             elif interpretation is None and ("Interpretation" in label or label == "판정"):
                 interpretation = col
+            elif remarks is None and label.casefold() in ("remarks", "remark", "비고"):
+                remarks = col
+            elif class_col is None and label.casefold() in ("class", "분류"):
+                class_col = col
 
     start = header + 1
     if "확인번호" in re.sub(r"\s+", "", _cell_text(ws, start, ident)):
@@ -175,16 +245,42 @@ def _result_table(ws):
         if any(label in line for label in ("Sketch", "Examined by", "검사자", "시         험")):
             end = row - 1
             break
-    return start, end, ident, acc, rej, interpretation
+    return start, end, ident, acc, rej, interpretation, remarks, class_col
 
 
-def _write_result_page(ws, table, rows):
-    start, end, ident, acc, rej, interpretation = table
+def _entered_result_class(item):
+    for key in ("Class", "분류"):
+        value = item.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def _write_result_page(ws, table, rows, *, default_class=None, center_identifiers=False):
+    start, end, ident, acc, rej, interpretation, remarks, class_col = table
+    write_class = class_col is not None and (
+        default_class is not None or any(_entered_result_class(item) != "" for _, item in rows)
+    )
     for row in range(start, end + 1):
-        for col in filter(None, (ident, acc, rej, interpretation)):
+        for col in filter(None, (ident, acc, rej, interpretation, remarks)):
             _safe_write(ws, row, col, None)
+        if write_class:
+            _safe_write(ws, row, class_col, None)
     for row, (identifier, item) in enumerate(rows, start):
         _safe_write(ws, row, ident, identifier)
+        if center_identifiers:
+            target = ws.cell(*_top_left_coord(ws, row, ident))
+            alignment = copy(target.alignment)
+            alignment.horizontal = "center"
+            alignment.vertical = "center"
+            target.alignment = alignment
+        if write_class:
+            value = _entered_result_class(item)
+            if value == "":
+                value = default_class
+            elif re.fullmatch(r"0|[1-9][0-9]{0,8}", value):
+                value = int(value)
+            _safe_write(ws, row, class_col, value)
         result = str(item.get("Result") or item.get("결과") or "").strip().upper()
         rejected = result in ("REJ", "REJECT", "REJECTED", "FAIL", "불합격") or bool(str(item.get("Rej") or "").strip())
         accepted = result in ("ACC", "ACCEPT", "ACCEPTED", "PASS", "합격") or bool(str(item.get("Acc") or "").strip())
@@ -192,16 +288,40 @@ def _write_result_page(ws, table, rows):
             _safe_write(ws, row, rej, "V")
         elif accepted and acc:
             _safe_write(ws, row, acc, "V")
-        note = str(item.get("Remarks") or item.get("구간정보") or "").strip()
+        explicit_note = str(item.get("Interpretation") or item.get("구간정보") or "").strip()
+        original_remark = str(item.get("Remarks") or "").strip()
+        note = explicit_note or original_remark
         if interpretation and note:
             _safe_write(ws, row, interpretation, note)
+        if remarks:
+            size = str(item.get("NPS") or item.get("Size") or item.get("관경") or "").strip()
+            size = re.sub(r"(?<=\d)\s*[xX×]\s*(?=\d)", "×", size)
+            quantity = item.get("Quantity")
+            if quantity is None or str(quantity).strip() == "":
+                quantity = item.get("수량")
+            quantity = "" if quantity is None else str(quantity).strip()
+            if quantity and re.fullmatch(r"\d+(?:\.\d+)?", quantity):
+                quantity = f"{quantity}ea"
+            lines = [value for value in (
+                original_remark if explicit_note and original_remark != explicit_note else "",
+                size,
+                quantity,
+            ) if value]
+            if lines:
+                _safe_write(ws, row, remarks, " / ".join(" ".join(value.split()) for value in lines))
+                r, c = _top_left_coord(ws, row, remarks)
+                target = ws.cell(r, c)
+                alignment = copy(target.alignment)
+                alignment.wrap_text = False
+                alignment.shrink_to_fit = True
+                target.alignment = alignment
     if interpretation and start + len(rows) <= end:
         _safe_write(ws, start + len(rows), interpretation, "- 이   하  여  백 -")
 
 
 def _connect_mt_result_borders(ws, table):
-    """Continue the MT result header's vertical dividers through each result row."""
-    start, end, ident, acc, rej, interpretation = table
+    """Continue the MT result header's side borders and dividers through the results."""
+    start, end, ident, acc, rej, interpretation, remarks, class_col = table
     if not all((ident, acc, rej, interpretation)):
         return
     if not _find_label_pos(ws, ("REPORTOFMAGNETICPARTICLEEXAMINATION",), max_row=5):
@@ -210,15 +330,30 @@ def _connect_mt_result_borders(ws, table):
                    if _cell_text(ws, row, acc).casefold() == "acc"), None)
     if header is None:
         return
-    class_col = next((cell.column for cell in ws[header] if str(cell.value or "").strip().casefold() == "class"), None)
-    remarks = next((cell.column for cell in ws[header] if str(cell.value or "").strip().casefold() == "remarks"), None)
     if not class_col or not remarks:
         return
 
-    divider = Side(style="thin", color="000000")
-    for boundary in (acc, rej, class_col, interpretation, remarks):
+    right_edge = max(
+        (area.max_col for area in ws.merged_cells.ranges
+         if area.min_col == remarks and area.min_row < start and area.max_row >= header),
+        default=remarks,
+    )
+    border_edges = [((ident, "left"),), ((right_edge, "right"),)]
+    border_edges.extend(
+        ((boundary - 1, "right"), (boundary, "left"))
+        for boundary in (acc, rej, class_col, interpretation, remarks)
+    )
+    for edges in border_edges:
+        divider = next(
+            (side for row in range(start - 1, header - 1, -1)
+             for col, edge in edges
+             if (side := getattr(ws.cell(row, col).border, edge)) is not None and side.style),
+            None,
+        )
+        if divider is None:
+            continue
         for row in range(start, end + 1):
-            for col, edge in ((boundary - 1, "right"), (boundary, "left")):
+            for col, edge in edges:
                 # Excel and openpyxl derive a merged range's edge from its anchor.
                 for r, c in {(row, col), _top_left_coord(ws, row, col)}:
                     cell = ws.cell(r, c)
@@ -542,6 +677,7 @@ def fill_smb_label_template(
     checked_cells=(),
     condition_cells: dict[str, str | int | float] | None = None,
     mt_conditions=None,
+    default_class=None,
     photos=(),
 ) -> str:
     """Fill a Seoul Inspection / Inspect MT or PT .xlsx template by label detection."""
@@ -604,13 +740,43 @@ def fill_smb_label_template(
     if thk_pos and meta.get("thickness"):
         _write_below_or_right(ws, *thk_pos, meta["thickness"])
 
-    code_pos = _find_label_pos(ws, ("Code규격", "Procedure절차서", "규격/절차서"), max_row=28)
-    if code_pos and meta.get("code"):
-        _write_below_or_right(ws, *code_pos, meta["code"])
+    write_procedure_code(ws, meta.get("code"), meta.get("revision"))
 
     date_pos = _find_label_pos(ws, ("DateofExamination", "시험일자"), max_row=44)
     if date_pos and meta.get("exam_date"):
         _write_below_or_right(ws, *date_pos, meta["exam_date"])
+    for key, labels, korean in (
+        ("examiner", ("Examinedby",), {"검사자"}),
+        ("approver", ("Approvedby",), {"책임자", "승인자"}),
+    ):
+        if meta.get(key) or meta.get(f"{key}_grade"):
+            position = _find_label_pos(ws, labels, max_row=65)
+            if position:
+                row, col = position
+                next_label = re.sub(r"\s+", "", _cell_text(ws, row + 1, col)).rstrip(":：")
+                if next_label in korean:
+                    position = (row + 1, col)
+                name = str(meta.get(key) or "").strip()
+                compact_name = re.sub(r"\s+", "", name)
+                if re.fullmatch(r"[가-힣]{2,5}", compact_name):
+                    name = " ".join(compact_name)
+                target = _write_below_or_right(ws, *position, name, prefer_right=True)
+                if target is not None:
+                    font = copy(target.font)
+                    font.sz = max(font.sz or 0, 11)
+                    target.font = font
+                grade = meta.get(f"{key}_grade")
+                if grade:
+                    for grade_row in dict.fromkeys((position[0], row)):
+                        grade_col = next(
+                            (c for c in range(col + 1, ws.max_column + 1)
+                             if re.sub(r"\s+", "", _cell_text(ws, grade_row, c)).rstrip(":：").casefold()
+                             in {"등급", "level"}),
+                            None,
+                        )
+                        if grade_col is not None:
+                            _write_below_or_right(ws, grade_row, grade_col, grade, prefer_right=True)
+                            break
 
     table = _result_table(ws)
     if rows and (not table or table[0] > table[1]):
@@ -639,11 +805,11 @@ def fill_smb_label_template(
                 if "을" not in page.title and "계속지" not in page.title:
                     continue
                 candidate = _result_table(page)
-                if candidate and candidate[0] <= candidate[1] and all(candidate[2:]):
+                if candidate and candidate[0] <= candidate[1] and all(candidate[2:6]):
                     continuation, continuation_table = page, candidate
                     break
 
-            _write_result_page(ws, table, identified_rows[:capacity])
+            _write_result_page(ws, table, identified_rows[:capacity], default_class=default_class)
             _connect_mt_result_borders(ws, table)
             remaining = identified_rows[capacity:]
             if continuation is not None and not remaining:
@@ -667,7 +833,10 @@ def fill_smb_label_template(
                         label = _find_label_pos(page, ("ReportNo", "보고서번호"), max_row=10)
                         if label:
                             _write_below_or_right(page, *label, meta["report_no"], prefer_right=True)
-                    _write_result_page(page, page_table, records)
+                    _write_result_page(
+                        page, page_table, records, default_class=default_class,
+                        center_identifiers=mt_conditions is not None or default_class is not None,
+                    )
                     _connect_mt_result_borders(page, page_table)
             _number_pages(wb)
     if photos:

@@ -1566,7 +1566,7 @@ class ReportExtractionMixin:
         else:
             self.log("⚠️ PAUT 두 번째 시트 헤더 직인을 찾지 못했습니다.")
 
-    def load_daily_work_history(self):
+    def load_daily_work_history(self, *, draft_mode=None):
         """사업장별 작업 감독일보에서 확인한 NDT 항목만 읽어 가져옵니다."""
         try:
             try:
@@ -1581,13 +1581,39 @@ class ReportExtractionMixin:
             except: mode = "PMI"
             
             from site_apps.central.src.reports.ndt_history_import import (
-                select_history_rows, smb_history_preview_row, uses_smb_result_columns,
+                confirm_draft_rows, select_history_rows, smb_history_preview_row, uses_smb_result_columns,
             )
+            draft_project = ""
+            if draft_mode is not None:
+                mode = draft_mode
+                work_log = getattr(getattr(self, 'central_app', None), 'tab_daily_work_log', None)
+                ndt_list = work_log.checked_draft_ndt_rows(mode) if work_log is not None else []
+                if not ndt_list:
+                    messagebox.showinfo("현재 결과서 가져오기", f"결과서에서 {mode} 행을 체크하세요.", parent=self.root)
+                    return
+                projects = {str(row.get('공사명') or '').strip() for row in ndt_list} - {""}
+                if len(projects) > 1:
+                    messagebox.showinfo(
+                        "공사명 확인",
+                        "선택한 행에 공사명이 여러 개 있습니다. 같은 공사명의 행만 선택해 가져오세요.",
+                        parent=self.root,
+                    )
+                    return
+                draft_project = next(iter(projects), "")
+            else:
+                ndt_list = select_history_rows(self.root, mode)
             smb_columns = uses_smb_result_columns(mode)
-            ndt_list = select_history_rows(self.root, mode)
             if not ndt_list:
                 return
             tree, idx_map, data, keys_attr = self._get_mode_info(mode)
+            if draft_mode is not None:
+                existing = {row.get('_source_id') for row in data}
+                ndt_list = [row for row in ndt_list if row['_source_id'] not in existing]
+                if not ndt_list:
+                    messagebox.showinfo("현재 결과서 가져오기", "선택한 행이 이미 보고서에 있습니다.", parent=self.root)
+                    return
+                if not confirm_draft_rows(self.root, mode, ndt_list):
+                    return
             
             # Map NDT data to the tree columns
             source_site = ndt_list[0]['_source_site']
@@ -1609,6 +1635,9 @@ class ReportExtractionMixin:
                 new_row['_source_location'] = r.get('_source_location', '')
                 new_row['_source_id'] = r.get('_source_id')
                 new_row['_source_contractor'] = r.get('업체', '')
+                new_row['_source_project'] = r.get('공사명', '')
+                new_row['_source_customer'] = r.get('발주처', '')
+                new_row['_source_code'] = r.get('규격', '')
                 new_row['_source_tested_length'] = r.get('검사길이', '') or r.get(mode, '')
                 new_row['_source_work_type'] = r.get('근무구분', '')
                 for quantity_key in ('RT_OR', 'RT_RE'):
@@ -1734,16 +1763,21 @@ class ReportExtractionMixin:
             getattr(self, '_last_auto_material_sig', {}).pop(mode, None)
             if mode == 'PAUT':
                 companies = {row.get('업체', '').strip() for row in ndt_list if row.get('업체', '').strip()}
-                if len(companies) == 1 and hasattr(self, 'paut_contractor'):
+                if draft_mode is None and len(companies) == 1 and hasattr(self, 'paut_contractor'):
                     self.paut_contractor.set(next(iter(companies)))
                     self.config['PAUT_CONTRACTOR'] = self.paut_contractor.get()
                     self.save_settings()
                 self.populate_preview(data, switch_tab=False, mode=mode)
             elif mode in ('PT', 'MT', 'RT', 'KOGAS'):
                 self.populate_preview(data, switch_tab=False, mode=mode)
+            if added_count and draft_project and hasattr(self, 'gapji_project'):
+                self.gapji_project.set(draft_project)
+                self._update_gapji_preview(mode)
             messagebox.showinfo(
                 "완료",
-                f"{ndt_list[0]['_source_site']} 작업 감독일보에서 {added_count}개의 {mode} NDT 결과를 성공적으로 불러왔습니다.",
+                (f"현재 결과서의 {mode} {added_count}행을 보고서에 추가했습니다."
+                 if draft_mode is not None else
+                 f"{ndt_list[0]['_source_site']} 작업 감독일보에서 {added_count}개의 {mode} NDT 결과를 성공적으로 불러왔습니다."),
                 parent=self.root,
             )
             self.root.after_idle(self.root.focus_set)
@@ -2973,6 +3007,9 @@ class ReportExtractionMixin:
         btn_daily.pack(side='left', fill='x', expand=True, padx=(0, 6) if has_extra else 0)
         btn_daily.bind("<Enter>", lambda e, b=btn_daily: b.configure(bg="#e2e8f0"))
         btn_daily.bind("<Leave>", lambda e, b=btn_daily: b.configure(bg="#f8fafc"))
+        if get_active_profile().site_type == "smb_general":
+            ttk.Button(action_bar, text="현재 결과서 선택 행 가져오기",
+                       command=lambda m=mode: self.load_daily_work_history(draft_mode=m)).pack(side='left', padx=(0, 6))
 
         # 멀티사업장 프로필: 기존 성적서 카탈로그 기반 업체·품목 자동채움
         if is_multi_profile:
@@ -3159,6 +3196,7 @@ class ReportExtractionMixin:
                 smb_context = smb_report_context(
                     final_list, mode, load_report_catalog(profile), catalog_item,
                     customer_hint=self.gapji_customer.get() if hasattr(self, "gapji_customer") else "",
+                    project_hint=self.gapji_project.get() if hasattr(self, "gapji_project") else "",
                 )
             except ValueError as exc:
                 messagebox.showwarning("성적서 데이터 확인", str(exc))
@@ -3374,11 +3412,8 @@ class ReportExtractionMixin:
                     self.save_settings()
                 except Exception:
                     pass
-            if hasattr(self, "update_gapji_preview"):
-                try:
-                    self.update_gapji_preview()
-                except Exception:
-                    pass
+            if hasattr(self, "_update_gapji_preview"):
+                self._update_gapji_preview(mode)
             win.destroy()
 
         btns = ttk.Frame(win, padding=(8, 4, 8, 8))

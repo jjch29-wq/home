@@ -305,6 +305,8 @@ def setup_budget_tab_impl(self):
     # ===============================================================
     bottom_container = ttk.Frame(main_paned)
     main_paned.add(bottom_container, weight=3)
+    from site_apps.central.src.views.pane_layout import remember_divider
+    remember_divider(self, main_paned, "budget_divider_ratio", vertical=True)
     self._budget_bottom_visible = True
 
     def toggle_budget_bottom():
