@@ -397,6 +397,20 @@ def resolve_config_path(profile: SiteProfile, default_config_path: str) -> str:
     return os.path.join(data_dir, "Material_Manager_Config.json")
 
 
+def load_shared_worker_names(profile: SiteProfile) -> list[str]:
+    """Read the optional SMB roster while keeping per-PC settings local."""
+    if profile.profile_id != "smb_general":
+        return []
+    try:
+        with open(os.path.join(get_profile_data_dir(profile), "worker_roster.json"), encoding="utf-8-sig") as stream:
+            names = json.load(stream)
+    except (OSError, ValueError, KeyError):
+        return []
+    if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+        return []
+    return list(dict.fromkeys(name.strip() for name in names if name.strip()))
+
+
 def resolve_billing_config_path(profile: SiteProfile, default_billing_config_path: str) -> str:
     if profile.is_central:
         return default_billing_config_path

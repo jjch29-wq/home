@@ -461,10 +461,18 @@ class TabConfigMixin:
     
     def load_tab_config(self):
         """Load and restore tab configuration"""
+        from site_apps.central.src.site_profile import load_shared_worker_names
+
         try:
             if not hasattr(self, 'tab_config'):
                 self.tab_config = {}
                 
+            profile = getattr(self, 'site_profile', None)
+            shared_users = load_shared_worker_names(profile) if profile is not None else []
+            if shared_users:
+                self.users[:] = shared_users
+                self.refresh_ui_for_list_change('users')
+
             if os.path.exists(self.config_path):
                 with open(self.config_path, 'r', encoding='utf-8') as f:
                     self.tab_config = json.load(f)
@@ -559,7 +567,7 @@ class TabConfigMixin:
                 self.hidden_sites[:] = saved_hidden
                 
                 # Restore users list - use in-place update to preserve references
-                self.users[:] = config.get('users', [])
+                self.users[:] = list(dict.fromkeys([*shared_users, *config.get('users', [])]))
                 
                 # [MIGRATION] Load and immediately migrate worktimes to ensure 익일 marker
                 raw_worktimes = config.get('worktimes', [])
