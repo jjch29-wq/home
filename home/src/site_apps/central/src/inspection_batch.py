@@ -438,6 +438,13 @@ class InspectionBatch(ttk.LabelFrame):
         for name in ('ndt_ori_joint_var', 'ndt_ori_qty_var', 'ndt_rep_joint_var',
                      'ndt_rep_qty_var', 'ndt_rej_joint_var', 'ndt_report_pipe_var'):
             getattr(app, name).set('')
+        if hasattr(app, 'ndt_rt_film_var'):
+            from site_apps.central.src.services.inspection_quantity import RT_STANDARD_FILM
+            app.ndt_rt_weld_type_var.set('원주')
+            app.ndt_rt_weld_length_var.set('')
+            app.ndt_rt_procedure_length_var.set('')
+            app.ndt_rt_arrangement_var.set('')
+            app.ndt_rt_film_var.set(RT_STANDARD_FILM)
         # Quantity traces can write zero while the joint fields are being cleared.
         for name in ('ent_daily_test_amount', 'ent_daily_unit_price', 'ent_daily_test_fee'):
             getattr(app, name).delete(0, 'end')
@@ -536,7 +543,8 @@ class InspectionBatch(ttk.LabelFrame):
             # Warn on exact repeats without deleting any existing daily/stock records.
             existing = self.app.daily_usage_df
             import pandas as pd
-            keys = ('Site', '검사방법', '검사품명', 'MaterialID', '관경(Inch)', '검사구분', '회사코드', 'Usage', '단가', '조건1', '조건2')
+            keys = ('Site', '검사방법', '검사품명', 'MaterialID', '관경(Inch)', 'RT검사길이(mm)',
+                    '검사구분', '회사코드', 'Usage', '단가', '조건1', '조건2')
             def signature(record):
                 date = pd.to_datetime(record.get('Date'), errors='coerce')
                 if pd.isna(date):

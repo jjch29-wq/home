@@ -642,6 +642,14 @@ def load_daily_usage_to_form_impl(self, record):
         self.ndt_tech_var.set(get_valid_rate('기술료율', 20.0))
 
         # NDT 상세 조건 필드 로딩
+        if hasattr(self, 'ndt_rt_film_var'):
+            from site_apps.central.src.services.inspection_quantity import RT_LONG_FILM, RT_STANDARD_FILM
+            self.ndt_rt_weld_type_var.set('길이' if record.get('RT용접부') == '길이' else '원주')
+            self.ndt_rt_weld_length_var.set(self.clean_nan(record.get('RT검사길이(mm)', '')))
+            self.ndt_rt_procedure_length_var.set(self.clean_nan(record.get('RT절차서유효길이(mm)', '')))
+            self.ndt_rt_arrangement_var.set(self.clean_nan(record.get('RT촬영배치', '')))
+            film = self.clean_nan(record.get('RT필름규격', ''))
+            self.ndt_rt_film_var.set(RT_LONG_FILM if film == RT_LONG_FILM else RT_STANDARD_FILM)
         if '관경(Inch)' in record and pd.notna(record['관경(Inch)']):
             self.ndt_report_pipe_var.set(str(record['관경(Inch)']).replace('.0', '') if str(record['관경(Inch)']).endswith('.0') else str(record['관경(Inch)']))
         else:
@@ -874,6 +882,13 @@ def clear_daily_usage_form_all_impl(self, keep_date=False, keep_workers=False):
     self.ndt_rep_qty_var.set("")
     self.ndt_rej_joint_var.set("")
     self.ndt_report_pipe_var.set("")
+    if hasattr(self, 'ndt_rt_film_var'):
+        from site_apps.central.src.services.inspection_quantity import RT_STANDARD_FILM
+        self.ndt_rt_weld_type_var.set('원주')
+        self.ndt_rt_weld_length_var.set('')
+        self.ndt_rt_procedure_length_var.set('')
+        self.ndt_rt_arrangement_var.set('')
+        self.ndt_rt_film_var.set(RT_STANDARD_FILM)
     self.ndt_loc_type_var.set('열수송관')
     self.hot_tap_stage_var.set('1차')
     self.hot_tap_size_var.set('600A')

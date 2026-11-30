@@ -2151,14 +2151,13 @@ class DailyWorkLogTab(ttk.Frame):
                 length = SIZE_LENGTH[pipe]
                 length_str = f"{length:.4f}"
                 if method == 'RT':
-                    try:
-                        size_val = int(''.join(filter(str.isdigit, pipe)))
-                        if size_val <= 150 and not retest_parent(r['Joint No.'].get()):
-                            length_str = "3"
-                        else:
-                            length_str = ""
-                    except ValueError:
-                        length_str = ""
+                    from site_apps.central.src.services.inspection_quantity import quantity_per_joint
+                    from site_apps.central.src.site_profile import get_active_profile
+                    films = quantity_per_joint(
+                        method, pipe, SIZE_LENGTH,
+                        smb_rt=get_active_profile().site_type == 'smb_general',
+                    )
+                    length_str = str(films) if films and not retest_parent(r['Joint No.'].get()) else ""
             else:
                 length_str = ""
 

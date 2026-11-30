@@ -408,6 +408,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             '80A':   0.2799, '65A':   0.2397, '50A':  0.1901, '40A':  0.1527,
             '32A':   0.1341, '25A':   0.1068, '20A':  0.0855,
         }
+        if self.site_profile.site_type == 'smb_general':
+            from site_apps.central.src.services.inspection_quantity import extend_smb_rt_size_lengths
+            self.smb_rt_size_lengths = extend_smb_rt_size_lengths(self.SIZE_LENGTH)
         
         # High DPI awareness
         try:
@@ -762,8 +765,22 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     length = inspection_length(self.hot_tap_size_var.get(), self.hot_tap_stage_var.get())
                 else:
                     from site_apps.central.src.services.inspection_quantity import quantity_per_joint
-                    length = quantity_per_joint(method, pipe_val, self.SIZE_LENGTH)
-                    if length is None: return
+                    smb_rt = method == 'RT' and self.site_profile.site_type == 'smb_general'
+                    size_lengths = self.smb_rt_size_lengths if smb_rt else self.SIZE_LENGTH
+                    straight_weld = smb_rt and self.ndt_rt_weld_type_var.get() == '길이'
+                    procedure_length = self.ndt_rt_procedure_length_var.get() if smb_rt else ''
+                    length = quantity_per_joint(
+                        method, pipe_val, size_lengths, smb_rt=smb_rt,
+                        rt_film=self.ndt_rt_film_var.get() if hasattr(self, 'ndt_rt_film_var') else '',
+                        rt_weld_length=self.ndt_rt_weld_length_var.get() if straight_weld else None,
+                        rt_procedure_length=procedure_length,
+                    )
+                    if length is None:
+                        if straight_weld or procedure_length.strip():
+                            self.ndt_ori_qty_var.set('')
+                            self.ndt_rep_qty_var.set('')
+                            self.ent_daily_test_amount.delete(0, tk.END)
+                        return
                 
                 # 원본 조인트수
                 ori_j = getattr(self, 'ndt_ori_joint_var').get().strip()
@@ -804,6 +821,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         # 변수에 추적(trace) 추가
         getattr(self, 'ndt_report_pipe_var').trace_add('write', on_ndt_change)
+        if hasattr(self, 'ndt_rt_film_var'):
+            for var in (self.ndt_rt_film_var, self.ndt_rt_weld_type_var,
+                        self.ndt_rt_weld_length_var, self.ndt_rt_procedure_length_var):
+                var.trace_add('write', on_ndt_change)
         getattr(self, 'ndt_ori_joint_var').trace_add('write', on_ndt_change)
         getattr(self, 'ndt_rep_joint_var').trace_add('write', on_ndt_change)
         self.ndt_rej_joint_var.trace_add('write', on_ndt_change)
@@ -3143,6 +3164,20 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         # 1. 작업자 목록 및 시간 데이터 구성
         if self.cb_daily_test_method.get().strip().upper() == 'RT':
             from site_apps.central.src.rt_quantities import rt_counts
+            from site_apps.central.src.services.inspection_quantity import straight_weld_length_mm
+            procedure_var = getattr(self, 'ndt_rt_procedure_length_var', None)
+            if procedure_var is not None:
+                procedure_length = procedure_var.get().strip()
+                if procedure_length and straight_weld_length_mm(procedure_length) is None:
+                    raise ValueError('절차서 유효 길이(mm)를 0보다 큰 숫자로 입력하세요.')
+            weld_type = getattr(self, 'ndt_rt_weld_type_var', None)
+            if weld_type is not None and weld_type.get() == '길이':
+                if straight_weld_length_mm(self.ndt_rt_weld_length_var.get()) is None:
+                    raise ValueError('한 줄 검사 길이(mm)를 0보다 큰 숫자로 입력하세요.')
+                for count_var in (self.ndt_ori_joint_var, self.ndt_rep_joint_var):
+                    count = count_var.get().strip()
+                    if count and not (count.isascii() and count.isdigit()):
+                        raise ValueError('용접선 수는 0 이상의 정수로 입력하세요.')
             rt_counts({'RT_OR': self.ent_daily_test_amount.get(), 'RT_RE': self.ndt_rej_joint_var.get()})
         from site_apps.central.src.worker_selection import worker_is_selected
         workers_list = []
@@ -3258,6 +3293,19 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             '불량수': "",
             '관경(Inch)': getattr(self, 'ndt_report_pipe_var', tk.StringVar(value="")).get().strip(),
         }
+        if hasattr(self, 'ndt_rt_film_var') and self.cb_daily_test_method.get().strip().upper() == 'RT':
+            from site_apps.central.src.services.inspection_quantity import RT_STANDARD_FILM, supports_long_rt_film
+            straight_weld = self.ndt_rt_weld_type_var.get() == '길이'
+            common_data['RT용접부'] = '길이' if straight_weld else '원주'
+            common_data['RT검사길이(mm)'] = self.ndt_rt_weld_length_var.get().strip() if straight_weld else ''
+            common_data['RT절차서유효길이(mm)'] = self.ndt_rt_procedure_length_var.get().strip()
+            common_data['RT촬영배치'] = '' if straight_weld else self.ndt_rt_arrangement_var.get()
+            common_data['RT필름규격'] = (
+                self.ndt_rt_film_var.get()
+                if straight_weld or supports_long_rt_film(common_data['관경(Inch)']) else RT_STANDARD_FILM
+            )
+            if straight_weld:
+                common_data['관경(Inch)'] = ''
 
         total_meal_worker = sum(to_f(worker_data_map.get(f'Meal{i}' if i > 1 else 'Meal', 0)) for i in range(1, 11))
         global_meal = to_f(self.ent_daily_meal_cost)
@@ -3628,6 +3676,12 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             'material_id': selected_id(self),
             'inspection_item': self.ent_daily_inspection_item.get().strip(),
             'method': self.cb_daily_test_method.get().strip(),
+            'rt_film': self.ndt_rt_film_var.get() if hasattr(self, 'ndt_rt_film_var') else '',
+            'rt_weld_type': self.ndt_rt_weld_type_var.get() if hasattr(self, 'ndt_rt_weld_type_var') else '',
+            'rt_weld_length': self.ndt_rt_weld_length_var.get() if hasattr(self, 'ndt_rt_weld_length_var') else '',
+            'rt_procedure_length': (self.ndt_rt_procedure_length_var.get()
+                                    if hasattr(self, 'ndt_rt_procedure_length_var') else ''),
+            'rt_arrangement': self.ndt_rt_arrangement_var.get() if hasattr(self, 'ndt_rt_arrangement_var') else '',
             'unit': self.cb_daily_unit.get().strip(),
             'amount': self.ent_daily_test_amount.get().strip(),
             'unit_price': self.ent_daily_unit_price.get().strip(),
@@ -3696,6 +3750,13 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             self.ent_daily_inspection_item.delete(0, tk.END)
             self.ent_daily_inspection_item.insert(0, data.get('inspection_item', ''))
         self.cb_daily_test_method.set(data.get('method', ''))
+        if hasattr(self, 'ndt_rt_film_var'):
+            from site_apps.central.src.services.inspection_quantity import RT_LONG_FILM, RT_STANDARD_FILM
+            self.ndt_rt_weld_type_var.set('길이' if data.get('rt_weld_type') == '길이' else '원주')
+            self.ndt_rt_weld_length_var.set(data.get('rt_weld_length', ''))
+            self.ndt_rt_procedure_length_var.set(data.get('rt_procedure_length', ''))
+            self.ndt_rt_arrangement_var.set(data.get('rt_arrangement', ''))
+            self.ndt_rt_film_var.set(RT_LONG_FILM if data.get('rt_film') == RT_LONG_FILM else RT_STANDARD_FILM)
         self.cb_daily_unit.set(data.get('unit', '매'))
         self.ent_daily_test_amount.delete(0, tk.END); self.ent_daily_test_amount.insert(0, data.get('amount', ''))
         self.ent_daily_unit_price.delete(0, tk.END); self.ent_daily_unit_price.insert(0, data.get('unit_price', ''))

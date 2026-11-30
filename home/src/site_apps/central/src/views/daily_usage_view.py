@@ -12,6 +12,21 @@ import json
 import re
 from tkcalendar import DateEntry
 import traceback
+from site_apps.central.src.inspection_batch import participation_record, work_interval
+from site_apps.central.src.services.inspection_quantity import (
+    RT_LONG_FILM, RT_STANDARD_FILM, quantity_per_joint, rt_effective_length_mm,
+    straight_weld_length_mm, supports_long_rt_film,
+)
+
+
+def sum_work_interval_hours(interval_groups):
+    total_minutes = 0
+    for intervals in interval_groups:
+        end_seen = 0
+        for start, end in sorted(intervals):
+            total_minutes += max(0, end - max(start, end_seen))
+            end_seen = max(end_seen, end)
+    return total_minutes / 60
 
 def ensure_dashboard_panes_visible(dashboard):
     """Repair collapsed panes after a hidden notebook page becomes visible."""
@@ -481,11 +496,38 @@ def setup_daily_usage_tab_impl(self):
 
     row0 = ttk.Frame(self.ndt_calc_frame)
     row0.pack(fill='x', pady=2)
-    ttk.Label(row0, text="구분:").pack(side='left')
-    ttk.Combobox(row0, textvariable=self.ndt_loc_type_var, values=["열수송관", "핫태핑", "PAD", "PAD(C심)", "PAD(L심)", "PAD(CAP)"], width=18, state="readonly").pack(side='left', padx=2)
-    ttk.Label(row0, text="  작업형태:").pack(side='left', padx=(5,0))
-    for t in ["일반", "야간", "휴일"]:
-        ttk.Radiobutton(row0, text=t, value=t, variable=self.ndt_work_time_var).pack(side='left', padx=2)
+    is_smb = self.site_profile.site_type == "smb_general"
+    category_frame = ttk.Frame(row0)
+    ttk.Label(category_frame, text="구분:").pack(side='left')
+    categories = ["열수송관", "핫태핑", "PAD", "PAD(C심)", "PAD(L심)", "PAD(CAP)"]
+    ttk.Combobox(category_frame, textvariable=self.ndt_loc_type_var,
+                 values=categories, width=18, state="readonly").pack(side='left', padx=2)
+    if is_smb:
+        special_work = tk.BooleanVar(value=False)
+
+        def toggle_special_work():
+            if special_work.get():
+                category_frame.pack(side='left', padx=(5, 0))
+            else:
+                category_frame.pack_forget()
+                self.ndt_loc_type_var.set("열수송관")
+
+        def show_saved_category(*_):
+            if self.ndt_loc_type_var.get() in categories[1:]:
+                special_work.set(True)
+                category_frame.pack(side='left', padx=(5, 0))
+            else:
+                special_work.set(False)
+                category_frame.pack_forget()
+
+        ttk.Checkbutton(row0, text="특수 작업 (핫태핑·PAD)", variable=special_work,
+                        command=toggle_special_work).pack(side='left')
+        self.ndt_loc_type_var.trace_add('write', show_saved_category)
+    else:
+        category_frame.pack(side='left')
+        ttk.Label(row0, text="  작업형태:").pack(side='left', padx=(5, 0))
+        for t in ["일반", "야간", "휴일"]:
+            ttk.Radiobutton(row0, text=t, value=t, variable=self.ndt_work_time_var).pack(side='left', padx=2)
 
     from site_apps.central.src.hot_tapping import LENGTHS, STAGES, inspection_length
     self.hot_tap_stage_var = tk.StringVar(value='1차')
@@ -607,16 +649,46 @@ def setup_daily_usage_tab_impl(self):
 
     row1 = ttk.Frame(self.ndt_calc_frame)
     row1.pack(fill='x', pady=2)
-    ttk.Label(row1, text="조건1:").pack(side='left', padx=(0,0))
-    self.cb_ndt_cond1 = ttk.Combobox(row1, textvariable=self.ndt_source_var, width=22, state='readonly')
+    condition_fields = ttk.Frame(row1)
+    ttk.Label(condition_fields, text="방사선원:" if is_smb else "조건1:").pack(side='left')
+    self.cb_ndt_cond1 = ttk.Combobox(condition_fields, textvariable=self.ndt_source_var, width=22, state='readonly')
     self.cb_ndt_cond1.pack(side='left', padx=2)
-    ttk.Label(row1, text="  조건2:").pack(side='left', padx=(5,0))
-    self.cb_ndt_cond2 = ttk.Combobox(row1, textvariable=self.ndt_thickness_var, width=22, state='readonly')
+    ttk.Label(condition_fields, text="두께:" if is_smb else "조건2:").pack(side='left', padx=(5,0))
+    self.cb_ndt_cond2 = ttk.Combobox(condition_fields, textvariable=self.ndt_thickness_var, width=22, state='readonly')
     self.cb_ndt_cond2.pack(side='left', padx=2)
+    if is_smb:
+        rt_adjustment = tk.BooleanVar(value=False)
+
+        def toggle_rt_adjustment():
+            if rt_adjustment.get():
+                condition_fields.pack(side='left', padx=(5, 0))
+            else:
+                condition_fields.pack_forget()
+                self.ndt_source_var.set("Ir-192 또는 Se-75 (1.0)")
+                self.ndt_thickness_var.set("15mm 이하 (1.0)")
+
+        def reveal_saved_rt_adjustment(*_):
+            if self.cb_daily_test_method.get().strip().upper() == "RT" and (
+                "1.3" in self.ndt_source_var.get()
+                or any(factor in self.ndt_thickness_var.get() for factor in ("1.4", "2.2"))
+            ):
+                rt_adjustment.set(True)
+                condition_fields.pack(side='left', padx=(5, 0))
+
+        rt_adjustment_button = ttk.Checkbutton(
+            row1, text="RT 계약 단가 보정", variable=rt_adjustment,
+            command=toggle_rt_adjustment,
+        )
+        self.ndt_source_var.trace_add('write', reveal_saved_rt_adjustment)
+        self.ndt_thickness_var.trace_add('write', reveal_saved_rt_adjustment)
+    else:
+        condition_fields.pack(side='left')
 
     row2 = ttk.Frame(self.ndt_calc_frame)
     row2.pack(fill='x', pady=2)
-    ttk.Label(row2, text="보고서용 관경(Inch):").pack(side='left', padx=(0,0))
+    pipe_fields = ttk.Frame(row2)
+    pipe_fields.pack(side='left')
+    ttk.Label(pipe_fields, text="보고서용 관경(Inch):").pack(side='left')
     def _pipe_size_sort_key(value):
         """관경 문자열을 숫자 크기로 정렬하기 위한 키를 반환한다."""
         match = re.search(r"\d+(?:\.\d+)?", str(value))
@@ -627,20 +699,125 @@ def setup_daily_usage_tab_impl(self):
         key=_pipe_size_sort_key,
         reverse=True,
     )
-    self.cb_ndt_report_pipe = ttk.Combobox(row2, textvariable=self.ndt_report_pipe_var, width=10, values=report_pipe_values)
+    self.cb_ndt_report_pipe = ttk.Combobox(pipe_fields, textvariable=self.ndt_report_pipe_var, width=10, values=report_pipe_values)
     self.cb_ndt_report_pipe.pack(side='left', padx=2)
-    ttk.Label(row2, text="  제경비율(%):").pack(side='left', padx=(5,0))
-    ttk.Entry(row2, textvariable=self.ndt_overhead_var, width=5).pack(side='left')
-    ttk.Label(row2, text=" 기술료율(%):").pack(side='left', padx=(5,0))
-    ttk.Entry(row2, textvariable=self.ndt_tech_var, width=5).pack(side='left')
+    rate_fields = ttk.Frame(row2)
+    ttk.Label(rate_fields, text="제경비율(%):").pack(side='left', padx=(5, 0))
+    ttk.Entry(rate_fields, textvariable=self.ndt_overhead_var, width=5).pack(side='left')
+    ttk.Label(rate_fields, text="기술료율(%):").pack(side='left', padx=(5, 0))
+    ttk.Entry(rate_fields, textvariable=self.ndt_tech_var, width=5).pack(side='left')
+    if is_smb:
+        show_cost_calculation = tk.BooleanVar(value=False)
+
+        def toggle_cost_calculation():
+            if show_cost_calculation.get():
+                rate_fields.pack(side='left')
+            else:
+                rate_fields.pack_forget()
+
+        ttk.Checkbutton(row2, text="원가로 단가 산출", variable=show_cost_calculation,
+                        command=toggle_cost_calculation).pack(side='left', padx=(5, 0))
+    else:
+        rate_fields.pack(side='left')
     
     row3 = ttk.Frame(self.ndt_calc_frame)
     row3.pack(fill='x', pady=2)
-    ttk.Label(row3, text="[ORI] 조인트:").pack(side='left', padx=(0,0))
+    ori_count_label = ttk.Label(row3, text="[ORI] 조인트:")
+    rep_count_label = ttk.Label(row3, text="  [REP] 조인트:")
+    if is_smb:
+        self.ndt_rt_film_var = tk.StringVar(value=RT_STANDARD_FILM)
+        self.ndt_rt_weld_type_var = tk.StringVar(value='원주')
+        self.ndt_rt_weld_length_var = tk.StringVar()
+        self.ndt_rt_procedure_length_var = tk.StringVar()
+        self.ndt_rt_arrangement_var = tk.StringVar()
+        weld_fields = ttk.Frame(self.ndt_calc_frame)
+        ttk.Label(weld_fields, text="용접부:").pack(side='left')
+        ttk.Combobox(weld_fields, textvariable=self.ndt_rt_weld_type_var, width=5,
+                     values=('원주', '길이'), state='readonly').pack(side='left', padx=2)
+        length_fields = ttk.Frame(weld_fields)
+        ttk.Label(length_fields, text="한 줄 검사 길이(mm):").pack(side='left')
+        ttk.Entry(length_fields, textvariable=self.ndt_rt_weld_length_var, width=9).pack(side='left', padx=2)
+        ttk.Label(weld_fields, text="절차서 유효 길이(mm):").pack(side='left', padx=(8, 0))
+        ttk.Entry(weld_fields, textvariable=self.ndt_rt_procedure_length_var, width=9).pack(side='left', padx=2)
+        arrangement_fields = ttk.Frame(weld_fields)
+        ttk.Label(arrangement_fields, text="촬영 배치:").pack(side='left')
+        ttk.Combobox(arrangement_fields, textvariable=self.ndt_rt_arrangement_var, width=13,
+                     values=('', '중심 파노라마', 'DWSI'), state='readonly').pack(side='left', padx=2)
+        film_fields = ttk.Frame(row2)
+        ttk.Label(film_fields, text="RT 필름:").pack(side='left')
+        ttk.Combobox(film_fields, textvariable=self.ndt_rt_film_var, width=8,
+                     values=(RT_STANDARD_FILM, RT_LONG_FILM), state='readonly').pack(side='left', padx=2)
+        rt_coverage_label = ttk.Label(self.ndt_calc_frame)
+
+        def update_rt_coverage(*_):
+            pipe = self.ndt_report_pipe_var.get().strip().upper()
+            if pipe.isdigit():
+                pipe += 'A'
+            lengths = self.smb_rt_size_lengths
+            is_rt = self.cb_daily_test_method.get().strip().upper() == 'RT'
+            straight = is_rt and self.ndt_rt_weld_type_var.get() == '길이'
+            if is_rt:
+                weld_fields.pack(fill='x', before=row2, pady=2)
+            else:
+                weld_fields.pack_forget()
+            if straight:
+                length_fields.pack(side='left', padx=(5, 0))
+                arrangement_fields.pack_forget()
+                pipe_fields.pack_forget()
+            else:
+                length_fields.pack_forget()
+                arrangement_fields.pack(side='left', padx=(8, 0))
+                if not pipe_fields.winfo_manager():
+                    pipe_fields.pack(side='left', before=row2.pack_slaves()[0])
+            ori_count_label.configure(text="[ORI] 용접선 수:" if straight else "[ORI] 조인트:")
+            rep_count_label.configure(text="  [REP] 용접선 수:" if straight else "  [REP] 조인트:")
+            if is_rt and (straight or (pipe in lengths and supports_long_rt_film(pipe))):
+                film_fields.pack(side='left', padx=(5, 0))
+            else:
+                film_fields.pack_forget()
+            film = self.ndt_rt_film_var.get()
+            weld_length = self.ndt_rt_weld_length_var.get() if straight else None
+            procedure_length = self.ndt_rt_procedure_length_var.get().strip()
+            films = quantity_per_joint('RT', pipe, lengths, smb_rt=True, rt_film=film,
+                                       rt_weld_length=weld_length, rt_procedure_length=procedure_length)
+            if is_rt and procedure_length and straight_weld_length_mm(procedure_length) is None:
+                rt_coverage_label.configure(text="절차서 유효 길이는 0보다 큰 숫자로 입력하세요.")
+                rt_coverage_label.pack(fill='x', before=row3, pady=(0, 2))
+                return
+            if not is_rt or not films:
+                rt_coverage_label.pack_forget()
+                return
+            length_mm = straight_weld_length_mm(weld_length) if straight else lengths[pipe] * 1000
+            per_film_mm = length_mm / films
+            effective_mm = rt_effective_length_mm(pipe, film, straight_weld=straight,
+                                                  procedure_length=procedure_length)
+            basis = "절차서 길이 반영" if procedure_length else "필름 기준 예상"
+            summary = (
+                f"{'검사 길이' if straight else '원주'} {length_mm:,.1f} mm  |  "
+                f"{'용접선당' if straight else '조인트당'} {films}매  |  "
+                f"균등 촬영 길이 {per_film_mm:,.1f} mm/매  ({basis}, 유효 {effective_mm:g} mm)"
+            )
+            if per_film_mm > effective_mm:
+                summary += "  ·  유효 길이 초과"
+            if not straight and self.ndt_rt_arrangement_var.get() == '중심 파노라마':
+                summary += "  ·  원주 동시 배치 시 1회 노출"
+            elif not straight and self.ndt_rt_arrangement_var.get() == 'DWSI':
+                summary += f"  ·  1회 1장 기준 {films}회 노출"
+            rt_coverage_label.configure(text=summary)
+            rt_coverage_label.pack(fill='x', before=row3, pady=(0, 2))
+
+        self.ndt_report_pipe_var.trace_add('write', update_rt_coverage)
+        self.ndt_rt_film_var.trace_add('write', update_rt_coverage)
+        self.ndt_rt_weld_type_var.trace_add('write', update_rt_coverage)
+        self.ndt_rt_weld_length_var.trace_add('write', update_rt_coverage)
+        self.ndt_rt_procedure_length_var.trace_add('write', update_rt_coverage)
+        self.ndt_rt_arrangement_var.trace_add('write', update_rt_coverage)
+
+    ori_count_label.pack(side='left')
     ttk.Entry(row3, textvariable=self.ndt_ori_joint_var, width=5).pack(side='left', padx=2)
     ttk.Label(row3, text=" 물량:").pack(side='left', padx=(0,0))
     ttk.Entry(row3, textvariable=self.ndt_ori_qty_var, width=5).pack(side='left', padx=2)
-    ttk.Label(row3, text="  [REP] 조인트:").pack(side='left', padx=(5,0))
+    rep_count_label.pack(side='left', padx=(5,0))
     ttk.Entry(row3, textvariable=self.ndt_rep_joint_var, width=5).pack(side='left', padx=2)
     ttk.Label(row3, text=" 물량:").pack(side='left', padx=(0,0))
     ttk.Entry(row3, textvariable=self.ndt_rep_qty_var, width=5).pack(side='left', padx=2)
@@ -671,7 +848,7 @@ def setup_daily_usage_tab_impl(self):
                 if pipe_val and pipe_val.isdigit():
                     pipe_val += 'A'
                 
-                size_lookup = getattr(self, 'SIZE_LENGTH', {})
+                size_lookup = self.smb_rt_size_lengths if is_smb and ndt_type == 'RT' else self.SIZE_LENGTH
                 is_hot = self.ndt_loc_type_var.get() == '핫태핑'
                 is_pad = str(self.ndt_loc_type_var.get()).startswith('PAD')
 
@@ -683,7 +860,6 @@ def setup_daily_usage_tab_impl(self):
                         try:
                             calculated_qty = float(self.ndt_ori_qty_var.get().replace(',', ''))
                         except (ValueError, TypeError):
-                            from site_apps.central.src.services.inspection_quantity import quantity_per_joint
                             length = quantity_per_joint(ndt_type, pipe_val, size_lookup) or 0.0
                             ori_joints = float(self.ndt_ori_joint_var.get() or 1)
                             calculated_qty = ori_joints * length
@@ -712,8 +888,13 @@ def setup_daily_usage_tab_impl(self):
                         self.ent_daily_test_amount.delete(0, tk.END)
                         self.ent_daily_test_amount.insert(0, f"{calculated_qty:.4f}")
                 else:
-                    from site_apps.central.src.services.inspection_quantity import quantity_per_joint
-                    length = quantity_per_joint(ndt_type, pipe_val, size_lookup)
+                    length = quantity_per_joint(
+                        ndt_type, pipe_val, size_lookup, smb_rt=is_smb,
+                        rt_film=self.ndt_rt_film_var.get() if is_smb else RT_STANDARD_FILM,
+                        rt_weld_length=self.ndt_rt_weld_length_var.get()
+                        if is_smb and self.ndt_rt_weld_type_var.get() == '길이' else None,
+                        rt_procedure_length=self.ndt_rt_procedure_length_var.get() if is_smb else '',
+                    )
                     if length is not None:
                         total_joints = 0.0
                         ori_str = getattr(self, 'ndt_ori_joint_var').get().strip().replace(',', '')
@@ -840,8 +1021,14 @@ def setup_daily_usage_tab_impl(self):
         except Exception as e:
             import traceback; traceback.print_exc()
 
-    self._calculate_daily_ndt_fee = _calculate_ndt_fee
-    ttk.Button(row2, text="⚡ 자동 산출", command=_calculate_ndt_fee, style="Warning.TButton").pack(side='right', padx=5)
+    def calculate_daily_ndt_fee():
+        if not is_smb or show_cost_calculation.get():
+            _calculate_ndt_fee()
+
+    self._calculate_daily_ndt_fee = calculate_daily_ndt_fee
+    calculate_button_parent = rate_fields if is_smb else row2
+    ttk.Button(calculate_button_parent, text="⚡ 자동 산출", command=_calculate_ndt_fee,
+               style="Warning.TButton").pack(side='right', padx=5)
 
     def on_batch_pipe_change(*_):
         # Report diameter also determines the PAUT contract bracket.
@@ -854,7 +1041,7 @@ def setup_daily_usage_tab_impl(self):
             bracket = '300A 이상' if size >= 300 else brackets.get(size, '100A 이하' if size <= 100 else None)
             if bracket:
                 self.ndt_pipe_var.set(f'{bracket} (1.0)')
-                _calculate_ndt_fee()
+                calculate_daily_ndt_fee()
     self.ndt_report_pipe_var.trace_add('write', on_batch_pipe_change)
 
     
@@ -920,6 +1107,19 @@ def setup_daily_usage_tab_impl(self):
                 pass
 
         
+        if is_smb:
+            self.cb_ndt_report_pipe.configure(values=(
+                sorted(self.smb_rt_size_lengths, key=_pipe_size_sort_key, reverse=True)
+                if method == 'RT' else report_pipe_values
+            ))
+            update_rt_coverage()
+            rt_adjustment.set(False)
+            condition_fields.pack_forget()
+            if method == "RT":
+                rt_adjustment_button.pack(side='left')
+            else:
+                rt_adjustment_button.pack_forget()
+
         if method in ["RT", "UT", "PT", "PAUT", "MT"]:
             try:
                 self.ndt_calc_frame.grid(row=0, column=0, sticky='new', padx=5, pady=5)
@@ -1839,6 +2039,10 @@ def update_daily_usage_view_impl(self):
     total_ot_hours = 0.0
     total_ot_amount = 0
     total_work_hours = 0.0 # Added for Total Working Time
+    use_smb_work_intervals = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+    smb_work_intervals = {}
+    smb_displayed_work_intervals = set()
+    smb_worker_filter = ''.join(filter_worker.split()).casefold()
     total_mileage = 0.0    # Sum of individual entries if applicable
     min_mileage = float('inf')
     max_mileage = float('-inf')
@@ -2060,9 +2264,42 @@ def update_daily_usage_view_impl(self):
         if has_job_labor or (not is_duplicate_split and not is_duplicate_labor):
             total_ot_hours += row_ot_hours
 
-        # Global Work Hours (ONLY for primary rows)
-        if has_job_labor:
-            from site_apps.central.src.inspection_batch import work_interval
+        # SMB hours measure elapsed work at the site across the whole crew.
+        if use_smb_work_intervals:
+            work_day = n_date if n_date != "Unknown" else ("Unknown", idx)
+            company = clean_s(entry.get('업체명', '')) or clean_s(entry.get('Company', ''))
+            work_group = (
+                work_day,
+                ''.join(clean_s(entry.get('Site', '')).split()).casefold(),
+                ''.join(company.split()).casefold(),
+            )
+            labor_entry = entry
+            if has_job_labor:
+                try:
+                    labor_entry = participation_record(entry)
+                except (ValueError, TypeError):
+                    pass
+            display_worktime = ""
+            for j in range(1, 11):
+                suffix = '' if j == 1 else str(j)
+                user_key = f'User{suffix}'
+                time_key = f'WorkTime{suffix}'
+                worker = ''.join(clean_s(labor_entry.get(user_key, '')).split()).casefold()
+                if not worker or (filter_worker != '전체' and worker != smb_worker_filter):
+                    continue
+                interval = work_interval(labor_entry.get(time_key, ''))
+                if interval:
+                    smb_work_intervals.setdefault(work_group, []).append(interval)
+
+                stored_worker = ''.join(clean_s(entry.get(user_key, '')).split()).casefold()
+                stored_time = clean_s(entry.get(time_key, ''))
+                stored_interval = work_interval(stored_time)
+                if not display_worktime and stored_worker == worker and stored_interval:
+                    display_key = (work_group, stored_interval)
+                    if display_key not in smb_displayed_work_intervals:
+                        display_worktime = stored_time
+                        smb_displayed_work_intervals.add(display_key)
+        elif has_job_labor:
             for j in range(1, 11):
                 user_key = 'User' if j == 1 else f'User{j}'
                 if not clean_s(entry.get(user_key, '')):
@@ -2241,6 +2478,9 @@ def update_daily_usage_view_impl(self):
         v_tuple = tuple(v_list)
         self.daily_usage_tree.insert('', tk.END, values=v_tuple, tags=(str(idx),))
         
+    if use_smb_work_intervals:
+        total_work_hours = sum_work_interval_hours(smb_work_intervals.values())
+
     # Insert last daily subtotal and final total row if data exists
     if not filtered_df.empty:
         
