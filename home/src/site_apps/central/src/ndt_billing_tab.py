@@ -11,6 +11,7 @@ from pywintypes import com_error
 from tkcalendar import DateEntry
 from site_apps.central.src.services.ndt_calculator import calculate_billing
 from site_apps.central.src.services.billing_totals import grouped_billing_totals, grouped_supply_amount
+from site_apps.central.src.services.billing_summary import applied_inspection_supply, build_company_summaries
 from site_apps.central.src.section_line_billing_dialog import SectionLineBillingDialog
 from site_apps.central.src.services.section_line_helper import (
     extract_company_section_line_mapping,
@@ -1498,12 +1499,45 @@ class NDTCalculatorTab(ttk.Frame):
             
     def carry_over_round(self):
         selected_items = self.tree.selection()
+        selected_indices = []
         if selected_items:
-            msg = f"선택한 {len(selected_items)}개의 작업 기록만 '전회'로 누적하고 지우시겠습니까?\n(선택되지 않은 기록은 남습니다.)\n\n※ 데이터 안전을 위해 이월 전 현재 상태를 파일로 먼저 저장해야 합니다."
-            is_partial = True
+            for item in selected_items:
+                tags = self.tree.item(item, 'tags')
+                try:
+                    selected_indices.append(int(tags[0]) if tags else self.tree.index(item))
+                except (ValueError, TypeError):
+                    selected_indices.append(self.tree.index(item))
+            selected_indices = sorted({i for i in selected_indices if 0 <= i < len(self.records)})
+            if not selected_indices:
+                messagebox.showwarning("이월 취소", "선택한 작업 기록을 찾을 수 없습니다.")
+                return
+            target_records = [self.records[i] for i in selected_indices]
+            msg = f"선택한 {len(target_records)}개의 작업 기록만 '전회'로 누적하고 지우시겠습니까?\n(선택되지 않은 기록은 남습니다.)"
         else:
-            msg = "선택된 항목이 없습니다.\n전체 기록(금회 물량/금액 전체)을 '전회'로 누적하고 초기화하시겠습니까?\n\n※ 데이터 안전을 위해 이월 전 현재 상태를 파일로 먼저 저장해야 합니다."
-            is_partial = False
+            target_records = self.records
+            msg = "선택된 항목이 없습니다.\n전체 기록(금회 물량/금액 전체)을 '전회'로 누적하고 초기화하시겠습니까?"
+
+        expense_keys = ("equip", "safety", "travel", "print", "liability")
+        try:
+            history = {}
+            if target_records:
+                with open(get_history_path(), 'r', encoding='utf-8') as source:
+                    history = json.load(source)
+                if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
+                    raise ValueError("작업일보 이력 형식이 올바르지 않습니다.")
+            summaries = build_company_summaries(target_records, history, self.contract_vars)
+            grouped = grouped_billing_totals(target_records, self.contract_vars)
+            expenses = sum(self.exp_vars[k]["curr"].get() for k in expense_keys)
+            current_supply = applied_inspection_supply(summaries) + expenses
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as error:
+            messagebox.showerror("이월 취소", f"확정 공급가액을 계산할 수 없어 이월을 중단합니다.\n{error}")
+            return
+
+        msg += (
+            f"\n\n이월할 공급가액(부가세 별도): {current_supply:,}원"
+            "\n최종 기성청구서의 금회 공급가액과 일치하는지 확인해 주세요."
+            "\n이월 전에 현재 상태를 .ndt 파일로 저장합니다."
+        )
             
         if not messagebox.askyesno("다음 회차로 이월", msg):
             return
@@ -1554,32 +1588,10 @@ class NDTCalculatorTab(ttk.Frame):
             messagebox.showerror("저장 오류", f"저장 중 오류가 발생하여 이월을 중단합니다: {e}")
             return
             
-        if is_partial:
-            indices = [self.tree.index(item) for item in selected_items]
-            target_records = [self.records[i] for i in indices]
-        else:
-            target_records = self.records
-            
         previous_state = self._capture_billing_state()
-        grouped = grouped_billing_totals(target_records, self.contract_vars)
         for cat, v in self.contract_vars.items():
             p_qty = self.get_float(v["p_qty"])
             p_amt = self.get_int(v["prev"])
-            
-            c_qty = 0.0
-            cur_amt = 0
-            
-            for r in target_records:
-                loc = "플랜트(관리소)" if "관리소" in r["loc"] or "플랜트" in r.get("loc_type", r["loc"]) else "열배관"
-                t_time = r.get("work_time", "일반")
-                mat = ""
-                mat = f"{r['ndt_type']}_{r['material_type']}"
-                    
-                key = f"{loc}_{t_time}_{mat}"
-                if key == cat:
-                    c_qty += r["qty"]
-                    cur_amt += r["subtotal"]
-                
             c_qty = grouped.get(cat, {}).get('qty', 0)
             cur_amt = grouped.get(cat, {}).get('amount', 0)
             new_p_qty = p_qty + c_qty
@@ -1587,29 +1599,22 @@ class NDTCalculatorTab(ttk.Frame):
             v["p_qty"].set(formatted_qty)
             v["prev"].set(f"{p_amt + cur_amt:,}")
             
-        exp_curr = sum([self.equip_cost_var.get(), self.safety_cost_var.get(), self.travel_cost_var.get(), self.print_cost_var.get(), self.liability_cost_var.get()])
-        
-        for k in ["equip", "safety", "travel", "print", "liability"]:
+        for k in expense_keys:
             p = self.get_int(self.exp_vars[k]["prev"])
             c = self.exp_vars[k]["curr"].get()
             self.exp_vars[k]["prev"].set(f"{p + c:,}")
             self.exp_vars[k]["curr"].set(0)
         
-        total_sub_cur = grouped_supply_amount(target_records, self.contract_vars) + exp_curr
         prev_total = self.get_int(self.total_prev_var)
-        self.total_prev_var.set(f"{prev_total + total_sub_cur:,}")
+        self.total_prev_var.set(f"{prev_total + current_supply:,}")
 
-        if is_partial:
-            for item in reversed(selected_items):
-                idx = self.tree.index(item)
+        if selected_items:
+            for idx in reversed(selected_indices):
                 del self.records[idx]
-                self.tree.delete(item)
-            self.update_qty_summary()
         else:
             self.records = []
-            for item in self.tree.get_children():
-                self.tree.delete(item)
-            self.update_qty_summary()
+        self.filter_billing_tree()
+        self.update_qty_summary()
             
         self.round_var.set(self.round_var.get() + 1)
         if not self.save_billing_records():

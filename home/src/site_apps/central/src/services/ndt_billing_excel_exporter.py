@@ -30,7 +30,7 @@ def export_to_excel(self):
                     indices.append(int(tags[0]) if tags else self.tree.index(item))
                 except (ValueError, IndexError):
                     indices.append(self.tree.index(item))
-            target_records = [self.records[i] for i in indices if 0 <= i < len(self.records)]
+            target_records = [self.records[i] for i in sorted(set(indices)) if 0 <= i < len(self.records)]
         else:
             if not messagebox.askyesno("전체 출력", "선택된 항목이 없습니다. 전체 기록을 기성 청구 내역서로 출력하시겠습니까?"):
                 return
@@ -337,6 +337,7 @@ def export_to_excel(self):
                     ws.Cells(row, col).NumberFormat = num_fmt
 
             elif cat == "(조 정 금 액)":
+                ws.Cells(row, 9).Formula = f"={self.get_int(self.total_prev_var)}-I{total_row}"
                 ws.Cells(row, 13).Formula = f"=I{row}+K{row}"
                 ws.Range(f"I{row}:M{row}").NumberFormat = num_fmt
 
@@ -396,6 +397,7 @@ def export_to_excel(self):
                 fmt_qty = float_fmt if is_float else num_fmt
 
                 ws.Cells(row, 6).Value = round(float(c_qty), 4) if c_qty else 0
+                ws.Cells(row, 6).NumberFormat = num_fmt
                 ws.Cells(row, 7).Formula = f"=TRUNC(F{row}*E{row})"
 
                 ws.Cells(row, 8).Value = round(float(p_qty), 4) if p_qty else 0
@@ -408,7 +410,7 @@ def export_to_excel(self):
                 ws.Cells(row, 13).Formula = f"=I{row}+K{row}"
 
 
-                for col in [6, 8, 10, 12]: ws.Cells(row, col).NumberFormat = fmt_qty
+                for col in [8, 10, 12]: ws.Cells(row, col).NumberFormat = fmt_qty
                 for col in [7, 9, 11, 13]: ws.Cells(row, col).NumberFormat = num_fmt
 
             row += 1
@@ -637,7 +639,7 @@ def export_to_excel(self):
                     f"{error}"
                 )
 
-        from site_apps.central.src.services.billing_summary import build_company_summaries
+        from site_apps.central.src.services.billing_summary import build_company_summaries, iter_summary_groups
         company_summaries = build_company_summaries(target_records, history_data, self.contract_vars)
 
         # One common header remains visible while company bands scroll.
@@ -669,13 +671,7 @@ def export_to_excel(self):
 
             start_data_row = sum_row
 
-            # [FIX] 정렬: 규격(검사방법) -> 섹션 -> 라인번호 (검사 방법별로 그룹화)
-            sorted_keys = sorted(work_summary.keys(), key=lambda x: (x[2], x[0], x[1]))
-
-            from itertools import groupby
-            for unit_val, keys_group in groupby(sorted_keys, key=lambda x: x[3]):
-                keys_group = list(keys_group)
-
+            for unit_val, keys_group in iter_summary_groups(work_summary):
                 start_data_row = sum_row
                 summary_rows_batch = []
                 for key in keys_group:
