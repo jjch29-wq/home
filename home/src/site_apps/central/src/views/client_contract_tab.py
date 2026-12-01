@@ -5,7 +5,8 @@ import csv
 import io
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from datetime import datetime
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from site_apps.central.src.services.client_contract_store import (
     CONTRACT_TYPE_LABELS,
@@ -19,6 +20,7 @@ from site_apps.central.src.services.flexible_billing_service import (
     calculate_flexible_billing,
     export_flexible_billing_excel,
 )
+from site_apps.central.src.services.smb_statement_exporter import build_statement_rows
 from site_apps.central.src.services.template_library import (
     DEFAULT_CLIENT_KEY,
     SUPPORTED_TEMPLATE_MODES,
@@ -126,6 +128,21 @@ class ClientContractTab(ttk.Frame):
         ttk.Button(ctr_btns, text="📄 기성·청구서 발행", command=self._export_selected_contract_billing, style="Success.TButton").pack(side="right", padx=2)
 
         k_cols = ("contract_name", "contract_type", "period", "budget", "rate_cnt")
+        if self.profile.site_type == 'smb_general':
+            k_cols += ('actual_usage',)
+            actual_bar = ttk.Frame(ctr_box)
+            actual_bar.pack(fill='x', pady=(0, 6))
+            self.actual_month = tk.StringVar(value=datetime.now().strftime('%Y-%m'))
+            self.actual_only = tk.BooleanVar(value=True)
+            ttk.Label(actual_bar, text='업체 실적 조회월 (YYYY-MM)').pack(side='left', padx=4)
+            month_entry = ttk.Entry(actual_bar, textvariable=self.actual_month, width=10)
+            month_entry.pack(side='left')
+            month_entry.bind('<Return>', lambda _event: self.refresh_actual_usage())
+            ttk.Button(actual_bar, text='실적 조회', command=self.refresh_actual_usage).pack(side='left', padx=4)
+            ttk.Checkbutton(actual_bar, text='실적 있는 업체만', variable=self.actual_only,
+                            command=self.refresh_actual_usage).pack(side='left', padx=4)
+            ttk.Button(actual_bar, text='작업내역 보기', command=self._show_actual_usage).pack(side='left', padx=4)
+            self.bind('<Map>', lambda _event: self.refresh_actual_usage(warn=False), add='+')
         self.contract_tree = ttk.Treeview(ctr_box, columns=k_cols, show="headings", selectmode="browse")
         self.contract_tree.heading("contract_name", text="계약명")
         self.contract_tree.heading("contract_type", text="계약유형")
@@ -137,6 +154,9 @@ class ClientContractTab(ttk.Frame):
         self.contract_tree.column("period", width=155, anchor="center")
         self.contract_tree.column("budget", width=110, anchor="e")
         self.contract_tree.column("rate_cnt", width=70, anchor="center")
+        if 'actual_usage' in k_cols:
+            self.contract_tree.heading('actual_usage', text='업체 실적 (건수 · 공급가액)')
+            self.contract_tree.column('actual_usage', width=175, anchor='e')
         self.contract_tree.pack(fill="both", expand=True)
         self.contract_tree.bind("<Double-1>", lambda _e: self._edit_selected_contract())
 
@@ -210,11 +230,27 @@ class ClientContractTab(ttk.Frame):
         self._refresh_contracts_and_templates()
 
     def _refresh_contracts_and_templates(self):
+        if hasattr(self, 'actual_month'):
+            self.refresh_actual_usage(warn=False)
+        else:
+            self._render_contracts()
+
+        self._refresh_templates()
+
+    def _render_contracts(self, actual_totals=None, only_with_usage=False):
         client_id = self._selected_client_id()
+        selected = self._selected_contract_id()
         self.contract_tree.delete(*self.contract_tree.get_children())
         for ct in self._contracts_by_id.values():
             if client_id and ct.get("client_id") != client_id:
                 continue
+            company = str(self._clients_by_id.get(ct.get('client_id'), {}).get('name') or '').strip()
+            count, supply = (actual_totals or {}).get(company, (0, 0))
+            if only_with_usage and not count:
+                continue
+            actual = ()
+            if hasattr(self, 'actual_month'):
+                actual = (f'{count}건 · {supply:,}원' if actual_totals is not None and company else '—',)
             period = f"{ct.get('start_date', '')} ~ {ct.get('end_date', '')}".strip(" ~")
             self.contract_tree.insert(
                 "",
@@ -226,9 +262,13 @@ class ClientContractTab(ttk.Frame):
                     period,
                     f"{int(ct.get('budget_amount', 0)):,}원",
                     f"{len(ct.get('rate_items', []))}개",
-                ),
+                ) + actual,
             )
+        if selected and self.contract_tree.exists(selected):
+            self.contract_tree.selection_set(selected)
 
+    def _refresh_templates(self):
+        client_id = self._selected_client_id()
         self.tpl_tree.delete(*self.tpl_tree.get_children())
         entries = list_templates(profile=self.profile)
         if client_id:
@@ -630,6 +670,9 @@ class ClientContractTab(ttk.Frame):
             return
         contract = self._contracts_by_id[ct_id]
         client = self._clients_by_id.get(contract.get("client_id", ""))
+        if self.profile.site_type == 'smb_general':
+            self._export_smb_actual_billing(contract, client)
+            return
         fp = filedialog.asksaveasfilename(
             title="유연 기성·청구서 저장",
             defaultextension=".xlsx",
@@ -661,6 +704,123 @@ class ClientContractTab(ttk.Frame):
             f"총 청구금액: {result['grand_total']:,}원",
             parent=self,
         )
+
+    def _actual_usage_month(self, warn=True):
+        period = self.actual_month.get().strip()
+        try:
+            month = datetime.strptime(period, '%Y-%m')
+            if month.strftime('%Y-%m') == period:
+                return month
+        except ValueError:
+            pass
+        if warn:
+            messagebox.showwarning('조회월 확인', '조회월을 YYYY-MM 형식으로 입력해주세요.', parent=self)
+        return None
+
+    def refresh_actual_usage(self, warn=True):
+        month = self._actual_usage_month(warn)
+        totals = {}
+        records = getattr(self.main_app, 'daily_usage_df', None)
+        if month and records is not None and {'Date', '업체명'} <= set(records.columns):
+            companies = {str(client.get('name') or '').strip() for client in self._clients_by_id.values()} - {''}
+            actual = records[records['업체명'].astype(str).str.strip().isin(companies)]
+            for row in build_statement_rows(actual, year=month.year, month=month.month)['rows']:
+                count, supply = totals.get(row['company'], (0, 0))
+                totals[row['company']] = count + 1, supply + row['supply']
+        self._render_contracts(totals if month else None, only_with_usage=bool(month and self.actual_only.get()))
+
+    def _show_actual_usage(self):
+        contract = self._contracts_by_id.get(self._selected_contract_id(), {})
+        client = self._clients_by_id.get(contract.get('client_id'), {})
+        company = str(client.get('name') or '').strip()
+        if not company:
+            messagebox.showinfo('작업내역 보기', '작업내역을 볼 업체의 계약 행을 선택하세요.', parent=self)
+            return
+        month = self._actual_usage_month()
+        if not month:
+            return
+        self.refresh_actual_usage(warn=False)
+        records = getattr(self.main_app, 'daily_usage_df', None)
+        if records is None or not {'Date', '업체명'} <= set(records.columns):
+            records = None
+        summary = build_statement_rows(records, year=month.year, month=month.month, company=company)
+        if not summary['rows']:
+            messagebox.showinfo('작업내역 없음', f'{month:%Y-%m} {company}에 저장된 작업내역이 없습니다.', parent=self)
+            return
+
+        dialog = tk.Toplevel(self)
+        dialog.title(f'{company} 작업내역 · {month:%Y-%m}')
+        dialog.transient(self.winfo_toplevel())
+        ttk.Label(dialog, text=f"{len(summary['rows'])}건 · 공급가액 {summary['supply_total']:,}원", padding=8).pack(anchor='w')
+        frame = ttk.Frame(dialog, padding=(8, 0, 8, 8))
+        frame.pack(fill='both', expand=True)
+        columns = ('date', 'site', 'method', 'item', 'qty', 'inspection_fee', 'trip_fee')
+        labels = ('작업일', '현장', '검사방법', '검사품명', '수량', '검사비', '출장비')
+        widths = (100, 145, 80, 150, 65, 95, 95)
+        if any(row['lump_sum'] for row in summary['rows']):
+            columns += ('lump_sum',)
+            labels += ('일식',)
+            widths += (95,)
+        columns += ('supply',)
+        labels += ('공급가액',)
+        widths += (105,)
+        tree = ttk.Treeview(frame, columns=columns, show='headings', height=12)
+        scroll = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        tree.pack(side='left', fill='both', expand=True)
+        for key, label, width in zip(columns, labels, widths):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, anchor='e' if key in columns[4:] else 'w')
+        for row in summary['rows']:
+            tree.insert('', 'end', values=(*(row[key] for key in columns[:4]), f"{row['qty']:g}",
+                                          *(f'{row[key]:,}원' for key in columns[5:])))
+
+    def _export_smb_actual_billing(self, contract, client):
+        from site_apps.central.src.services.smb_statement_exporter import export_smb_statement_excel
+
+        company = str((client or {}).get('name') or '').strip()
+        records = getattr(self.main_app, 'daily_usage_df', None)
+        if not company or records is None or not {'Date', '업체명'} <= set(records.columns):
+            messagebox.showwarning('청구 실적 확인', '거래처와 저장된 일일기록의 업체명·날짜를 확인해주세요.', parent=self)
+            return
+        period = simpledialog.askstring('청구월 선택', f'{company}의 청구월을 입력하세요 (YYYY-MM).',
+                                        initialvalue=self.actual_month.get().strip(), parent=self)
+        if period is None:
+            return
+        period = period.strip()
+        try:
+            month = datetime.strptime(period, '%Y-%m')
+            if month.strftime('%Y-%m') != period:
+                raise ValueError(period)
+        except ValueError:
+            messagebox.showwarning('청구월 확인', '청구월을 YYYY-MM 형식으로 입력해주세요.', parent=self)
+            return
+
+        filters = dict(year=month.year, month=month.month, company=company)
+        records = records.copy(deep=True)
+        summary = build_statement_rows(records, **filters)
+        if not summary['rows']:
+            messagebox.showinfo('청구 실적 없음', f'{period}에 저장된 {company} 작업실적이 없습니다.', parent=self)
+            return
+        contract_name = str(contract.get('contract_name') or company)
+        totals = (f"공급가액 {summary['supply_total']:,}원\n부가세 {summary['vat_total']:,}원\n"
+                  f"총 청구금액 {summary['grand_total']:,}원")
+        if not messagebox.askyesno('기성·청구서 발행 확인',
+                                   f"{contract_name}\n{period} {company} 작업실적 {len(summary['rows'])}건\n\n{totals}",
+                                   parent=self):
+            return
+        filename = filedialog.asksaveasfilename(title='기성·청구서 저장', defaultextension='.xlsx',
+                                                initialfile=f'기성청구서_{company}_{period}.xlsx',
+                                                filetypes=[('Excel 파일', '*.xlsx')], parent=self)
+        if not filename:
+            return
+        try:
+            export_smb_statement_excel(records, filename, contract_name=contract_name, **filters)
+        except Exception as error:
+            messagebox.showerror('발행 오류', str(error), parent=self)
+            return
+        messagebox.showinfo('발행 완료', f'{totals}\n\n{filename}', parent=self)
 
     def _register_template(self):
         fp = filedialog.askopenfilename(

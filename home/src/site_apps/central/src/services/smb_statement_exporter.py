@@ -116,6 +116,7 @@ def build_statement_rows(
                 "unit_price": int(round(unit_price)),
                 "trip_fee": int(round(trip_fee)),
                 "lump_sum": int(round(lump_sum)),
+                "inspection_fee": supply_int - int(round(trip_fee)) - int(round(lump_sum)),
                 "supply": supply_int,
                 "note": _clean_str(rec.get("Note")),
             }
@@ -140,6 +141,7 @@ def export_smb_statement_excel(
     site: str | None = None,
     company: str | None = None,
     profile_name: str = "",
+    contract_name: str = "",
 ) -> dict[str, Any]:
     """Generate a formatted Excel billing statement (거래명세서/청구서) from daily usage records."""
     summary = build_statement_rows(
@@ -148,7 +150,7 @@ def export_smb_statement_excel(
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "거래명세서"
+    ws.title = "기성·청구서" if contract_name else "거래명세서"
 
     title_font = Font(name="Malgun Gothic", size=16, bold=True, color="1B365D")
     label_font = Font(name="Malgun Gothic", size=10, bold=True, color="333333")
@@ -164,7 +166,7 @@ def export_smb_statement_excel(
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     ws.merge_cells("A1:K1")
-    ws["A1"] = "비파괴검사 거래명세서 (월간 청구내역)"
+    ws["A1"] = "비파괴검사 기성·청구서" if contract_name else "비파괴검사 거래명세서 (월간 청구내역)"
     ws["A1"].font = title_font
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[1].height = 30
@@ -185,6 +187,7 @@ def export_smb_statement_excel(
     meta = [
         ("A3", "청구 대상", "B3:E3", target_label),
         ("F3", "청구 기간", "G3:K3", period_label),
+        ("A4", "계약명", "B4:E4", contract_name) if contract_name else
         ("A4", "사업 프로필", "B4:E4", profile_name or "공통"),
         ("F4", "작성 일자", "G4:K4", datetime.now().strftime("%Y-%m-%d")),
         ("A5", "공급가액", "B5:C5", summary["supply_total"]),
