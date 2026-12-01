@@ -19,7 +19,7 @@ def asme_ug_review(thickness, source, object_to_film, source_to_film):
     return limit, minimum, ug
 
 
-def open_rt_plan_review(parent, l3, straight_length, arrangement):
+def open_rt_plan_review(parent, l3, straight_length, arrangement, *, profile=None):
     window = tk.Toplevel(parent)
     window.title('RT 촬영계획 검토')
     window.transient(parent)
@@ -149,6 +149,11 @@ def open_rt_plan_review(parent, l3, straight_length, arrangement):
         result.set('\n'.join(lines))
 
     ttk.Button(body, text='검토', command=review).pack(side='left')
+    if profile is not None:
+        from site_apps.central.src.views.rt_longitudinal_review import open_longitudinal_review
+
+        ttk.Button(body, text='길이용접부 분할 구간',
+                   command=lambda: open_longitudinal_review(window, coverage['length'].get(), profile)).pack(side='left', padx=6)
     ttk.Button(body, text='닫기', command=window.destroy).pack(side='right')
 
     def refresh(*_):

@@ -752,6 +752,7 @@ def setup_daily_usage_tab_impl(self):
                 self.root, self.ndt_rt_procedure_length_var.get(),
                 self.ndt_rt_weld_length_var.get() if straight else '',
                 '' if straight else self.ndt_rt_arrangement_var.get(),
+                profile=self.site_profile if straight else None,
             )
 
         ttk.Button(weld_fields, text='KS·ASME 촬영계획 검토', command=review_rt_plan).pack(side='right', padx=4)
