@@ -300,8 +300,9 @@ def _write_result_page(ws, table, rows, *, default_class=None, center_identifier
             if quantity is None or str(quantity).strip() == "":
                 quantity = item.get("수량")
             quantity = "" if quantity is None else str(quantity).strip()
-            if quantity and re.fullmatch(r"\d+(?:\.\d+)?", quantity):
-                quantity = f"{quantity}ea"
+            quantity_match = re.fullmatch(r"(\d+(?:\.\d+)?)(?:\s*ea)?", quantity, re.I)
+            if quantity_match:
+                quantity = f"{quantity_match[1]}EA"
             lines = [value for value in (
                 original_remark if explicit_note and original_remark != explicit_note else "",
                 size,
@@ -457,6 +458,10 @@ def _attach_mt_photo_pages(wb, photos, source_indices, meta):
     _number_pages(wb)
 
 
+MT_PARTICLE_MAKERS = ('NAWOO', 'GSCHEM')
+MT_PARTICLE_MAKER_FIELDS = ('J13', 'T13')
+
+
 def mt_condition_fields(ws):
     """Read the inspection controls from the MT cover, above the result table."""
     checks = []
@@ -492,6 +497,14 @@ def mt_condition_fields(ws):
                 and _top_left_coord(ws, row, 15) == (row, 15)
             ):
                 equipment[f"O{row}"] = (label, _cell_text(ws, row, 15))
+    particle_maker = _cell_text(ws, 13, 10)
+    if (_cell_text(ws, 12, 10).casefold() == 'magnetic particle'
+            and particle_maker.casefold().startswith('maker') and ':' in particle_maker):
+        equipment['J13'] = ('자분 약품 제조자', particle_maker.partition(':')[2].strip())
+    if (_cell_text(ws, 12, 17).casefold() == 'magnetic particle color'
+            and _cell_text(ws, 13, 17).casefold().startswith('maker')
+            and _top_left_coord(ws, 13, 20) == (13, 20)):
+        equipment['T13'] = ('자분 색상 약품 제조자', _cell_text(ws, 13, 20))
     for row, col, heading, label in (
         (11, 10, "surface condition", "표면상태"),
         (21, 2, "surface temp", "표면온도"),
@@ -698,7 +711,12 @@ def fill_smb_label_template(
             )
         for address in equipment:
             if address in equipment_values:
-                ws[address] = equipment_values[address] or None
+                value = equipment_values[address]
+                if address == 'J13':
+                    label = str(ws[address].value).partition(':')[0].rstrip()
+                    ws[address] = f'{label} : {value}'.rstrip()
+                else:
+                    ws[address] = value or None
     for address in checked_cells:
         if ws[address].value != "□":
             raise ValueError(f"양식에서 검사조건 체크 칸을 확인할 수 없습니다: {address}")

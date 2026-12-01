@@ -137,6 +137,9 @@ def setup_daily_usage_query_tab_impl(self):
                command=lambda: self._on_daily_usage_select(None)).pack(side='left', padx=3)
     btn_edit = ttk.Button(btn_row, text="✏️ 선택 수정", style='Info.TButton', command=self.open_edit_daily_usage_dialog)
     btn_edit.pack(side='left', padx=3)
+    btn_bulk_date = ttk.Button(btn_row, text='작업일 일괄 변경 (0건)', style='Info.TButton',
+                               command=self.open_bulk_daily_usage_date_dialog)
+    btn_bulk_date.pack(side='left', padx=3)
 
     btn_delete = ttk.Button(btn_row, text="🗑️ 선택 삭제", style='Danger.TButton', command=self.delete_daily_usage_entry)
     btn_delete.pack(side='left', padx=3)
@@ -187,8 +190,15 @@ def setup_daily_usage_query_tab_impl(self):
     # Added '(Full작업자)' for Excel export backup.
     columns = ('날짜', '업체명', '적용코드', '현장', '구분', '검사품명', '성적서번호', '작업자', '작업시간', 'OT1', 'OT2', 'OT3', 'OT4', 'OT5', 'OT6', 'OT7', 'OT8', 'OT9', 'OT10', '장비명', '검사방법', '회사코드', '수량', '단위', '단가', '출장비', '일식', '검사비', 'OT시간', 'OT금액', '품목명', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계', '형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제', '비고', '입력시간', '차량번호', '주행거리', '차량점검', '차량비고', '(Full작업자)')
     columns += ('메모',)
-    self.daily_usage_tree = ttk.Treeview(list_frame, columns=columns, show='headings',
+    self.daily_usage_tree = ttk.Treeview(list_frame, columns=columns, show='headings', selectmode='extended',
                                           yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+
+    def update_bulk_date_count(_event):
+        tree = self.daily_usage_tree
+        count = sum('total' not in tree.item(item, 'tags') for item in tree.selection())
+        btn_bulk_date.config(text=f'작업일 일괄 변경 ({count}건)')
+
+    self.daily_usage_tree.bind('<<TreeviewSelect>>', update_bulk_date_count, add='+')
 
     # Define display columns - 목적에 최적화된 추천 기본 컬럼 (원가 세부항목 대신 단가·검사금액으로 통합)
     visible_defaults = ['날짜', '메모', '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '작업자', '작업시간', 'OT금액', '장비명', '업체명', '비고']

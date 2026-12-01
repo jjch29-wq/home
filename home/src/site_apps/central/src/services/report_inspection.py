@@ -4,12 +4,18 @@ from decimal import Decimal
 import pandas as pd
 
 
-def format_saved_ndt_diameter_memo(history, day, company):
+def saved_ndt_report_rows(history, day, company):
     day_key = day.isoformat()
     rows = history.get(day_key, {}).get('ndt_results', [])
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError('저장된 검사결과 형식을 확인해 주세요.')
-    return format_ndt_diameter_memo((dict(row, Date=day_key) for row in rows), day, company)
+    company = str(company or '').strip().casefold()
+    return [dict(row, Date=day_key) for row in rows
+            if company and str(row.get('업체') or '').strip().casefold() == company]
+
+
+def format_saved_ndt_diameter_memo(history, day, company):
+    return format_ndt_diameter_memo(saved_ndt_report_rows(history, day, company), day, company)
 
 
 def format_ndt_diameter_memo(rows, day, company):

@@ -182,13 +182,26 @@ def export_daily_work_report_impl(self):
 
         if is_smb:
             from site_apps.central.src.data_sync import read_daily_work_history
-            from site_apps.central.src.services.report_inspection import format_saved_ndt_diameter_memo
+            from site_apps.central.src.services.report_inspection import format_ndt_diameter_memo, saved_ndt_report_rows
+            from site_apps.central.src.services.ot_calculator import ot_breakdown
 
             try:
                 history = read_daily_work_history(get_history_path())
             except FileNotFoundError:
                 history = {}
-            data['ndt_diameter_memo'] = format_saved_ndt_diameter_memo(history, date_val, data['company'])
+            ndt_rows = saved_ndt_report_rows(history, date_val, data['company'])
+            data['date'] = date_val
+            data['ndt_diameter_memo'] = format_ndt_diameter_memo(ndt_rows, date_val, data['company'])
+            projects = list(dict.fromkeys(project for row in ndt_rows if (project := _clean_str(row.get('공사명')))))
+            if projects:
+                data['project_name'] = ', '.join(projects)
+            items = list(dict.fromkeys(
+                item.strip() for row in ndt_rows for item in _clean_str(row.get('품명')).split(',') if item.strip()
+            ))
+            if not items and '검사품명' in site_records.columns:
+                items = list(dict.fromkeys(item for value in site_records['검사품명'] if (item := _clean_str(value))))
+            if items:
+                data['inspection_item'] = ', '.join(items)
         data['note'] = "\n".join(note_texts)
 
         # [NEW] 공사 수행현황 (Section 1) - DB site_records에 있는 모든 방식 집계
@@ -308,6 +321,9 @@ def export_daily_work_report_impl(self):
                         oa = ''.join(c for c in ot_raw if c.isdigit())
 
                     if wt == 'nan': wt = ''
+                    if is_smb and (wt or ot_raw not in ('', 'nan')):
+                        hours = ot_breakdown(wt, row.get('Date', date_val), ot_raw)['hours']
+                        wt = f'{hours:.2f}'.rstrip('0').rstrip('.')
                     if not wt and not oa: continue
 
                     key = (wt, oa)
@@ -359,7 +375,7 @@ def export_daily_work_report_impl(self):
                     'company':    grp['company'],
                     'method':     curr_method,
                 })
-        else:
+        elif not is_smb or site_records.empty:
             # Fallback to UI worker groups if DB is empty
             for i in range(1, 11):
                 group = getattr(self, f'worker_group{i}', None)
@@ -371,7 +387,8 @@ def export_daily_work_report_impl(self):
                     if w_name:
                         data['ot_status'].append({
                             'names':      w_name,
-                            'ot_hours':   w_wt,
+                            'ot_hours':   (ot_breakdown(w_wt, date_val, w_ot)['hours']
+                                           if w_wt or w_ot else '') if is_smb else w_wt,
                             'ot_amount':  w_ot,
                             'company':    data.get('company', ''),
                             'method':     method,

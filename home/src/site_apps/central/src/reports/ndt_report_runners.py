@@ -1124,8 +1124,10 @@ class NDTReportRunnersMixin:
 
     def _ask_smb_mt_conditions(self, template_path, meta, equipment_choices=None, registered_equipment=None, uv_equipment=None):
         import tkinter as tk
-        from tkinter import ttk
-        from site_apps.central.src.services.smb_template_filler import mt_condition_fields, split_procedure_revision
+        from tkinter import messagebox, ttk
+        from site_apps.central.src.services.smb_template_filler import (
+            MT_PARTICLE_MAKER_FIELDS, MT_PARTICLE_MAKERS, mt_condition_fields, split_procedure_revision,
+        )
 
         with open(template_path, "rb") as stream:
             workbook = openpyxl.load_workbook(stream)
@@ -1224,7 +1226,12 @@ class NDTReportRunnersMixin:
             row, side = divmod(index, 2)
             col = side * 2
             ttk.Label(fields, text=label).grid(row=row, column=col, sticky="w", padx=4)
-            ttk.Entry(fields, textvariable=var, width=25).grid(row=row, column=col + 1, padx=4)
+            if address in MT_PARTICLE_MAKER_FIELDS:
+                field = ttk.Combobox(fields, textvariable=var, values=MT_PARTICLE_MAKERS,
+                                     state='readonly', width=23)
+            else:
+                field = ttk.Entry(fields, textvariable=var, width=25)
+            field.grid(row=row, column=col + 1, padx=4)
 
         equipment_choice = tk.StringVar(dialog, value=chosen_equipment)
         equipment_notice = tk.StringVar(dialog)
@@ -1316,6 +1323,11 @@ class NDTReportRunnersMixin:
 
         def accept():
             nonlocal result
+            missing_makers = [equipment[address][0] for address in MT_PARTICLE_MAKER_FIELDS
+                              if address in equipment_vars and equipment_vars[address].get() not in MT_PARTICLE_MAKERS]
+            if missing_makers:
+                messagebox.showwarning('약품 제조자 선택', f'{", ".join(missing_makers)}를 선택해주세요.', parent=dialog)
+                return
             result = ({
                 key: var.get().strip() for key, var in cover_vars.items()
             }, (

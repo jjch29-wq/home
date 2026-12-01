@@ -1375,6 +1375,78 @@ class AppDialogsMixin:
         ttk.Button(btn_frame, text="취소", command=dlg.destroy, width=10).pack(side='left', padx=5)
 
 
+    def open_bulk_daily_usage_date_dialog(self):
+        tree = self.daily_usage_tree
+        selected = tree.selection()
+        if len(selected) < 2:
+            messagebox.showwarning('선택 확인', '날짜 열에서 Ctrl 또는 Shift를 눌러 변경할 기록을 2건 이상 선택해주세요.', parent=self.root)
+            return
+
+        records = self.daily_usage_df
+        date_column = 'Date' if 'Date' in records.columns else '날짜'
+        try:
+            indices = list(dict.fromkeys(int(tree.item(item, 'tags')[0]) for item in selected))
+            if not records.index.is_unique:
+                raise ValueError('기록 식별자가 중복되었습니다.')
+            old_dates = pd.to_datetime(records.loc[indices, date_column], errors='raise')
+            if old_dates.isna().any():
+                raise ValueError('작업일이 비어 있습니다.')
+        except (ValueError, TypeError, KeyError, IndexError):
+            messagebox.showwarning('선택 확인', '합계 행을 제외하고 변경할 기록만 선택해주세요.', parent=self.root)
+            return
+
+        date_summary = ', '.join(sorted(set(old_dates.dt.strftime('%Y-%m-%d'))))
+        value = simpledialog.askstring(
+            '작업일 일괄 변경',
+            f'선택 {len(indices)}건의 새 작업일을 입력하세요 (YYYY-MM-DD).\n기존 작업일: {date_summary}',
+            initialvalue=datetime.now().strftime('%Y-%m-%d'), parent=self.root,
+        )
+        if value is None:
+            return
+        value = value.strip()
+        try:
+            new_date = datetime.strptime(value, '%Y-%m-%d')
+            if new_date.strftime('%Y-%m-%d') != value:
+                raise ValueError(value)
+        except ValueError:
+            messagebox.showwarning('날짜 확인', '작업일을 YYYY-MM-DD 형식의 유효한 날짜로 입력해주세요.', parent=self.root)
+            return
+
+        changes = old_dates[old_dates.dt.normalize() != new_date]
+        if changes.empty:
+            messagebox.showinfo('작업일 일괄 변경', '선택한 기록이 이미 해당 작업일로 저장되어 있습니다.', parent=self.root)
+            return
+        old_summary = ', '.join(sorted(set(changes.dt.strftime('%Y-%m-%d'))))
+        if not messagebox.askyesno('작업일 변경 확인',
+                                   f'{len(changes)}건의 작업일을 변경하시겠습니까?\n{old_summary} → {value}',
+                                   parent=self.root):
+            return
+
+        # Inventory uses the daily records for automatic deductions. Legacy
+        # transaction mirrors cannot be matched reliably to individual rows.
+        updated = records.copy(deep=True)
+        try:
+            date_value = new_date if pd.api.types.is_datetime64_any_dtype(records[date_column]) else value
+            updated.loc[changes.index, date_column] = date_value
+            self.daily_usage_df = updated
+            if not self.save_data(require_primary=True):
+                raise RuntimeError('원본 파일에 저장하지 못했습니다.')
+        except Exception as exc:
+            self.daily_usage_df = records
+            messagebox.showerror('작업일 변경 실패', str(exc), parent=self.root)
+            return
+
+        try:
+            self.update_daily_usage_view()
+            self.refresh_inquiry_filters()
+            self.update_stock_view()
+            self.update_recent_entries_view()
+            self.update_monthly_usage_view()
+        except Exception as exc:
+            messagebox.showwarning('저장 완료 · 화면 갱신 확인', f'{len(changes)}건을 저장했습니다. 다시 조회해주세요.\n{exc}', parent=self.root)
+            return
+        messagebox.showinfo('작업일 변경 완료', f'{len(changes)}건을 {value}로 변경했습니다.', parent=self.root)
+
     def open_edit_daily_usage_dialog(self):
         """Open a dialog to edit the selected daily usage record"""
         selection = self.daily_usage_tree.selection()
