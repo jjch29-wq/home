@@ -959,7 +959,7 @@ class MaterialCostDetailWidget(ttk.Frame):
     Detailed material cost calculation widget.
     Columns: Item (품목), Spec (사양), Quantity (수량), Unit (규격), Price (단가), Amount (사전원가가액)
     """
-    def __init__(self, parent, on_change_callback=None, **kwargs):
+    def __init__(self, parent, on_change_callback=None, extra_items=(), **kwargs):
         super().__init__(parent, **kwargs)
         self.on_change_callback = on_change_callback
         
@@ -983,7 +983,8 @@ class MaterialCostDetailWidget(ttk.Frame):
                 ("방사성동위원소 구매", "Se-175", "대", 10300000)
             ]
         
-        self.entries = [] # List of dicts for each row: {'item': lbl, 'spec': lbl, 'qty': ent, 'unit': lbl, 'price': ent, 'amount': lbl}
+        self.default_items = [*self.default_items, *extra_items]
+        self.entries = [{} for _ in self.default_items]
         self._create_widgets()
 
     def _create_widgets(self):
@@ -1018,8 +1019,10 @@ class MaterialCostDetailWidget(ttk.Frame):
             table_frame.grid_columnconfigure(j, weight=1 if j in [0, 5] else 0)
         enable_column_resize(table_frame, len(headers))
 
-        for i, (item, spec, unit, price) in enumerate(self.default_items):
-            row = i + 1
+        # Grid order groups items, while entries keep the persisted row indices.
+        item_order = {item: index for index, item in enumerate(dict.fromkeys(item[0] for item in self.default_items))}
+        display_items = sorted(enumerate(self.default_items), key=lambda entry: item_order[entry[1][0]])
+        for row, (i, (item, spec, unit, price)) in enumerate(display_items, start=1):
             # Item
             ttk.Label(table_frame, text=item, relief='solid', padding=5, anchor='center').grid(row=row, column=0, sticky='nsew')
             # Spec
@@ -1047,7 +1050,7 @@ class MaterialCostDetailWidget(ttk.Frame):
             lbl_amount.grid(row=row, column=5, sticky='nsew')
             row_widgets['amount'] = lbl_amount
             
-            self.entries.append(row_widgets)
+            self.entries[i] = row_widgets
 
         # Footer 1: Total
         row_footer = len(self.default_items) + 1
@@ -1155,7 +1158,7 @@ class ExpenseProfitDetailWidget(ttk.Frame):
     Comprehensive expense and profit calculation widget.
     Sections: 1) Site Expenses, 2) Rental, 3) Outsource, 4) Insurance, 5) Depreciation, 6) Indirect Cost, 7) Profit
     """
-    def __init__(self, parent, on_change_callback=None, get_labor_total_func=None, get_material_total_func=None, get_revenue_func=None, budget_mode=None, master_app=None, **kwargs):
+    def __init__(self, parent, on_change_callback=None, get_labor_total_func=None, get_material_total_func=None, get_revenue_func=None, budget_mode=None, master_app=None, prefill_outsource=True, **kwargs):
         super().__init__(parent, **kwargs)
         self.on_change_callback = on_change_callback
         self.get_labor_total = get_labor_total_func
@@ -1178,10 +1181,10 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             while self.master_app and not hasattr(self.master_app, 'get_expense_defaults'):
                 self.master_app = getattr(self.master_app, 'master', None)
             
-        self._create_widgets()
+        self._create_widgets(prefill_outsource)
         self._default_state = self.get_data()
 
-    def _create_widgets(self):
+    def _create_widgets(self, prefill_outsource):
         style = ttk.Style()
         style.configure("ExpHeader.TLabel", font=('Malgun Gothic', 10, 'bold'), background='#e0e0e0', relief='solid')
         style.configure("ExpTotal.TLabel", font=('Malgun Gothic', 10, 'bold'), background='#ffff00', relief='solid')
@@ -1276,9 +1279,9 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             
         # Outsource defaults from master
         outsource_defaults = []
-        if self.master_app:
+        if prefill_outsource and self.master_app:
             outsource_defaults = self.master_app.get_outsource_defaults()
-        else:
+        elif prefill_outsource:
             outsource_defaults = [
                 ("케이엔디이",     "방사선투과검사", 0, 15000),
                 ("고려검사",       "방사선투과검사", 0, 13000),

@@ -172,7 +172,13 @@ def setup_budget_tab_impl(self):
         self.ent_budget_material.insert(0, f"{total:,.0f}")
         self._update_budget_kpis()
 
-    self.material_detail_widget = MaterialCostDetailWidget(material_detail_frame, on_change_callback=on_material_change)
+    is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+    extra_materials = ()
+    if is_smb:
+        extra_materials = (('MT 약품', '형광자분 (GSCHEM)', 'CAN', 4000),)
+    self.material_detail_widget = MaterialCostDetailWidget(
+        material_detail_frame, on_change_callback=on_material_change, extra_items=extra_materials,
+    )
     self.material_detail_widget.pack(fill='x', expand=True)
 
     expense_detail_frame = ttk.LabelFrame(self.tab_planned, text="경비 및 이익 상세 (Expense & Profit Detail)", padding=10)
@@ -216,7 +222,8 @@ def setup_budget_tab_impl(self):
         get_labor_total_func=get_lab,
         get_material_total_func=get_mat,
         get_revenue_func=get_rev,
-        master_app=self
+        master_app=self,
+        prefill_outsource=not is_smb,
     )
     self.expense_detail_widget.pack(fill='x', expand=True)
 
@@ -240,7 +247,9 @@ def setup_budget_tab_impl(self):
         self.ent_budget_actual_material.insert(0, f"{total:,.0f}")
         self._update_budget_kpis()
 
-    self.actual_material_detail_widget = MaterialCostDetailWidget(a_material_detail_frame, on_change_callback=on_actual_material_change)
+    self.actual_material_detail_widget = MaterialCostDetailWidget(
+        a_material_detail_frame, on_change_callback=on_actual_material_change, extra_items=extra_materials,
+    )
     self.actual_material_detail_widget.pack(fill='x', expand=True)
 
     a_expense_detail_frame = ttk.LabelFrame(self.tab_actual, text="실적 경비 및 이익 상세 (Actual Expense & Profit)", padding=10)
@@ -284,7 +293,8 @@ def setup_budget_tab_impl(self):
         get_labor_total_func=get_actual_lab,
         get_material_total_func=get_actual_mat,
         get_revenue_func=get_actual_rev,
-        budget_mode='actual'
+        budget_mode='actual',
+        prefill_outsource=not is_smb,
     )
     self.actual_expense_detail_widget.pack(fill='x', expand=True)
 
@@ -1002,6 +1012,8 @@ def fill_budget_from_actuals_impl(self):
 
     # 상세 재료비 집계를 위한 맵
     material_usage_sums = [0.0] * 11
+    fluorescent_usage = 0.0
+    is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
     mat_map = {
         '세척': 0, '침투': 1, '현상': 2, '자분': 3, '흑색': 4,
         '필름': 5, '글리세': 6, '현상액': 7, '정착액': 8, '수적': 9
@@ -1266,6 +1278,8 @@ def fill_budget_from_actuals_impl(self):
             m_name = str(mat_id_name_map.get(m_id, '')).strip()
             test_method = str(row.get('검사방법', '')).upper()
             usage = _f(row.get('Usage', 0))
+            if is_smb:
+                fluorescent_usage += get_first_valid(row, ['NDT_형광자분', '형광자분'])
 
             if 'RT' in test_method:
                 rt_inspection_count += 1
@@ -1425,6 +1439,13 @@ def fill_budget_from_actuals_impl(self):
                 # [FIX] 사전예산 단가 복사
                 if i < len(planned_mat_data):
                     current_mat_data[i]['price'] = planned_mat_data[i].get('price', '')
+        if is_smb:
+            for i, (_, spec, _, default_price) in enumerate(self.actual_material_detail_widget.default_items):
+                if spec == '형광자분 (GSCHEM)':
+                    planned_price = planned_mat_data[i].get('price', '') if i < len(planned_mat_data) else ''
+                    current_mat_data[i]['qty'] = f'{fluorescent_usage:g}' if fluorescent_usage > 0 else ''
+                    current_mat_data[i]['price'] = planned_price or f'{default_price:,.0f}'
+                    break
         self.actual_material_detail_widget.set_data(current_mat_data)
 
     # 6. 실적 경비 상세 탭 누적 업데이트

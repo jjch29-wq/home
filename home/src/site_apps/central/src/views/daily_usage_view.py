@@ -743,6 +743,18 @@ def setup_daily_usage_tab_impl(self):
         ttk.Label(arrangement_fields, text="촬영 배치:").pack(side='left')
         ttk.Combobox(arrangement_fields, textvariable=self.ndt_rt_arrangement_var, width=13,
                      values=('', '중심 파노라마', 'DWSI'), state='readonly').pack(side='left', padx=2)
+
+        def review_rt_plan():
+            from site_apps.central.src.views.rt_plan_review import open_rt_plan_review
+
+            straight = self.ndt_rt_weld_type_var.get() == '길이'
+            open_rt_plan_review(
+                self.root, self.ndt_rt_procedure_length_var.get(),
+                self.ndt_rt_weld_length_var.get() if straight else '',
+                '' if straight else self.ndt_rt_arrangement_var.get(),
+            )
+
+        ttk.Button(weld_fields, text='KS·ASME 촬영계획 검토', command=review_rt_plan).pack(side='right', padx=4)
         film_fields = ttk.Frame(row2)
         ttk.Label(film_fields, text="RT 필름:").pack(side='left')
         ttk.Combobox(film_fields, textvariable=self.ndt_rt_film_var, width=8,
