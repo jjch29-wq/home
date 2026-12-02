@@ -759,13 +759,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 if pipe_val and pipe_val.isdigit():
                     pipe_val += 'A'
                     
+                manual_rt_rep = method == 'RT' and getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
                 if self.ndt_loc_type_var.get() == '핫태핑':
                     if method not in ('MT', 'PT'): return
                     from site_apps.central.src.hot_tapping import inspection_length
                     length = inspection_length(self.hot_tap_size_var.get(), self.hot_tap_stage_var.get())
                 else:
                     from site_apps.central.src.services.inspection_quantity import quantity_per_joint
-                    smb_rt = method == 'RT' and self.site_profile.site_type == 'smb_general'
+                    smb_rt = manual_rt_rep
                     size_lengths = self.smb_rt_size_lengths if smb_rt else self.SIZE_LENGTH
                     straight_weld = smb_rt and self.ndt_rt_weld_type_var.get() == '길이'
                     procedure_length = self.ndt_rt_procedure_length_var.get() if smb_rt else ''
@@ -778,7 +779,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     if length is None:
                         if straight_weld or procedure_length.strip():
                             self.ndt_ori_qty_var.set('')
-                            self.ndt_rep_qty_var.set('')
+                            if not manual_rt_rep:
+                                self.ndt_rep_qty_var.set('')
                             self.ent_daily_test_amount.delete(0, tk.END)
                         return
                 
@@ -788,7 +790,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 rep_j = getattr(self, 'ndt_rep_joint_var').get().strip()
                 if self.ndt_loc_type_var.get() == '핫태핑' or method == 'RT':
                     if not ori_j: self.ndt_ori_qty_var.set('')
-                    if not rep_j: self.ndt_rep_qty_var.set('')
+                    if not rep_j and not manual_rt_rep: self.ndt_rep_qty_var.set('')
                 
                 total_joints = 0.0
                 
@@ -799,7 +801,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                         getattr(self, 'ndt_ori_qty_var').set(f"{joints * length:g}" if method == 'RT' else f"{joints * length:.4f}")
                     except ValueError: pass
                     
-                if rep_j:
+                if rep_j and not manual_rt_rep:
                     try:
                         joints = float(rep_j.replace(',', ''))
                         total_joints += joints
@@ -3163,7 +3165,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         # 1. 작업자 목록 및 시간 데이터 구성
         if self.cb_daily_test_method.get().strip().upper() == 'RT':
-            from site_apps.central.src.rt_quantities import rt_counts
+            from site_apps.central.src.rt_quantities import films, rt_counts
             from site_apps.central.src.services.inspection_quantity import straight_weld_length_mm
             procedure_var = getattr(self, 'ndt_rt_procedure_length_var', None)
             if procedure_var is not None:
@@ -3179,6 +3181,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     if count and not (count.isascii() and count.isdigit()):
                         raise ValueError('용접선 수는 0 이상의 정수로 입력하세요.')
             rt_counts({'RT_OR': self.ent_daily_test_amount.get(), 'RT_RE': self.ndt_rej_joint_var.get()})
+            if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+                rep_targets = films(self.ndt_rep_joint_var.get())
+                rep_films = films(self.ndt_rep_qty_var.get())
+                if bool(rep_targets) != bool(rep_films):
+                    raise ValueError('재촬영(REP) 대상 수와 실제 재촬영 매수를 함께 입력하세요.')
         from site_apps.central.src.worker_selection import worker_is_selected
         workers_list = []
         worker_data_map = {}
@@ -3413,7 +3420,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     r_common_data['Note'] = base_note
                 elif r_type == 'REP':
                     r_common_data['조인트수'] = getattr(self, 'ndt_rep_joint_var', tk.StringVar(value="")).get().strip()
-                    qty_str = getattr(self, 'ndt_rep_qty_var', tk.StringVar(value="")).get().strip()
+                    qty_str = getattr(self, 'ndt_rep_qty_var', tk.StringVar(value="")).get().strip().replace(',', '')
                     if qty_str:
                         r_qty = float(qty_str)
                         r_common_data['Usage'] = r_qty

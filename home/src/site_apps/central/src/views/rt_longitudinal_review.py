@@ -89,7 +89,7 @@ def review_segments(length_text, changes_text, rows):
     return lines
 
 
-def open_longitudinal_review(parent, straight_length, profile):
+def open_longitudinal_review(parent, straight_length, profile, *, initial_rows=''):
     window = tk.Toplevel(parent)
     window.title('길이용접부 분할 구간 검토')
     window.transient(parent)
@@ -109,6 +109,7 @@ def open_longitudinal_review(parent, straight_length, profile):
     ttk.Label(body, text='예: 1, 0, 160, 0, 145 · 마커와 영상 품질 확인 후 유효구간 입력').pack(anchor='w')
     rows = tk.Text(body, width=68, height=8)
     rows.pack(fill='both', expand=True)
+    rows.insert('1.0', initial_rows)
     result = tk.Text(body, width=68, height=8, state='disabled', wrap='word')
     result.pack(fill='both', expand=True, pady=6)
 

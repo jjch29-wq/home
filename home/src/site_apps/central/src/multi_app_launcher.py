@@ -5,6 +5,7 @@ import argparse
 import os
 import subprocess
 import sys
+import traceback
 
 APP_BRAND_NAME = "NDT-Pro 통합 자재·비파괴검사 관리"
 APP_VERSION = "1.0.0-multi"
@@ -45,19 +46,19 @@ def main(argv: list[str] | None = None) -> int:
 
     import tkinter as tk
     from tkinter import messagebox
-    from site_apps.central.src.app import MaterialManager
-
     root = tk.Tk()
-    if profile_id == "smb_general":
-        root.withdraw()
-        try:
+    root.withdraw()
+    try:
+        if profile_id == "smb_general":
             get_profile_data_dir()
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            messagebox.showerror("중소업체 공유 폴더", str(exc), parent=root)
-            root.destroy()
-            return 1
-        root.deiconify()
-    app = MaterialManager(root, profile_id=profile_id)
+        from site_apps.central.src.app import MaterialManager
+
+        app = MaterialManager(root, profile_id=profile_id)
+    except Exception as exc:
+        traceback.print_exc()
+        messagebox.showerror("프로필 시작 실패", f"프로필: {profile_id}\n\n{exc}", parent=root)
+        root.destroy()
+        return 1
     if app.site_profile.is_central:
         root.title(f"{root.title()} · {app.site_profile.display_name}")
     next_profile = None
@@ -75,8 +76,10 @@ def main(argv: list[str] | None = None) -> int:
             return
         app.on_closing()
         try:
-            root.winfo_exists()
+            closed = not root.winfo_exists()
         except tk.TclError:
+            closed = True
+        if closed:
             next_profile = selected
 
     menu_bar = tk.Menu(root)
@@ -84,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     profile_menu.add_command(label="프로필 전환…", command=switch_profile)
     menu_bar.add_cascade(label="프로필", menu=profile_menu)
     root.configure(menu=menu_bar)
+    root.deiconify()
     try:
         root.mainloop()
     except KeyboardInterrupt:
@@ -92,7 +96,21 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
     if next_profile:
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--profile", next_profile])
+        # Keep the launching/debug session alive while the new profile owns its window.
+        try:
+            return subprocess.run(
+                [sys.executable, os.path.abspath(__file__), "--profile", next_profile],
+                check=False,
+            ).returncode
+        except OSError as exc:
+            traceback.print_exc()
+            error_root = tk.Tk()
+            error_root.withdraw()
+            try:
+                messagebox.showerror("프로필 전환 실패", f"프로필: {next_profile}\n\n{exc}", parent=error_root)
+            finally:
+                error_root.destroy()
+            return 1
     return 0
 
 

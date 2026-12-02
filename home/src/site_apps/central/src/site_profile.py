@@ -445,7 +445,6 @@ def pick_profile_dialog(parent=None) -> str | None:
     if parent is not None:
         picker.transient(parent)
     picker.title("사업장 / 계약 프로필 선택")
-    picker.geometry("820x420")
     picker.minsize(800, 360)
 
     container = ttk.Frame(picker, padding=14)
@@ -472,10 +471,8 @@ def pick_profile_dialog(parent=None) -> str | None:
     tree.column("site_type", width=180, anchor="center", stretch=False)
     tree.column("inventory_mode", width=90, anchor="center", stretch=False)
     tree.column("tabs", width=85, anchor="center", stretch=False)
-    tree.pack(fill="both", expand=True)
-
     desc_var = tk.StringVar(value="")
-    ttk.Label(container, textvariable=desc_var, foreground="#333333", wraplength=750).pack(anchor="w", pady=(8, 6))
+    description = ttk.Label(container, textvariable=desc_var, foreground="#333333", wraplength=750)
 
     profiles_by_id: dict[str, SiteProfile] = {}
 
@@ -599,17 +596,32 @@ def pick_profile_dialog(parent=None) -> str | None:
         ttk.Button(btns, text="취소", command=dlg.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(btns, text="프로필 생성", command=do_create).pack(side="right")
 
+    def launch_clicked(event):
+        selected = tree.identify_row(event.y)
+        if selected:
+            tree.selection_set(selected)
+            launch_selected()
+
     tree.bind("<<TreeviewSelect>>", on_select)
-    tree.bind("<Double-1>", launch_selected)
+    tree.bind("<Double-1>", launch_clicked)
+    tree.bind("<Return>", launch_selected)
+    tree.bind("<KP_Enter>", launch_selected)
 
     btn_row = ttk.Frame(container)
-    btn_row.pack(fill="x", pady=(6, 0))
+    btn_row.pack(side="bottom", fill="x", pady=(6, 0))
     ttk.Button(btn_row, text="+ 새 프로필 추가", command=open_create_dialog).pack(side="left")
     ttk.Button(btn_row, text="중소업체 공유 폴더 연결", command=connect_shared_folder).pack(side="left", padx=(6, 0))
     ttk.Button(btn_row, text="취소", command=picker.destroy).pack(side="right", padx=(6, 0))
-    ttk.Button(btn_row, text="선택한 프로필로 실행", command=launch_selected).pack(side="right")
+    ttk.Button(btn_row, text="선택한 프로필로 전환" if parent is not None else "선택한 프로필로 실행",
+               command=launch_selected).pack(side="right")
+    description.pack(side="bottom", fill="x", pady=(8, 6))
+    tree.pack(fill="both", expand=True)
 
     refresh_list(select_id=get_active_profile_id())
+    picker.update_idletasks()
+    height = min(max(420, picker.winfo_reqheight()), max(360, picker.winfo_screenheight() - 100))
+    picker.geometry(f"820x{height}")
+    tree.focus_set()
     if parent is None:
         picker.mainloop()
     else:

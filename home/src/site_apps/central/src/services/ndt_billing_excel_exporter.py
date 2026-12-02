@@ -5,14 +5,24 @@ from datetime import datetime
 from time import perf_counter
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-import win32com.client as win32
-from pywintypes import com_error
 
 from site_apps.central.src.data_sync import get_history_path
-from site_apps.central.src.services.billing_totals import grouped_supply_amount
+from site_apps.central.src.services.billing_contract_sheet import write_contract_sheet
+from site_apps.central.src.services.billing_print_layout import fit_billing_print_frame
+from site_apps.central.src.site_profile import get_active_profile
 
 
 def export_to_excel(self):
+    try:
+        import win32com.client as win32
+        from pywintypes import com_error
+    except ImportError:
+        messagebox.showerror(
+            "정식 기성청구 Excel 출력",
+            "정식 Excel 출력에는 현재 앱을 실행하는 Python 환경에 pywin32가 필요합니다.",
+        )
+        return
+
     target_records = []
     if not self.records:
         if not messagebox.askyesno("기록 없음", "출력할 작업 기록(금회 기성)이 없습니다. 계약 내역만 출력하시겠습니까?"):
@@ -29,7 +39,7 @@ def export_to_excel(self):
                     indices.append(int(tags[0]) if tags else self.tree.index(item))
                 except (ValueError, IndexError):
                     indices.append(self.tree.index(item))
-            target_records = [self.records[i] for i in indices if 0 <= i < len(self.records)]
+            target_records = [self.records[i] for i in sorted(set(indices)) if 0 <= i < len(self.records)]
         else:
             if not messagebox.askyesno("전체 출력", "선택된 항목이 없습니다. 전체 기록을 기성 청구 내역서로 출력하시겠습니까?"):
                 return
@@ -120,29 +130,29 @@ def export_to_excel(self):
         record_stage("Excel 시작 및 통합문서 준비")
 
         # --- 상단 기본 정보 ---
-        ws.Range("A1:O2").Merge()
+        ws.Range("A1:M2").Merge()
         ws.Range("A1").Value = f"제 {round_val} 회 비파괴검사기술용역 기성청구 내역서"
         ws.Range("A1").Font.Size = 20
         ws.Range("A1").Font.Bold = True
         ws.Range("A1").HorizontalAlignment = -4108
         ws.Range("A1").VerticalAlignment = -4108
 
-        ws.Range("A4:J4").Merge()
+        ws.Range("A4:H4").Merge()
         ws.Range("A4").Value = "공 사 명 :  2026년 중앙지사 열수송관 비파괴검사용역 단가계약"
         ws.Range("A4").Font.Bold = True
         ws.Range("A4").Font.Size = 14
         ws.Range("A4").HorizontalAlignment = -4131 # xlLeft
 
-        ws.Range("K4:L4").Merge()
-        ws.Range("K4").Value = "청구 기간 :"
-        ws.Range("K4").Font.Bold = True
-        ws.Range("K4").Font.Size = 11
-        ws.Range("K4").HorizontalAlignment = -4152 # xlRight
+        ws.Range("I4:J4").Merge()
+        ws.Range("I4").Value = "청구 기간 :"
+        ws.Range("I4").Font.Bold = True
+        ws.Range("I4").Font.Size = 11
+        ws.Range("I4").HorizontalAlignment = -4152 # xlRight
 
-        ws.Range("M4:O4").Merge()
-        ws.Range("M4").Value = global_period
-        ws.Range("M4").Font.Size = 11
-        ws.Range("M4").HorizontalAlignment = -4131 # xlLeft
+        ws.Range("K4:M4").Merge()
+        ws.Range("K4").Value = global_period
+        ws.Range("K4").Font.Size = 11
+        ws.Range("K4").HorizontalAlignment = -4131 # xlLeft
 
         # --- 기성 요약 테이블 ---
         ws.Cells(6, 1).Value = "공종"
@@ -155,7 +165,7 @@ def export_to_excel(self):
         ws.Cells(6, 5).Value = "단가"
         ws.Range(ws.Cells(6, 5), ws.Cells(7, 5)).Merge()
 
-        groups = ["계약", "전회까지기성", "금회기성", "누계기성", "잔액"]
+        groups = ["계약", "전회까지기성", "금회기성", "누계기성"]
         for idx, g_name in enumerate(groups):
             start_col = 6 + idx * 2
             ws.Cells(6, start_col).Value = g_name
@@ -163,7 +173,7 @@ def export_to_excel(self):
             ws.Cells(7, start_col).Value = "수량"
             ws.Cells(7, start_col + 1).Value = "금액"
 
-        for c in range(1, 16):
+        for c in range(1, 14):
             ws.Cells(6, c).Font.Bold = True
             ws.Cells(7, c).Font.Bold = True
             ws.Cells(6, c).HorizontalAlignment = -4108
@@ -196,9 +206,9 @@ def export_to_excel(self):
         for cat, k in [("장비손료", "equip"), ("안전관리비", "safety"), ("주재비 및 출장여비", "travel"), ("도서인쇄비", "print")]:
             if self.get_int(self.exp_vars[k]["budget"]) > 0 or self.get_int(self.exp_vars[k]["prev"]) > 0 or self.exp_vars[k]["curr"].get() > 0:
                 categories.append(cat)
-        categories.extend(["기타실비 소계", "엔지니어링 손해배상공제료", "공 급 가 액", "부가가치세", "합        계"])
+        categories.extend(["기타실비 소계", "엔지니어링 손해배상공제료", "계", "(조 정 금 액)", "공 급 가 액", "부가가치세", "합        계"])
 
-        ws.Range(ws.Cells(6, 1), ws.Cells(6 + len(categories) + 2, 15)).Borders.LineStyle = 1
+        ws.Range(ws.Cells(6, 1), ws.Cells(6 + len(categories) + 2, 13)).Borders.LineStyle = 1
 
         row = 8
         ws.Cells(row, 1).Value = "□ 비파괴검사용역비"
@@ -215,15 +225,15 @@ def export_to_excel(self):
         contract_item_no = 0
 
         for cat in categories:
-            c_qty, p_qty, cur_qty, tot_qty, rem_qty = "", "", "", "", ""
-            c_amt, p_amt, cur_amt, tot_amt, rem_amt = 0, 0, 0, 0, 0
+            c_qty, p_qty, cur_qty = "", "", ""
+            c_amt, p_amt, cur_amt = 0, 0, 0
 
-            if cat == "공 급 가 액":
+            if cat == "계":
                 c_amt = self.get_int(self.total_contract_var)
                 p_amt = self.get_int(self.total_prev_var)
                 cur_amt = sum(r["subtotal"] for r in target_records) + extra_items_total
                 total_row = row
-            elif cat in ["부가가치세", "합        계"]:
+            elif cat in ["(조 정 금 액)", "공 급 가 액", "부가가치세", "합        계"]:
                 pass
             elif cat == "기타실비 소계":
                 c_amt = sum(self.get_int(self.exp_vars[k]["budget"]) for k in ["equip", "safety", "travel", "print"])
@@ -261,17 +271,17 @@ def export_to_excel(self):
 
                 data_rows.append(row)
 
-            if cat in ["공 급 가 액", "부가가치세", "합        계", "기타실비 소계", "장비손료", "안전관리비", "주재비 및 출장여비", "도서인쇄비", "엔지니어링 손해배상공제료"]:
+            if cat in ["계", "(조 정 금 액)", "공 급 가 액", "부가가치세", "합        계", "기타실비 소계", "장비손료", "안전관리비", "주재비 및 출장여비", "도서인쇄비", "엔지니어링 손해배상공제료"]:
                 ws.Cells(row, 1).Value = cat
                 ws.Range(ws.Cells(row, 1), ws.Cells(row, 5)).Merge()
                 ws.Cells(row, 1).HorizontalAlignment = -4108
 
                 if cat == "합        계":
-                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 15)).Interior.Color = 10066329
-                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 15)).Font.Color = 16777215
-                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 15)).Font.Bold = True
-                elif cat in ["공 급 가 액", "기타실비 소계"]:
-                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 15)).Interior.Color = 15987699
+                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 13)).Interior.Color = 10066329
+                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 13)).Font.Color = 16777215
+                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 13)).Font.Bold = True
+                elif cat in ["계", "(조 정 금 액)", "공 급 가 액", "기타실비 소계"]:
+                    ws.Range(ws.Cells(row, 1), ws.Cells(row, 13)).Interior.Color = 15987699
                     ws.Cells(row, 1).Font.Bold = True
             else:
                 parts = cat.split('_')
@@ -313,7 +323,7 @@ def export_to_excel(self):
             num_fmt = '#,##0;-#,##0;"-"'
             float_fmt = '#,##0.0000;-#,##0.0000;"-"'
 
-            if cat == "공 급 가 액":
+            if cat == "계":
                 ws.Cells(row, 7).Value = c_amt
                 ws.Cells(row, 7).NumberFormat = num_fmt
                 ws.Cells(row, 7).Font.Bold = True
@@ -330,14 +340,20 @@ def export_to_excel(self):
                 ws.Cells(row, 13).NumberFormat = num_fmt
                 ws.Cells(row, 13).Font.Bold = True
 
-                ws.Cells(row, 15).Formula = f"=G{row}-M{row}"
-                ws.Cells(row, 15).NumberFormat = num_fmt
-                ws.Cells(row, 15).Font.Bold = True
 
-                for col in [6, 8, 10, 12, 14]:
+                for col in [6, 8, 10, 12]:
                     ws.Cells(row, col).Value = 0
                     ws.Cells(row, col).NumberFormat = num_fmt
 
+            elif cat == "(조 정 금 액)":
+                ws.Cells(row, 9).Formula = f"={self.get_int(self.total_prev_var)}-I{total_row}"
+                ws.Cells(row, 13).Formula = f"=I{row}+K{row}"
+                ws.Range(f"I{row}:M{row}").NumberFormat = num_fmt
+
+            elif cat == "공 급 가 액":
+                for col, letter in ((7, "G"), (9, "I"), (11, "K"), (13, "M")):
+                    ws.Cells(row, col).Formula = f"={letter}{total_row}+{letter}{total_row + 1}"
+                ws.Range(f"F{row}:M{row}").NumberFormat = num_fmt
                 self.supply_row = row
 
             elif cat == "부가가치세":
@@ -345,33 +361,32 @@ def export_to_excel(self):
                 ws.Cells(row, 9).Formula = f"=TRUNC(I{self.supply_row}*10%,0)"
                 ws.Cells(row, 11).Formula = f"=TRUNC(K{self.supply_row}*10%,0)"
                 ws.Cells(row, 13).Formula = f"=I{row}+K{row}"
-                ws.Cells(row, 15).Formula = f"=G{row}-M{row}"
-                for col in [7, 9, 11, 13, 15]: ws.Cells(row, col).NumberFormat = num_fmt
-                for col in [6, 8, 10, 12, 14]:
+                for col in [7, 9, 11, 13]: ws.Cells(row, col).NumberFormat = num_fmt
+                for col in [6, 8, 10, 12]:
                     ws.Cells(row, col).Value = 0
                     ws.Cells(row, col).NumberFormat = num_fmt
 
             elif cat == "합        계":
-                cols_idx = [7, 9, 11, 13, 15]
-                cols_let = ['G', 'I', 'K', 'M', 'O']
+                cols_idx = [7, 9, 11, 13]
+                cols_let = ['G', 'I', 'K', 'M']
                 for col, let in zip(cols_idx, cols_let):
                     ws.Cells(row, col).Formula = f"={let}{self.supply_row}+{let}{self.supply_row+1}"
                     ws.Cells(row, col).NumberFormat = num_fmt
                     ws.Cells(row, col).Font.Bold = True
-                for col in [6, 8, 10, 12, 14]:
+                for col in [6, 8, 10, 12]:
                     ws.Cells(row, col).Value = 0
                     ws.Cells(row, col).NumberFormat = num_fmt
             elif cat == "기타실비 소계":
                 if extra_rows:
-                    for col, l in zip([7, 9, 11, 13, 15], ['G', 'I', 'K', 'M', 'O']):
+                    for col, l in zip([7, 9, 11, 13], ['G', 'I', 'K', 'M']):
                         ws.Cells(row, col).Formula = f"=SUM({l}{extra_rows[0]}:{l}{extra_rows[-1]})"
                         ws.Cells(row, col).NumberFormat = num_fmt
                         ws.Cells(row, col).Font.Bold = True
                 else:
-                    for col in [7, 9, 11, 13, 15]:
+                    for col in [7, 9, 11, 13]:
                         ws.Cells(row, col).Value = 0
                         ws.Cells(row, col).NumberFormat = num_fmt
-                for col in [6, 8, 10, 12, 14]:
+                for col in [6, 8, 10, 12]:
                     ws.Cells(row, col).Value = 0
                     ws.Cells(row, col).NumberFormat = num_fmt
 
@@ -380,10 +395,9 @@ def export_to_excel(self):
                 ws.Cells(row, 9).Value = p_amt
                 ws.Cells(row, 11).Value = cur_amt
                 ws.Cells(row, 13).Formula = f"=I{row}+K{row}"
-                ws.Cells(row, 15).Formula = f"=G{row}-M{row}"
-                for col in [7, 9, 11, 13, 15]:
+                for col in [7, 9, 11, 13]:
                     ws.Cells(row, col).NumberFormat = num_fmt
-                for col in [6, 8, 10, 12, 14]:
+                for col in [6, 8, 10, 12]:
                     ws.Cells(row, col).Value = 0
                     ws.Cells(row, col).NumberFormat = num_fmt
 
@@ -392,6 +406,7 @@ def export_to_excel(self):
                 fmt_qty = float_fmt if is_float else num_fmt
 
                 ws.Cells(row, 6).Value = round(float(c_qty), 4) if c_qty else 0
+                ws.Cells(row, 6).NumberFormat = num_fmt
                 ws.Cells(row, 7).Formula = f"=TRUNC(F{row}*E{row})"
 
                 ws.Cells(row, 8).Value = round(float(p_qty), 4) if p_qty else 0
@@ -403,16 +418,14 @@ def export_to_excel(self):
                 ws.Cells(row, 12).Formula = f"=H{row}+J{row}"
                 ws.Cells(row, 13).Formula = f"=I{row}+K{row}"
 
-                ws.Cells(row, 14).Formula = f"=F{row}-L{row}"
-                ws.Cells(row, 15).Formula = f"=G{row}-M{row}"
 
-                for col in [6, 8, 10, 12, 14]: ws.Cells(row, col).NumberFormat = fmt_qty
-                for col in [7, 9, 11, 13, 15]: ws.Cells(row, col).NumberFormat = num_fmt
+                for col in [8, 10, 12]: ws.Cells(row, col).NumberFormat = fmt_qty
+                for col in [7, 9, 11, 13]: ws.Cells(row, col).NumberFormat = num_fmt
 
             row += 1
 
         # 전체 행 높이 일괄 적용 (A4 가로 1장에 위아래 여백 없이 시원하게 꽉 차도록 최적 배정)
-        ws.Rows(1).RowHeight = 22 # 제목 윗부분 (A1:O2 병합)
+        ws.Rows(1).RowHeight = 22 # 제목 윗부분 (A1:M2 병합)
         ws.Rows(2).RowHeight = 22 # 제목 아랫부분
         ws.Rows(3).RowHeight = 8  # 공백
         ws.Rows(4).RowHeight = 24 # 서브 타이틀 (공사명 및 청구기간)
@@ -488,28 +501,6 @@ def export_to_excel(self):
 
         # (세부 내역에는 실비 정산 및 부가세 항목 생략 - 갑지 및 기성내역서에만 포함)
 
-        # --- 내역서 페이지 여백 및 A4 1장 맞춤 설정 ---
-        try:
-            excel.PrintCommunication = False
-        except Exception:
-            pass
-        ws.PageSetup.PrintArea = f"$A$1:$O${row - 1}"
-        ws.PageSetup.PaperSize = 9  # xlPaperA4
-        ws.PageSetup.Orientation = 2 # xlLandscape
-        ws.PageSetup.Zoom = False
-        ws.PageSetup.FitToPagesWide = 1
-        ws.PageSetup.FitToPagesTall = 1
-        ws.PageSetup.LeftMargin = 20
-        ws.PageSetup.RightMargin = 20
-        ws.PageSetup.TopMargin = 20
-        ws.PageSetup.BottomMargin = 20
-        ws.PageSetup.CenterHorizontally = True # 페이지 가로 가운데 정렬
-        ws.PageSetup.CenterVertically = True
-        try:
-            excel.PrintCommunication = True
-        except Exception:
-            pass
-
         # --- 열 너비 최적화: 공종 글자 잘림 방지 및 A4 가로 꽉 찬 배율 확보 ---
         ws.Columns(1).ColumnWidth = 27 # 공종 ("위상배열초음파검사(PAUT)" 완벽 표시)
         ws.Columns(1).ShrinkToFit = True
@@ -518,236 +509,108 @@ def export_to_excel(self):
         ws.Columns(4).ColumnWidth = 5   # 단위
         ws.Columns(5).ColumnWidth = 11  # 단가
 
-        # 수량 열(F, H, J, L, N)과 금액 열(G, I, K, M, O)
-        for c in [6, 8, 10, 12, 14]:
+        # 수량 열(F, H, J, L)과 금액 열(G, I, K, M)
+        for c in [6, 8, 10, 12]:
             ws.Columns(c).ColumnWidth = 8.8 # 수량
-        for c in [7, 9, 11, 13, 15]:
+        for c in [7, 9, 11, 13]:
             ws.Columns(c).ColumnWidth = 12.0 # 금액
 
-        billing_last_row = row - 1
 
         freeze_header(ws, 7)
 
         # 셀 내부 글자 잘림 원천 차단 (셀 크기 맞춤)
-        ws.Range(f"A6:O{row-1}").ShrinkToFit = True
+        ws.Range(f"A6:M{row-1}").ShrinkToFit = True
 
         # 표 외곽 테두리선 굵게 적용 (청구서 갑지와 동일한 완성도)
-        tbl_box = ws.Range(f"A6:O{row-1}")
+        tbl_box = ws.Range(f"A6:M{row-1}")
         for edge in (7, 8, 9, 10): # xlEdgeLeft, xlEdgeTop, xlEdgeBottom, xlEdgeRight
             tbl_box.Borders(edge).LineStyle = 1
-            tbl_box.Borders(edge).Weight = 3
+            tbl_box.Borders(edge).Weight = -4138  # xlMedium
+        fit_billing_print_frame(ws, f"M{row - 1}", spacer_row=4)
         # --- 표지 (청구서 갑지) 생성 ---
         record_stage("기성청구내역서 작성")
         ws_cover = wb.Sheets.Add(ws)
-        ws_cover.Name = "청구서(갑지)"
 
-        # --- 페이지 가로 모드 및 여백 설정 ---
-        try:
-            excel.PrintCommunication = False
-        except Exception:
-            pass
-        ws_cover.PageSetup.PaperSize = 9  # xlPaperA4
-        ws_cover.PageSetup.Orientation = 2 # xlLandscape
-        ws_cover.PageSetup.LeftMargin = 20
-        ws_cover.PageSetup.RightMargin = 20
-        ws_cover.PageSetup.TopMargin = 20
-        ws_cover.PageSetup.BottomMargin = 20
-        ws_cover.PageSetup.CenterHorizontally = True
-        ws_cover.PageSetup.CenterVertically = True
-        ws_cover.PageSetup.Zoom = False
-        ws_cover.PageSetup.FitToPagesWide = 1
-        ws_cover.PageSetup.FitToPagesTall = 1
-        try:
-            excel.PrintCommunication = True
-        except Exception:
-            pass
+        if get_active_profile().is_central:
+            contract_sheet = wb.Sheets.Add(ws)
+            write_contract_sheet(contract_sheet)
 
-        # --- 제목 ---
-        ws_cover.Range("A2:D5").Merge()
-        ws_cover.Range("A2").Value = "청 구 서"
-        ws_cover.Range("A2").Font.Size = 36
-        ws_cover.Range("A2").Font.Bold = True
-        ws_cover.Range("A2").HorizontalAlignment = -4108
-        ws_cover.Range("A2").VerticalAlignment = -4108
+        ws_cover.Name = "갑지"
+        ws_cover.Range("B2:G2").Merge()
+        ws_cover.Range("B2").Value = "용 역 명 : 2026년 중앙지사 열수송관공사 비파괴검사용역 단가계약"
+        ws_cover.Range("B3:G3").Merge()
+        ws_cover.Range("B3").Value = f"제 {round_val}회 기성내역서"
+        for title_row, font_size in ((2, 16), (3, 26)):
+            title_line = ws_cover.Range(f"B{title_row}:G{title_row}")
+            title_line.Font.Bold = True
+            title_line.Font.Size = font_size
+            title_line.HorizontalAlignment = -4108
+            title_line.VerticalAlignment = -4108
+        title_box = ws_cover.Range("B2:G3")
+        title_box.Interior.Color = 0xF4E8DA
+        for edge in (7, 8, 9, 10):
+            title_box.Borders(edge).LineStyle = 1
 
-        # --- 결재란 (우측 상단) ---
-        ws_cover.Range("E2").Value = "담 당"
-        ws_cover.Range("F2").Value = "검 토"
-        ws_cover.Range("G2").Value = "승 인"
+        for cover_row, label, value in (
+            (5, "1. 용 역 명", "2026년 중앙지사 열수송관공사 비파괴검사용역 단가계약"),
+            (6, "2. 계 약 기 간", "2026년 08월 05일 ~ 2027년 08월 05일"),
+            (7, "3. 준 공 일", "2027년 08월 05일"),
+            (8, "4. 계 약 상 대 자", "서울검사㈜"),
+        ):
+            ws_cover.Range(f"C{cover_row}:G{cover_row}").Merge()
+            ws_cover.Cells(cover_row, 2).Value = label
+            ws_cover.Cells(cover_row, 3).Value = value
 
-        for col_name in ["E", "F", "G"]:
-            cell = ws_cover.Range(f"{col_name}2")
-            cell.HorizontalAlignment = -4108
-            cell.VerticalAlignment = -4108
-            cell.Interior.Color = 15132390
-            cell.Borders.LineStyle = 1
-            cell.Font.Bold = True
+        for cover_row, label, formula in (
+            (9, "5. 계 약 금 액", "=C17"),
+            (10, "6. 금회기성금액", "=E17"),
+            (11, "7. 누계기성금액", "=F17"),
+            (12, "8. 공 정 율", "=IF(C9=0,0,C11/C9)"),
+        ):
+            ws_cover.Cells(cover_row, 2).Value = label
+            ws_cover.Cells(cover_row, 3).Formula = formula
+        ws_cover.Range("C9:C11").NumberFormat = '"₩" #,##0;"₩" -#,##0;"₩" "-"'
+        ws_cover.Range("C9:C11").ShrinkToFit = True
+        ws_cover.Range("E9:E11").Value = [("(부가세 포함)",)] * 3
+        ws_cover.Range("C12").NumberFormat = "0%"
+        ws_cover.Range("C12").HorizontalAlignment = -4108
 
-            sig_range = ws_cover.Range(f"{col_name}3:{col_name}5")
-            sig_range.Merge()
-            sig_range.Borders.LineStyle = 1
-
-        ws_cover.Range("A7:B7").Merge()
-        ws_cover.Range("A7").Value = "건 명 :"
-        ws_cover.Range("A7").Font.Size = 18
-        ws_cover.Range("A7").Font.Bold = True
-        ws_cover.Range("A7").HorizontalAlignment = -4152 # xlRight
-
-        ws_cover.Range("C7:G7").Merge()
-        ws_cover.Range("C7").Value = f"제{round_val}회 비파괴검사기술용역 기성청구"
-        ws_cover.Range("C7").Font.Size = 18
-        ws_cover.Range("C7").Font.Bold = True
-
-        ws_cover.Range("A9:B9").Merge()
-        ws_cover.Range("A9").Value = "청구금액 :"
-        ws_cover.Range("A9").Font.Size = 20
-        ws_cover.Range("A9").Font.Bold = True
-        ws_cover.Range("A9").HorizontalAlignment = -4152 # xlRight
-
-        ws_cover.Range("C9:G9").Merge()
-
-        # [FIX] 내역서의 '단수 조정(Fraction Adjustment)' 로직과 동일하게 total_sub 재계산
-        total_sub = grouped_supply_amount(target_records, self.contract_vars)
-
-        grand_total = total_sub + extra_items_total
-        vat = int(grand_total * 0.1)
-        grand_total_with_vat = grand_total + vat
-        ws_cover.Range("C9").Value = f"일금 {grand_total_with_vat:,}원정 (VAT포함)"
-        ws_cover.Range("C9").Font.Bold = True
-        ws_cover.Range("C9").Font.Size = 20
-
-        # --- 공사명 (row 11) ---
-        def _cover_row(row, label, value, label_size=16, val_size=16):
-            ws_cover.Range(f"A{row}:B{row}").Merge()
-            ws_cover.Range(f"A{row}").Value = label
-            ws_cover.Range(f"A{row}").Font.Size = label_size
-            ws_cover.Range(f"A{row}").Font.Bold = True
-            ws_cover.Range(f"A{row}").HorizontalAlignment = -4108 # xlCenter
-            ws_cover.Range(f"A{row}").VerticalAlignment = -4108
-            ws_cover.Range(f"A{row}").Interior.Color = 15132390
-            ws_cover.Range(f"C{row}:G{row}").Merge()
-            ws_cover.Range(f"C{row}").Value = " " + value # Add slight padding
-            ws_cover.Range(f"C{row}").Font.Size = val_size
-            ws_cover.Range(f"C{row}").HorizontalAlignment = -4131 # xlLeft
-            ws_cover.Range(f"C{row}").VerticalAlignment = -4108
-            for c_idx in range(1, 8):
-                ws_cover.Cells(row, c_idx).Borders.LineStyle = 1
-            ws_cover.Rows(row).RowHeight = 30
-
-        _cover_row(11, "공 사 명", "2026년 중앙지사 열수송관 비파괴검사용역 단가계약")
-        _cover_row(12, "계 약 기 간", "2026.08.05 ~ 2027.08.05")
-
-        # --- 5단계 자금 흐름 표 ---
-        c_sup = self.get_int(self.total_contract_var)
-        c_vat = int(c_sup * 0.1)
-        c_tot = c_sup + c_vat
-
-        p_sup = self.get_int(self.total_prev_var)
-        p_vat = int(p_sup * 0.1)
-        p_tot = p_sup + p_vat
-
-        cur_sup = grand_total
-        cur_vat = vat
-        cur_tot = grand_total_with_vat
-
-        cum_sup = p_sup + cur_sup
-        cum_vat = p_vat + cur_vat
-        cum_tot = p_tot + cur_tot
-
-        rem_sup = c_sup - cum_sup
-        rem_vat = c_vat - cum_vat
-        rem_tot = c_tot - cum_tot
-
-        table_start = 14
-        table_headers = ["계약금액", "전회누계", "금회청구", "총누계", "잔여금액"]
-
-        ws_cover.Range(f"A{table_start}:B{table_start}").Merge()
-        ws_cover.Range(f"A{table_start}").Value = "구 분"
-        ws_cover.Range(f"C{table_start}:G{table_start}").Value = [table_headers]
-        cell = ws_cover.Range(f"A{table_start}:G{table_start}")
-        cell.Font.Bold = True
-        cell.Font.Size = 14
-        cell.HorizontalAlignment = -4108
-        cell.VerticalAlignment = -4108
-        cell.Interior.Color = 10066329
-        cell.Font.Color = 16777215
-        cell.Borders.LineStyle = 1
-        ws_cover.Rows(table_start).RowHeight = 28
-
-        rows_data = [
-            ("공급가액", [c_sup, p_sup, cur_sup, cum_sup, rem_sup]),
-            ("부가가치세", [c_vat, p_vat, cur_vat, cum_vat, rem_vat]),
-            ("합     계", [c_tot, p_tot, cur_tot, cum_tot, rem_tot])
+        ws_cover.Range("B14:G14").Value = [
+            ("구 분", "계약금액", "전회기성금액", "금회기성금액", "누계기성금액", "비 고")
         ]
+        for offset, label in enumerate(("공 급 가 액", "부   가   세", "합        계")):
+            cover_row = 15 + offset
+            source_row = self.supply_row + offset
+            ws_cover.Cells(cover_row, 2).Value = label
+            for col, letter in enumerate(("I", "K", "M"), start=4):
+                ws_cover.Cells(cover_row, col).Formula = f"='기성청구내역서'!{letter}{source_row}"
+            ws_cover.Cells(cover_row, 3).Formula = f"='계약내역서'!K{32 + offset}"
+        ws_cover.Range("G15").Formula = (
+            f'=IF(C15=\'기성청구내역서\'!G{self.supply_row},"","계약금액 확인")'
+        )
+        ws_cover.Range("C15:F17").NumberFormat = num_fmt
+        cover_table = ws_cover.Range("B14:G17")
+        cover_table.Borders.LineStyle = 1
+        for edge in (7, 8, 9, 10):
+            cover_table.Borders(edge).Weight = -4138  # xlMedium
+        ws_cover.Range("B14:G14").Font.Bold = True
+        ws_cover.Range("B17:G17").Font.Bold = True
+        ws_cover.Range("B14:G14").Interior.Color = 0xEAEAEA
+        ws_cover.Range("G14").Interior.Color = 0xD9EFDF
+        ws_cover.Range("B14:G14").HorizontalAlignment = -4108
+        ws_cover.Range("B15:B17").HorizontalAlignment = -4108
+        ws_cover.Range("B5:G17").VerticalAlignment = -4108
+        ws_cover.Columns("B:G").ColumnWidth = 21
+        ws_cover.Columns("A:A").ColumnWidth = 3
+        ws_cover.Columns("H:H").ColumnWidth = 3
+        ws_cover.Rows("1:18").RowHeight = 29
+        ws_cover.Rows(1).RowHeight = 18
+        ws_cover.Rows(3).RowHeight = 38
+        ws_cover.Rows(4).RowHeight = 16
+        ws_cover.Rows(13).RowHeight = 20
+        ws_cover.Rows(18).RowHeight = 18
 
-        for r_idx, (label, vals) in enumerate(rows_data):
-            row_idx = table_start + 1 + r_idx
-            ws_cover.Range(f"A{row_idx}:B{row_idx}").Merge()
-            cell_lbl = ws_cover.Range(f"A{row_idx}")
-            cell_lbl.Value = label
-            cell_lbl.Font.Bold = True
-            cell_lbl.Font.Size = 14
-            cell_lbl.HorizontalAlignment = -4108
-            cell_lbl.VerticalAlignment = -4108
-            cell_lbl.Interior.Color = 15132390
-            for col_i in [1, 2]: ws_cover.Cells(row_idx, col_i).Borders.LineStyle = 1
-
-            value_range = ws_cover.Range(f"C{row_idx}:G{row_idx}")
-            value_range.Value = [[f"{v:,}" for v in vals]]
-            value_range.Font.Size = 14
-            value_range.HorizontalAlignment = -4152
-            value_range.VerticalAlignment = -4108
-            value_range.Borders.LineStyle = 1
-            ws_cover.Rows(row_idx).RowHeight = 28
-
-        ws_cover.Range("A21:G21").Merge()
-        ws_cover.Range("A21").Value = "위와 같이 기성대금을 청구합니다."
-        ws_cover.Range("A21").Font.Size = 16
-        ws_cover.Range("A21").HorizontalAlignment = -4108
-
-        ws_cover.Range("A26:G26").Merge()
-        ws_cover.Range("A26").Value = f"{datetime.now().strftime('%Y년 %m월 %d일')}"
-        ws_cover.Range("A26").Font.Size = 16
-        ws_cover.Range("A26").HorizontalAlignment = -4108
-
-        ws_cover.Range("A29:G29").Merge()
-        ws_cover.Range("A29").Value = "청구인 : 서울검사(주) (인)"
-        ws_cover.Range("A29").Font.Size = 18
-        ws_cover.Range("A29").Font.Bold = True
-        ws_cover.Range("A29").HorizontalAlignment = -4108 # xlCenter
-
-        ws_cover.Range("A32:G32").Merge()
-        ws_cover.Range("A32").Value = "한국지역난방공사 중앙지사 귀하"
-        ws_cover.Range("A32").Font.Size = 22
-        ws_cover.Range("A32").Font.Bold = True
-        ws_cover.Range("A32").HorizontalAlignment = -4108 # xlCenter
-
-        ws_cover.Columns(1).ColumnWidth = 20
-        ws_cover.Columns(2).ColumnWidth = 20
-        ws_cover.Columns(3).ColumnWidth = 26
-        ws_cover.Columns(4).ColumnWidth = 26
-        ws_cover.Columns(5).ColumnWidth = 26
-        ws_cover.Columns(6).ColumnWidth = 26
-        ws_cover.Columns(7).ColumnWidth = 26
-
-        # --- 전체 외곽선 (A1 ~ G33) 굵게 설정 ---
-        outer_range = ws_cover.Range("A1:G33")
-        # Match the cover's proportions at the same printed width.
-        try:
-            detail_width = ws.Range(f"A1:O{billing_last_row}").Width
-            cover_ratio = outer_range.Height / outer_range.Width
-            a4_print_ratio = (595 - 40) / (842 - 40)
-            target_height = detail_width * min(cover_ratio, a4_print_ratio * 0.97)
-            header_height = ws.Range("A1:O7").Height
-            data_rows = billing_last_row - 7
-            if data_rows > 0:
-                data_height = max(14.0, min(40.0, (target_height - header_height) / data_rows))
-                ws.Rows(f"8:{billing_last_row}").RowHeight = data_height
-        except com_error as error:
-            print(f"내역서 행 높이 조정 실패: {error}")
-        for edge in (7, 8, 9, 10): # xlEdgeLeft, xlEdgeTop, xlEdgeBottom, xlEdgeRight
-            outer_range.Borders(edge).LineStyle = 1
-            outer_range.Borders(edge).Weight = 4 # xlThick
+        fit_billing_print_frame(ws_cover, "H18", spacer_row=13)
 
         # --- 업체별 기성요약 시트 생성 ---
         record_stage("청구서 표지 작성")
@@ -786,7 +649,7 @@ def export_to_excel(self):
                     f"{error}"
                 )
 
-        from site_apps.central.src.services.billing_summary import build_company_summaries
+        from site_apps.central.src.services.billing_summary import build_company_summaries, iter_summary_groups
         company_summaries = build_company_summaries(target_records, history_data, self.contract_vars)
 
         # One common header remains visible while company bands scroll.
@@ -805,6 +668,7 @@ def export_to_excel(self):
             cat: idx for idx, cat in enumerate(contract_category_order, start=1)
         }
         company_subtotal_rows = []
+        applied_rows = []
         companies = sorted(company_summaries) or ["미지정"]
 
         for comp in companies:
@@ -817,13 +681,7 @@ def export_to_excel(self):
 
             start_data_row = sum_row
 
-            # [FIX] 정렬: 규격(검사방법) -> 섹션 -> 라인번호 (검사 방법별로 그룹화)
-            sorted_keys = sorted(work_summary.keys(), key=lambda x: (x[2], x[0], x[1]))
-
-            from itertools import groupby
-            for unit_val, keys_group in groupby(sorted_keys, key=lambda x: x[3]):
-                keys_group = list(keys_group)
-
+            for unit_val, keys_group in iter_summary_groups(work_summary):
                 start_data_row = sum_row
                 summary_rows_batch = []
                 for key in keys_group:
@@ -890,20 +748,34 @@ def export_to_excel(self):
 
                 company_subtotal_rows.append(sum_row)
                 sum_row += 1
+                applied_rng = ws_summary.Range(f"A{sum_row}:G{sum_row}")
+                ws_summary.Range(f"A{sum_row}:F{sum_row}").Merge()
+                ws_summary.Cells(sum_row, 1).Value = "적 용"
+                ws_summary.Cells(sum_row, 7).Formula = f"=TRUNC(G{sum_row - 1},-3)"
+                ws_summary.Cells(sum_row, 7).NumberFormat = num_fmt
+                applied_rng.Font.Bold = True
+                applied_rng.Borders.LineStyle = 1
+                applied_rows.append(sum_row)
+                sum_row += 1
 
             sum_row += 2
 
         # --- 전체 공급가액 / 부가가치세 / 합계 ---
-        supply_row = sum_row
-        vat_row = sum_row + 1
-        grand_total_row = sum_row + 2
+        unadjusted_row = sum_row
+        adjustment_row = sum_row + 1
+        supply_row = sum_row + 2
+        vat_row = sum_row + 3
+        grand_total_row = sum_row + 4
 
-        supply_formula = (
+        unadjusted_formula = (
             "=" + "+".join(f"G{row_no}" for row_no in company_subtotal_rows)
             if company_subtotal_rows else "=0"
         )
+        applied_formula = "=" + ("+".join(f"G{row_no}" for row_no in applied_rows) or "0")
         total_rows = [
-            (supply_row, "공 급 가 액", supply_formula),
+            (unadjusted_row, "계", unadjusted_formula),
+            (adjustment_row, "조정금액", f"=G{supply_row}-G{unadjusted_row}"),
+            (supply_row, "공 급 가 액", applied_formula),
             (vat_row, "부가가치세", f"=TRUNC(G{supply_row}*10%,0)"),
             (grand_total_row, "합        계", f"=G{supply_row}+G{vat_row}"),
         ]
@@ -921,6 +793,8 @@ def export_to_excel(self):
             for col in range(1, 8):
                 ws_summary.Cells(total_summary_row, col).Borders.LineStyle = 1
             ws_summary.Rows(total_summary_row).RowHeight = 26
+
+        ws.Cells(total_row + 1, 11).Formula = f"='업체별 기성요약'!G{adjustment_row}"
 
         # VAT 포함 최종 합계 행을 기존 총합계 강조 형식으로 표시한다.
         for col in range(1, 8):

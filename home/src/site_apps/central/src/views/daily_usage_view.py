@@ -752,10 +752,11 @@ def setup_daily_usage_tab_impl(self):
                 self.root, self.ndt_rt_procedure_length_var.get(),
                 self.ndt_rt_weld_length_var.get() if straight else '',
                 '' if straight else self.ndt_rt_arrangement_var.get(),
-                profile=self.site_profile if straight else None,
+                profile=self.site_profile,
+                straight=straight,
             )
 
-        ttk.Button(weld_fields, text='KS·ASME 촬영계획 검토', command=review_rt_plan).pack(side='right', padx=4)
+        ttk.Button(weld_fields, text='RT 검사방법 검토', command=review_rt_plan).pack(side='right', padx=4)
         film_fields = ttk.Frame(row2)
         ttk.Label(film_fields, text="RT 필름:").pack(side='left')
         ttk.Combobox(film_fields, textvariable=self.ndt_rt_film_var, width=8,
@@ -782,8 +783,10 @@ def setup_daily_usage_tab_impl(self):
                 arrangement_fields.pack(side='left', padx=(8, 0))
                 if not pipe_fields.winfo_manager():
                     pipe_fields.pack(side='left', before=row2.pack_slaves()[0])
-            ori_count_label.configure(text="[ORI] 용접선 수:" if straight else "[ORI] 조인트:")
-            rep_count_label.configure(text="  [REP] 용접선 수:" if straight else "  [REP] 조인트:")
+            ori_count_label.configure(text="[ORI] 용접선 수:" if straight else "[ORI] 조인트 수:")
+            rep_count_label.configure(text="[REP] 대상 용접선 수:" if straight else "[REP] 대상 조인트 수:" if is_rt else "[REP] 조인트:")
+            ori_qty_label.configure(text=" 최초 촬영(매):" if is_rt else " 물량:")
+            rep_qty_label.configure(text=" 실제 재촬영(매):" if is_rt else " 물량:")
             if is_rt and (straight or (pipe in lengths and supports_long_rt_film(pipe))):
                 film_fields.pack(side='left', padx=(5, 0))
             else:
@@ -828,11 +831,13 @@ def setup_daily_usage_tab_impl(self):
 
     ori_count_label.pack(side='left')
     ttk.Entry(row3, textvariable=self.ndt_ori_joint_var, width=5).pack(side='left', padx=2)
-    ttk.Label(row3, text=" 물량:").pack(side='left', padx=(0,0))
+    ori_qty_label = ttk.Label(row3, text=" 물량:")
+    ori_qty_label.pack(side='left')
     ttk.Entry(row3, textvariable=self.ndt_ori_qty_var, width=5).pack(side='left', padx=2)
     rep_count_label.pack(side='left', padx=(5,0))
     ttk.Entry(row3, textvariable=self.ndt_rep_joint_var, width=5).pack(side='left', padx=2)
-    ttk.Label(row3, text=" 물량:").pack(side='left', padx=(0,0))
+    rep_qty_label = ttk.Label(row3, text=" 물량:")
+    rep_qty_label.pack(side='left')
     ttk.Entry(row3, textvariable=self.ndt_rep_qty_var, width=5).pack(side='left', padx=2)
     
     row4 = ttk.Frame(self.ndt_calc_frame)
@@ -843,9 +848,12 @@ def setup_daily_usage_tab_impl(self):
 
     row5 = ttk.Frame(self.ndt_calc_frame)
     row5.pack(fill='x', pady=3)
+    ttk.Button(
+        row5, text="검사정보 확인", command=lambda: self.daily_entry_notebook.select(0),
+        padding=(10, 4),
+    ).pack(side='right', padx=5)
     self.lbl_ndt_calc_result = ttk.Label(row5, text="", font=('Malgun Gothic', 9, 'bold'), foreground="#047857")
-    self.lbl_ndt_calc_result.pack(side='left', padx=5)
-    ttk.Button(row5, text="👉 검사정보 확인", command=lambda: self.daily_entry_notebook.select(0), width=14).pack(side='right', padx=5)
+    self.lbl_ndt_calc_result.pack(side='left', fill='x', expand=True, padx=5)
 
     def _calculate_ndt_fee():
         try:
@@ -918,7 +926,7 @@ def setup_daily_usage_tab_impl(self):
                                 getattr(self, 'ndt_ori_qty_var').set(f"{j * length:g}" if ndt_type == 'RT' else f"{j * length:.4f}")
                             except ValueError: pass
                         rep_str = getattr(self, 'ndt_rep_joint_var').get().strip().replace(',', '')
-                        if rep_str:
+                        if rep_str and not (is_smb and ndt_type == 'RT'):
                             try:
                                 j = float(rep_str)
                                 total_joints += j
@@ -1560,9 +1568,9 @@ def setup_daily_usage_tab_impl(self):
         inspection_type = getattr(
             self, 'ndt_inspection_type_var', tk.StringVar(value='ORI')
         ).get().strip().upper()
-        if inspection_type == 'REP':
+        if inspection_type == 'REP' and not (is_smb and self.cb_daily_test_method.get().strip().upper() == 'RT'):
             self.ndt_rep_qty_var.set(quantity)
-        else:
+        elif inspection_type != 'REP':
             self.ndt_ori_qty_var.set(quantity)
         self.update_daily_test_fee_calc()
         

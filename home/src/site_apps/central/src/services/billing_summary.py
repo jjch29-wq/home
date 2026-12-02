@@ -7,6 +7,23 @@ from site_apps.central.src.services.billing_totals import grouped_billing_totals
 from site_apps.central.src.rt_quantities import corrected_rt_history, rt_counts
 
 
+def iter_summary_groups(work_summary):
+    from itertools import groupby
+
+    keys = sorted(work_summary, key=lambda key: (key[2], key[0], key[1]))
+    return groupby(keys, key=lambda key: key[3])
+
+
+def applied_inspection_supply(company_summaries):
+    total = 0
+    for work_summary in company_summaries.values():
+        for _unit, keys in iter_summary_groups(work_summary):
+            subtotal = sum(work_summary[key]["calculated_amt"] for key in keys)
+            applied = abs(subtotal) // 1000 * 1000
+            total += -applied if subtotal < 0 else applied
+    return total
+
+
 def build_company_summaries(records, history, contracts):
     """Use billing quantities as the budget; history supplies attribution only."""
     history = corrected_rt_history(history)
