@@ -423,8 +423,67 @@ def _font(size: int = 14, bold: bool = False):
     return ImageFont.load_default()
 
 
+WEDGE_HEIGHT_MM = 46.3  # Approximate profile traced from the reference image.
+WEDGE_REAR_TO_MARK_MM = 44.01
+WEDGE_MARK_TO_EXIT_MM = 4.8
+WEDGE_EXIT_TO_TOE_MM = 20.6
+
+
+def beam_diagram_scale(settings: ScanSettings, plate_width: float, available_height: float):
+    thickness = settings.thickness_mm
+    bevel = thickness * math.tan(math.radians(settings.bevel_angle_deg))
+    max_index = max(
+        (index for aperture in settings.apertures for side in (-1, 1)
+         for index in aperture.index_values_for_side(side)),
+        default=0,
+    )
+    max_leg = thickness * math.tan(math.radians(settings.max_angle_deg))
+    wedge_extent = WEDGE_REAR_TO_MARK_MM + WEDGE_MARK_TO_EXIT_MM
+    half_span = max(bevel + max_index + wedge_extent, max_leg) + 8
+    return min(plate_width / (2 * half_span), available_height / (WEDGE_HEIGHT_MM + thickness)), bevel
+
+
+def upper_wedge_outline(exit_x: float, top: float, side: int, scale: float):
+    """상면 출사점을 기준으로 주사 방향에 맞춘 웨지 개략 외형."""
+    rear = WEDGE_REAR_TO_MARK_MM + WEDGE_MARK_TO_EXIT_MM
+    return [
+        (exit_x - side * offset * scale, top - height * scale)
+        for offset, height in (
+            (rear, 0), (rear, WEDGE_HEIGHT_MM),
+            (rear - 13.1, WEDGE_HEIGHT_MM), (-WEDGE_EXIT_TO_TOE_MM, 0),
+        )
+    ]
+
+
+def wedge_dimension_marks(rear_x: float, exit_x: float, top: float, side: int, scale: float):
+    mark_x = exit_x - side * WEDGE_MARK_TO_EXIT_MM * scale
+    line_y = top - 5
+    lines = [(x, top, x, top - 11) for x in (rear_x, mark_x, exit_x)]
+    labels = []
+    for start, end, value in (
+        (rear_x, mark_x, WEDGE_REAR_TO_MARK_MM),
+        (mark_x, exit_x, WEDGE_MARK_TO_EXIT_MM),
+    ):
+        lines.append((start, line_y, end, line_y))
+        labels.append(((start + end) / 2, f"{value:g}"))
+    return lines, labels
+
+
+def upper_beam_segments(settings: ScanSettings, side: int, exit_x: float,
+                        top: float, bottom: float, edge_x: float):
+    """상면 출사점에서 판재 경계까지 각도별 직접입사선을 반환한다."""
+    steps = round((settings.max_angle_deg - settings.min_angle_deg) / settings.angle_step_deg)
+    for step in range(steps + 1):
+        angle = settings.min_angle_deg + step * settings.angle_step_deg
+        if step == steps and steps:
+            angle = settings.max_angle_deg
+        slope = math.tan(math.radians(angle))
+        depth = min(bottom - top, abs(edge_x - exit_x) / slope)
+        yield exit_x, top, exit_x - side * depth * slope, top + depth
+
+
 def make_beam_diagram(settings: ScanSettings, output_path: str, width=1120, height=360) -> None:
-    """입력값을 기반으로 개략적인 양측 주사/반사 경로 그림을 만든다."""
+    """입력값을 기반으로 상면 탐촉자의 직접입사 개략도를 만든다."""
     settings.validate()
     image = Image.new("RGB", (width, height), "white")
     draw = ImageDraw.Draw(image)
@@ -432,18 +491,15 @@ def make_beam_diagram(settings: ScanSettings, output_path: str, width=1120, heig
     small = _font(12)
 
     left, right = 70, width - 70
-    # Keep the drawing vertically compact.  The previous large blank band above
-    # the plate pushed the lower beam paths outside Excel's printable image area
-    # for some printer/PDF drivers.
-    top, bottom = 110, 270
+    scale, bevel_mm = beam_diagram_scale(settings, right - left, height - 130)
+    top = 82 + WEDGE_HEIGHT_MM * scale
+    bottom = top + settings.thickness_mm * scale
     center = (left + right) / 2
-    plate_height = bottom - top
     draw.rectangle((left, top, right, bottom), outline="#263238", width=2, fill="#FAFAFA")
 
-    bevel_px = max(18, min(75, plate_height / math.tan(math.radians(settings.bevel_angle_deg))))
-    scale = plate_height / settings.thickness_mm
+    bevel_px = bevel_mm * scale
     extension_mm = required_examination_extension_mm(settings.thickness_mm)
-    extension_px = extension_mm * scale * 0.72
+    extension_px = extension_mm * scale
     # Required examination extension is measured outward from the weld boundary.
     # It is not an assumed HAZ width.
     draw.polygon(
@@ -470,31 +526,27 @@ def make_beam_diagram(settings: ScanSettings, output_path: str, width=1120, heig
     )
 
     colors = ["#00A651", "#F4C20D", "#D81B60", "#1565C0", "#EF6C00", "#7C3AED"]
-    probe_y = top - 48
 
     for side in (-1, 1):
         for config_index, aperture in enumerate(settings.apertures):
             for idx_pos, index_mm in enumerate(aperture.index_values_for_side(side)):
-                probe_x = center + side * (bevel_px + index_mm * scale * 0.72)
-                probe_y_offset = probe_y - config_index * 46
-                probe_w, probe_h = 64, 34
-                draw.rectangle(
-                    (probe_x - probe_w / 2, probe_y_offset,
-                     probe_x + probe_w / 2, probe_y_offset + probe_h),
-                    fill="#A7A4FF", outline=colors[config_index % len(colors)], width=2,
-                )
+                probe_x = center + side * (bevel_px + index_mm * scale)
+                wedge = upper_wedge_outline(probe_x, top, side, scale)
+                draw.polygon(wedge, fill="#F1F5F9", outline=colors[config_index % len(colors)])
+                label_x = (wedge[0][0] + probe_x) / 2
+                draw.text((label_x, top - 24), "SA2-N55S", fill="#212121", font=small, anchor="mm")
+                lines, labels = wedge_dimension_marks(wedge[0][0], probe_x, top, side, scale)
+                for line in lines:
+                    draw.line(line, fill="#212121")
+                for dim_x, value in labels:
+                    draw.text((dim_x, top - 8), value, fill="#212121", font=small, anchor="ms")
                 label = f"{aperture.probe_id}-{aperture.beamset_id} I{index_mm:g}"
-                draw.text((probe_x - 28, probe_y_offset - 17), label, fill="#212121", font=small)
+                draw.text((label_x, wedge[1][1] - 3), label, fill="#212121", font=small, anchor="ms")
 
-                for angle_index, angle in enumerate((settings.min_angle_deg, settings.max_angle_deg)):
-                    color = colors[(config_index * 2 + angle_index) % len(colors)]
-                    horizontal = settings.thickness_mm * math.tan(math.radians(angle)) * scale
-                    start = (probe_x, top)
-                    hit_x = probe_x - side * horizontal
-                    hit = (hit_x, bottom)
-                    draw.line((start, hit), fill=color, width=3)
-                    reflected_x = hit_x - side * horizontal
-                    draw.line((hit, (reflected_x, top)), fill=color, width=2)
+                if left <= probe_x <= right:
+                    edge_x = left if side == 1 else right
+                    for segment in upper_beam_segments(settings, side, probe_x, top, bottom, edge_x):
+                        draw.line(segment, fill="#00A651")
 
     draw.line((left, top, left - 22, top), fill="#2E7D32", width=2)
     draw.line((left, bottom, left - 22, bottom), fill="#2E7D32", width=2)
@@ -1444,31 +1496,44 @@ class PautScanPlanApp(tk.Tk):
         width = max(400, self.preview.winfo_width())
         height = max(300, self.preview.winfo_height())
         margin = 45
-        top, bottom = height * 0.42, height * 0.75
+        scale, bevel_mm = beam_diagram_scale(settings, width - 2 * margin, height - 90)
+        drawing_height = (WEDGE_HEIGHT_MM + settings.thickness_mm) * scale
+        top = (height - drawing_height) / 2 + WEDGE_HEIGHT_MM * scale
+        bottom = top + settings.thickness_mm * scale
         center = width / 2
         self.preview.create_rectangle(margin, top, width - margin, bottom, fill="#F8FAFC", outline="#334155", width=2)
-        plate_h = bottom - top
-        bevel = max(15, min(60, plate_h / math.tan(math.radians(settings.bevel_angle_deg))))
+        bevel = bevel_mm * scale
         self.preview.create_polygon(center - bevel, top, center, bottom, center + bevel, top,
                                     fill="#E2E8F0", outline="#475569")
-        scale = plate_h / settings.thickness_mm
+        self.preview.create_text(
+            margin + 4, bottom + 8, text=f"t = {settings.thickness_mm:g} mm",
+            anchor="nw", fill="#334155",
+        )
         colors = ("#16A34A", "#D97706", "#DB2777", "#2563EB")
         for side in (-1, 1):
             for config_pos, aperture in enumerate(settings.apertures):
                 for index in aperture.index_values_for_side(side):
-                    x = center + side * (bevel + index * scale * 0.55)
-                    y = top - 34 - config_pos * 24
+                    x = center + side * (bevel + index * scale)
                     color = colors[config_pos % len(colors)]
-                    self.preview.create_rectangle(x - 24, y, x + 24, y + 22, fill="#A5B4FC", outline=color)
-                    self.preview.create_text(
-                        x, y - 7, text=f"{aperture.probe_id}-{aperture.beamset_id}", fill=color
+                    wedge = upper_wedge_outline(x, top, side, scale)
+                    self.preview.create_polygon(
+                        [coordinate for point in wedge for coordinate in point],
+                        fill="#F1F5F9", outline=color,
                     )
-                    for angle_pos, angle in enumerate((settings.min_angle_deg, settings.max_angle_deg)):
-                        dx = settings.thickness_mm * math.tan(math.radians(angle)) * scale
-                        hit_x = x - side * dx
-                        beam_color = colors[(config_pos * 2 + angle_pos) % len(colors)]
-                        self.preview.create_line(x, top, hit_x, bottom, fill=beam_color, width=2)
-                        self.preview.create_line(hit_x, bottom, hit_x - side * dx, top, fill=beam_color, width=2)
+                    label_x = (wedge[0][0] + x) / 2
+                    self.preview.create_text(label_x, top - 24, text="SA2-N55S", fill="#212121")
+                    lines, labels = wedge_dimension_marks(wedge[0][0], x, top, side, scale)
+                    for line in lines:
+                        self.preview.create_line(*line, fill="#212121")
+                    for dim_x, value in labels:
+                        self.preview.create_text(dim_x, top - 8, text=value, anchor="s", fill="#212121")
+                    self.preview.create_text(
+                        label_x, wedge[1][1] - 9, text=f"{aperture.probe_id}-{aperture.beamset_id}", fill=color
+                    )
+                    if margin <= x <= width - margin:
+                        edge_x = margin if side == 1 else width - margin
+                        for segment in upper_beam_segments(settings, side, x, top, bottom, edge_x):
+                            self.preview.create_line(*segment, fill="#00A651")
         law_count = int(round((settings.max_angle_deg - settings.min_angle_deg) / settings.angle_step_deg)) + 1
         min_leg = settings.thickness_mm * math.tan(math.radians(settings.min_angle_deg))
         max_leg = settings.thickness_mm * math.tan(math.radians(settings.max_angle_deg))
@@ -1629,7 +1694,7 @@ def self_test(output_path: str) -> None:
     assert sheet.row_dimensions[14].height == 34
     assert sheet["K14"].alignment.wrap_text is True
     assert sheet.print_options.horizontalCentered is True
-    assert sheet.page_margins.left == sheet.page_margins.right == 0.25
+    assert sheet.page_margins.left == sheet.page_margins.right == 0.10
     assert len(sheet._images) == 1
     assert check.sheetnames == ["PAUT Setup"]
     review_values = {sheet.cell(row, 1).value: sheet.cell(row, 4).value
