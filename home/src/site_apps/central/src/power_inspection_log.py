@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from shutil import copyfile
 from datetime import date as calendar_date
 from decimal import Decimal, DecimalException, InvalidOperation
 from pathlib import Path
@@ -950,10 +951,11 @@ def build_power_inspection_log(window, profile):
             save_rows(path, next_rows)
         except (OSError, ValueError) as error:
             messagebox.showerror("저장 오류", str(error), parent=window)
-            return
+            return False
         rows[:] = next_rows
         refresh()
         reset()
+        return True
 
     def save():
         row = {key: var.get().strip() for key, var in variables.items()}
@@ -993,11 +995,97 @@ def build_power_inspection_log(window, profile):
         if tree.selection():
             index = int(tree.selection()[0])
             row["id"] = rows[index]["id"]
+            if "photos" in rows[index]:
+                row["photos"] = rows[index]["photos"]
             next_rows[index] = row
         else:
             row["id"] = uuid4().hex
             next_rows.append(row)
         commit(next_rows)
+
+    def edit_photos():
+        selection = tree.selection()
+        if not selection:
+            messagebox.showinfo("사진 첨부", "저장된 검사 행을 먼저 선택해 주세요.", parent=window)
+            return
+        index = int(selection[0])
+        original = rows[index]
+        photos = list(original.get("photos", []))
+        pending = {}
+        dialog = Toplevel(window)
+        dialog.title("검사 사진 첨부")
+        dialog.transient(window)
+        dialog.grab_set()
+        ttk.Label(dialog, text=f"{original['method']} · {original['item']} · {original['location']}").pack(padx=12, pady=8)
+        photo_list = ttk.Treeview(dialog, columns=("name", "cover"), show="headings", selectmode="browse", height=8)
+        photo_list.heading("name", text="파일명")
+        photo_list.heading("cover", text="표지 사진")
+        photo_list.pack(fill="both", expand=True, padx=12)
+
+        def show_photos():
+            photo_list.delete(*photo_list.get_children())
+            for i, photo in enumerate(photos):
+                photo_list.insert("", "end", iid=str(i), values=(photo["name"], "지정" if photo["cover"] else ""))
+
+        def add_photos():
+            for filename in filedialog.askopenfilenames(parent=dialog, filetypes=[("사진", "*.jpg *.jpeg *.png")]):
+                source = Path(filename)
+                key = uuid4().hex + source.suffix.lower()
+                pending[key] = source
+                photos.append({"file": key, "name": source.name, "cover": not photos})
+            show_photos()
+
+        def set_cover():
+            chosen = photo_list.selection()
+            if chosen:
+                for i, photo in enumerate(photos):
+                    photos[i] = {**photo, "cover": i == int(chosen[0])}
+                show_photos()
+
+        def detach():
+            chosen = photo_list.selection()
+            if chosen:
+                photos.pop(int(chosen[0]))
+                if photos and not any(photo["cover"] for photo in photos):
+                    photos[0] = {**photos[0], "cover": True}
+                show_photos()
+
+        def save_photos():
+            copied = []
+            committed = False
+            try:
+                folder = data_dir / "inspection_photos"
+                for photo in photos:
+                    key = photo["file"]
+                    if key in pending:
+                        from PIL import Image
+
+                        with Image.open(pending[key]) as image:
+                            if image.format not in ("JPEG", "PNG"):
+                                raise ValueError("JPEG 또는 PNG 사진만 첨부할 수 있습니다.")
+                            image.verify()
+                        folder.mkdir(exist_ok=True)
+                        target = folder / key
+                        copied.append(target)
+                        copyfile(pending[key], target)
+                next_rows = rows.copy()
+                next_rows[index] = {**original, "photos": photos}
+                committed = commit(next_rows)
+                if committed:
+                    dialog.destroy()
+            except (ImportError, OSError, ValueError) as error:
+                messagebox.showerror("사진 저장 오류", str(error), parent=dialog)
+            finally:
+                if not committed:
+                    for target in copied:
+                        target.unlink(missing_ok=True)
+
+        actions = ttk.Frame(dialog)
+        actions.pack(padx=12, pady=8)
+        for label, action in (("사진 추가", add_photos), ("표지로 지정", set_cover),
+                              ("첨부 해제", detach), ("저장", save_photos), ("취소", dialog.destroy)):
+            ttk.Button(actions, text=label, command=action).pack(side="left", padx=3)
+        show_photos()
 
     def remove():
         if tree.selection() and messagebox.askyesno("검사일보", "선택한 검사 행을 삭제할까요?", parent=window):
@@ -1051,7 +1139,11 @@ def build_power_inspection_log(window, profile):
     date_entry.bind("<<DateEntrySelected>>", change_date)
     commands = ttk.Frame(panel)
     commands.grid(row=8, column=0, columnspan=6, sticky="w", pady=8)
-    for label, action in (("새 행", reset), ("행 저장", save), ("선택 행 삭제", remove), ("엑셀 출력", export)):
+    buttons = [("새 행", reset), ("행 저장", save)]
+    if profile.profile_id == "sinincheon":
+        buttons.append(("사진 첨부", edit_photos))
+    buttons.extend((("선택 행 삭제", remove), ("엑셀 출력", export)))
+    for label, action in buttons:
         ttk.Button(commands, text=label, command=action).pack(side="left", padx=(0, 6))
     if design is not None:
         ttk.Button(commands, text="설계서 자동환산",
