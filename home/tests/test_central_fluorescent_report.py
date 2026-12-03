@@ -2,6 +2,7 @@
 import contextlib
 import datetime
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -69,6 +70,38 @@ class FluorescentReportTests(unittest.TestCase):
     def test_historical_named_material_is_not_white_paint(self):
         result = collect_chemical_usage(pd.DataFrame([{'품목명': 'MT 형광자분', 'Usage': 2}]))
         self.assertEqual(result, {'MT FLUORESCENT': {'used': 2}})
+
+    def test_power_consumables_export_actual_units_and_count_each_job_once(self):
+        def record(source, *items):
+            return {
+                'ClientRequestID': f'power-inspection:sinincheon:{source}',
+                '소모성자재 사용': json.dumps([
+                    {'label': label, 'quantity': qty, 'unit': unit, 'manufacturer': 'NAWOO'}
+                    for label, qty, unit in items
+                ]),
+            }
+
+        first = record('job1', ('MT약품 백색페인트', 2, 'EA'), ('MT약품 흑색자분', 1, 'CAN'))
+        second = record('job2', ('MT약품 흑색자분', 2, 'EA'))
+        materials = collect_chemical_usage(pd.DataFrame([first, first, second]))
+        template = ROOT / 'home/src/site_apps/central/resources/Template_DailyWorkReport.xlsx'
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
+            output = Path(directory) / 'daily.xlsx'
+            with contextlib.redirect_stdout(io.StringIO()):
+                DailyWorkReportManager(str(template)).generate_report({'materials': materials}, str(output))
+            workbook = openpyxl.load_workbook(output)
+            try:
+                sheet = workbook.active
+                rows = {sheet.cell(row, 4).value: row for row in range(40, sheet.max_row + 1)}
+                for label, unit, used in (
+                    ('백색페인트 (NAWOO)', 'EA', 2),
+                    ('흑색자분 (NAWOO)', '혼합', '1 CAN / 2 EA'),
+                ):
+                    row = rows[label]
+                    self.assertEqual(sheet.cell(row, 8).value, unit)
+                    self.assertEqual(sheet.cell(row, 13).value, used)
+            finally:
+                workbook.close()
 
     def test_generated_report_includes_mt_row_and_preserves_pt_and_print_area(self):
         template = ROOT / 'home/src/site_apps/central/resources/Template_DailyWorkReport.xlsx'

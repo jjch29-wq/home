@@ -60,6 +60,17 @@ class DailyRecordSaveTests(unittest.TestCase):
         ask.assert_called_once()
         self.app.save_data.assert_not_called()
 
+    def test_fresh_matching_work_does_not_target_linked_inspection(self):
+        self.app._daily_edit_source = None
+        linked_id = 'power-inspection:sinincheon:job1'
+        self.app.daily_usage_df['ClientRequestID'] = [linked_id, 'REQ-002']
+        plan = {'records_to_save': [{'Date': '2026-10-23', 'Site': 'A', 'Usage': 10}]}
+        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel') as ask:
+            self.assertEqual(save_prepared(self.app, plan), 1)
+        ask.assert_not_called()
+        self.assertEqual(self.app.daily_usage_df.loc[0, 'ClientRequestID'], linked_id)
+        self.assertEqual(list(self.app.daily_usage_df['Usage']), [10, 20, 10])
+
     def test_preserves_original_entry_time_and_client_id_on_overwrite(self):
         self.app.daily_usage_df['EntryTime'] = ['2026-10-23 09:00:00', '2026-10-23 10:00:00']
         self.app.daily_usage_df['ClientRequestID'] = ['REQ-001', 'REQ-002']

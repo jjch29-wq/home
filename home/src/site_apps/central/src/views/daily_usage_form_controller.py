@@ -114,7 +114,12 @@ def setup_daily_usage_query_tab_impl(self):
     self.cb_daily_filter_shift.set('전체')
 
     ttk.Label(filter_row, text="검사방법:").pack(side='left', padx=(5, 2))
-    self.cb_daily_filter_method = ttk.Combobox(filter_row, width=8, state="readonly", values=["전체", "PAUT", "RT", "MT", "PT"])
+    from site_apps.central.src.power_inspection_log import catalog_path
+    profile = self.site_profile
+    methods = ["전체", "PAUT", "RT", "MT", "PT"]
+    if profile.site_type == "annual_contract" and catalog_path(profile).is_file():
+        methods.extend(("UT", "ECT"))
+    self.cb_daily_filter_method = ttk.Combobox(filter_row, width=8, state="readonly", values=methods)
     self.cb_daily_filter_method.pack(side='left', padx=2)
     self.cb_daily_filter_method.set('전체')
 
@@ -384,6 +389,13 @@ def add_ndt_company_section_impl(self):
     # Company code selector (Index 0)
     ttk.Label(grid_frame, text="회사코드:", font=('Arial', 8, 'bold')).grid(row=0, column=0, padx=1, pady=1, sticky='e')
     cb_co = ttk.Combobox(grid_frame, width=8, values=getattr(self, 'co_code_list', []))
+    if getattr(self, 'daily_power_company_consumables', False):
+        from site_apps.central.src.inspection_batch import power_material_options
+
+        cb_co.configure(postcommand=lambda: cb_co.configure(values=sorted({
+            item["manufacturer"] for item in power_material_options(self).values()
+            if item["manufacturer"] != "제조사 미등록"
+        })))
     cb_co.grid(row=0, column=1, padx=1, pady=1, sticky='ew')
     cb_co.set('')  # Default empty
 
@@ -792,8 +804,20 @@ def load_daily_usage_to_form_impl(self, record):
                 self.remove_last_ndt_company()
             ndt_names = ["형광자분", "흑색자분", "백색페인트", "침투제", "세척제", "현상제", "형광침투제"]
             sibling_records = [record]
+            from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX, saved_power_materials
+            from site_apps.central.src.models.stock_calculation import chemical_key
+            is_linked = str(record.get('ClientRequestID', '')).startswith(POWER_SOURCE_PREFIX)
+            if is_linked:
+                by_maker = {}
+                for item in saved_power_materials(record):
+                    name = chemical_key(item.get('label', ''))
+                    if name in ndt_names:
+                        maker = item.get('manufacturer') or ''
+                        values = by_maker.setdefault(maker, {'회사코드': maker})
+                        values[f'NDT_{name}'] = values.get(f'NDT_{name}', 0.0) + to_f_local(item.get('quantity'))
+                sibling_records = list(by_maker.values()) or [{}]
             rec_entry_time = record.get('EntryTime')
-            if (rec_entry_time is not None and not pd.isna(rec_entry_time)
+            if (not is_linked and rec_entry_time is not None and not pd.isna(rec_entry_time)
                     and str(rec_entry_time).strip() and hasattr(self, 'daily_usage_df')
                     and not self.daily_usage_df.empty and 'EntryTime' in self.daily_usage_df.columns):
                 matched_siblings = self.daily_usage_df[
@@ -899,7 +923,7 @@ def clear_daily_usage_form_all_impl(self, keep_date=False, keep_workers=False):
         self.ndt_rt_procedure_length_var.set('')
         self.ndt_rt_arrangement_var.set('')
         self.ndt_rt_film_var.set(RT_STANDARD_FILM)
-    self.ndt_loc_type_var.set('열수송관')
+    self.ndt_loc_type_var.set(getattr(self, 'daily_usage_default_category', '열수송관'))
     self.hot_tap_stage_var.set('1차')
     self.hot_tap_size_var.set('600A')
     self.hot_tap_location_var.set('')
@@ -957,9 +981,13 @@ def clear_daily_usage_form_all_impl(self, keep_date=False, keep_workers=False):
 
 
 def add_daily_usage_entry_impl(self):
-    if hasattr(self, 'inspection_batch') and self.inspection_batch.plans:
-        self.inspection_batch.save()
-        return
+    batch = getattr(self, 'inspection_batch', None)
+    if batch is not None:
+        if batch.plans:
+            batch.save()
+            return
+        if batch.power_inspections_enabled and batch.save_loaded_consumables():
+            return
     if self.ndt_loc_type_var.get() == '핫태핑':
         if self.cb_daily_test_method.get().strip().upper() not in ('MT', 'PT'):
             messagebox.showwarning('핫태핑', '핫태핑 길이표는 MT/PT 검사에 적용됩니다.')

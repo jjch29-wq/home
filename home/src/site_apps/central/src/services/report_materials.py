@@ -1,4 +1,6 @@
 """Chemical usage for the daily report; fluorescent powder is its own material."""
+import json
+
 import pandas as pd
 
 
@@ -33,8 +35,37 @@ def _fmt_qty(val):
 def collect_chemical_usage(records, company_entries=()):
     totals = {key: 0.0 for key in CHEMICALS}
     company_totals = {key: {} for key in CHEMICALS}
+    power_totals = {key: {} for key in CHEMICALS}
+    seen_sources = set()
     if not records.empty:
         for _, row in records.iterrows():
+            source = str(row.get('ClientRequestID', ''))
+            if source.startswith('power-inspection:'):
+                if source in seen_sources:
+                    continue
+                try:
+                    materials = json.loads(str(row.get('소모성자재 사용', '')))
+                except ValueError:
+                    continue
+                if isinstance(materials, list):
+                    seen_sources.add(source)
+                    for item in materials:
+                        if not isinstance(item, dict):
+                            continue
+                        name = str(item.get('label', '')).replace(' ', '')
+                        qty = numeric(item.get('quantity'))
+                        unit = str(item.get('unit') or '미등록')
+                        maker = _clean_co(item.get('manufacturer'))
+                        for key, (_, _, names) in CHEMICALS.items():
+                            if key == 'PT Penetrant' and '형광침투' in name:
+                                continue
+                            if qty > 0 and any(token in name for token in names):
+                                bucket = power_totals[key]
+                                bucket[unit] = bucket.get(unit, 0.0) + qty
+                                if maker:
+                                    company_totals[key][maker] = company_totals[key].get(maker, 0.0) + qty
+                                break
+                continue
             normalized = {str(k).replace(' ', '').upper(): v for k, v in row.items()}
             name = str(row.get('Material', row.get('품목명', ''))).replace(' ', '')
             row_co = _clean_co(row.get('회사코드', ''))
@@ -76,12 +107,19 @@ def collect_chemical_usage(records, company_entries=()):
                             company_totals[key][ui_co] = company_totals[key].get(ui_co, 0.0) + val
     result = {}
     for key, value in totals.items():
-        if value:
-            item = {'used': value}
+        units = power_totals[key]
+        if value or units:
+            if value and units:
+                units['CAN'] = units.get('CAN', 0.0) + value
+            item = {'used': sum(units.values()) if units else value}
+            if units:
+                item['units'] = units
             co_map = company_totals[key]
-            if len(co_map) == 1:
+            if len(units) > 1 and co_map:
+                item['company'] = ', '.join(sorted(co_map))
+            elif len(co_map) == 1:
                 only_co, only_qty = next(iter(co_map.items()))
-                if abs(only_qty - value) < 1e-6:
+                if abs(only_qty - item['used']) < 1e-6:
                     item['company'] = only_co
                 else:
                     item['company'] = f"{only_co} {_fmt_qty(only_qty)}"

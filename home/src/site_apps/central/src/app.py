@@ -1420,8 +1420,13 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
     def setup_daily_work_log_tab(self, page):
         from site_apps.central.src.daily_work_log_tab import DailyWorkLogTab
+        from site_apps.central.src.power_inspection_log import PowerInspectionLogTab, catalog_path
 
-        self.tab_daily_work_log = DailyWorkLogTab(page, main_app=self)
+        profile = self.site_profile
+        if profile.site_type == "annual_contract" and catalog_path(profile).is_file():
+            self.tab_daily_work_log = PowerInspectionLogTab(page, profile)
+        else:
+            self.tab_daily_work_log = DailyWorkLogTab(page, main_app=self)
         self.tab_daily_work_log.main_app = self
         self.tab_daily_work_log.pack(fill="both", expand=True)
 
@@ -2130,9 +2135,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             return
         old_daily = self.daily_usage_df.copy(deep=True)
         old_transactions = self.transactions_df.copy(deep=True)
+        from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX, POWER_STOCK_LINK
         from site_apps.central.src.sync_google_sheet import inventory_deletion_key, queue_inventory_deletions
+        linked_sources = set()
         cloud_deletes = []
         for idx in indices:
+            source = str(old_daily.loc[idx].get("ClientRequestID", ""))
+            if source.startswith(POWER_SOURCE_PREFIX):
+                linked_sources.add(source)
             deletion_key = inventory_deletion_key(old_daily.loc[idx])
             if deletion_key:
                 cloud_deletes.append(deletion_key)
@@ -2141,6 +2151,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # Date/site matches cannot identify which daily job created a legacy transaction.
             with queue_inventory_deletions(getattr(self, 'db_path', None), cloud_deletes):
                 self.daily_usage_df = self.daily_usage_df.drop(list(indices))
+                if linked_sources and POWER_STOCK_LINK in self.transactions_df:
+                    self.transactions_df = self.transactions_df.loc[
+                        ~self.transactions_df[POWER_STOCK_LINK].isin(linked_sources)
+                    ].copy()
                 if not self.save_data(require_primary=True):
                     raise RuntimeError('원본 파일에 저장하지 못했습니다.')
         except Exception as error:
@@ -2291,6 +2305,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         return export_budget_sales_status_impl(self, *args, **kwargs)
 
     def setup_ndt_billing_tab(self):
+        from site_apps.central.src.power_billing_view import PowerBillingView, design_path
+
+        if self.site_profile.site_type == "annual_contract" and design_path(self.site_profile).is_file():
+            PowerBillingView(self.tab_ndt_billing, self.site_profile).pack(fill="both", expand=True)
+            return
         from site_apps.central.src.ndt_billing_tab import NDTCalculatorTab
 
         # [NEW] Popout Control Frame
@@ -3295,7 +3314,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             '핫태핑개소': self.hot_tap_location_var.get().strip() if self.ndt_loc_type_var.get() == '핫태핑' else '',
             '핫태핑관경': self.hot_tap_size_var.get() if self.ndt_loc_type_var.get() == '핫태핑' else '',
             '검사구분': "ORI",
-            '구분': self.ndt_loc_type_var.get().strip() if self.cb_daily_test_method.get().strip() in ['RT','UT','PT','PAUT','MT'] else "",
+            '구분': self.ndt_loc_type_var.get().strip() if (
+                getattr(self, 'daily_usage_default_category', '') == '발전설비'
+                or self.cb_daily_test_method.get().strip() in ['RT','UT','PT','PAUT','MT']
+            ) else "",
             '조인트수': "",
             '불량수': "",
             '관경(Inch)': getattr(self, 'ndt_report_pipe_var', tk.StringVar(value="")).get().strip(),
@@ -3512,7 +3534,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             self.refresh_ui_for_list_change('daily_units')
 
         new_equip = common_data['장비명'].strip()
-        if new_equip and not any(e.strip() == new_equip for e in self.equipments):
+        if 'power_resources' not in plan and new_equip and not any(e.strip() == new_equip for e in self.equipments):
             self.equipments.append(new_equip)
             self.refresh_ui_for_list_change('equipments')
 
@@ -4199,6 +4221,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
     def save_daily_usage_edits(self, df_idx, new_data):
         """Save edited daily usage and reconcile stock"""
+        from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX
+        if str(self.daily_usage_df.loc[df_idx].get("ClientRequestID", "")).startswith(POWER_SOURCE_PREFIX):
+            messagebox.showinfo("검사일보 연동 기록", "연동 기록을 수정하려면 기존 기록을 삭제한 뒤 검사일보에서 다시 가져오세요.", parent=self.root)
+            return False
         frame_names = ('daily_usage_df', 'transactions_df', 'materials_df', 'monthly_usage_df')
         snapshots = {name: getattr(self, name).copy(deep=True) for name in frame_names}
         saved = False

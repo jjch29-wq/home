@@ -660,7 +660,9 @@ def update_monthly_usage_view_impl(self, force=False):
     else:
         df['검사방법'] = '미지정'
 
-    grouped = df.groupby(['Year', 'Month', 'Site', '검사방법', '_MatGroup'], dropna=False).agg(agg_dict).reset_index()
+    month_keys = ['Year', 'Month', 'Site', '검사방법', '_MatGroup']
+    grouped = df.groupby(month_keys, dropna=False).agg(agg_dict).reset_index()
+    linked_months, linked_month_total = _linked_chemical_rollup(df, month_keys)
     
     # Store df for selection handling
     self.current_monthly_df = df
@@ -857,13 +859,10 @@ def update_monthly_usage_view_impl(self, force=False):
             f"{rtk_customer:.1f}" if rtk_customer > 0 else '',
             f"{rtk_other:.1f}" if rtk_other > 0 else '',
             f"{rtk_total:.1f}" if rtk_total > 0 else '',
-            f"{ndt_fluorescent_mag:.1f}" if ndt_fluorescent_mag > 0 else '',
-            f"{ndt_magnet:.1f}" if ndt_magnet > 0 else '',
-            f"{ndt_paint:.1f}" if ndt_paint > 0 else '',
-            f"{ndt_penetrant:.1f}" if ndt_penetrant > 0 else '',
-            f"{ndt_cleaner:.1f}" if ndt_cleaner > 0 else '',
-            f"{ndt_developer:.1f}" if ndt_developer > 0 else '',
-            f"{ndt_fluorescent_pen:.1f}" if ndt_fluorescent_pen > 0 else '',
+            *_chemical_cells(
+                (ndt_fluorescent_mag, ndt_magnet, ndt_paint, ndt_penetrant, ndt_cleaner, ndt_developer, ndt_fluorescent_pen),
+                linked_months.get(tuple(entry[key] for key in month_keys), {}),
+            ),
             clean_str(entry.get('Note', '')),
             ", ".join(sorted(set(all_workers)))
         )
@@ -904,13 +903,10 @@ def update_monthly_usage_view_impl(self, force=False):
             f"{total_rtk_customer:.1f}" if total_rtk_customer > 0 else '',
             f"{total_rtk_other:.1f}" if total_rtk_other > 0 else '',
             f"{total_rtk_sum:.1f}" if total_rtk_sum > 0 else '',
-            f"{total_ndt_fluorescent_mag:.1f}" if total_ndt_fluorescent_mag > 0 else '',
-            f"{total_ndt_magnet:.1f}" if total_ndt_magnet > 0 else '',
-            f"{total_ndt_paint:.1f}" if total_ndt_paint > 0 else '',
-            f"{total_ndt_penetrant:.1f}" if total_ndt_penetrant > 0 else '',
-            f"{total_ndt_cleaner:.1f}" if total_ndt_cleaner > 0 else '',
-            f"{total_ndt_developer:.1f}" if total_ndt_developer > 0 else '',
-            f"{total_ndt_fluorescent_pen:.1f}" if total_ndt_fluorescent_pen > 0 else '',
+            *_chemical_cells(
+                (total_ndt_fluorescent_mag, total_ndt_magnet, total_ndt_paint, total_ndt_penetrant,
+                 total_ndt_cleaner, total_ndt_developer, total_ndt_fluorescent_pen), linked_month_total,
+            ),
             '', # 비고
             ''  # (Full작업자) hidden storage
         )
@@ -964,7 +960,7 @@ def update_monthly_usage_view_impl(self, force=False):
         ndt_totals = [total_ndt_fluorescent_mag, total_ndt_magnet, total_ndt_paint, total_ndt_penetrant, total_ndt_cleaner, total_ndt_developer, total_ndt_fluorescent_pen]
         ndt_col_names_m = ['형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제']
         for i, col in enumerate(ndt_col_names_m):
-            if not is_active_m(ndt_totals[i]): monthly_hide.add(col)
+            if not is_active_m(ndt_totals[i]) and col not in linked_month_total: monthly_hide.add(col)
         
         # note column
         if not has_note: monthly_hide.add('비고')
@@ -995,6 +991,36 @@ import json
 import shutil
 import traceback
 from tkinter import simpledialog
+
+
+MONTHLY_CHEMICALS = ('형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제')
+
+
+def _linked_chemical_rollup(df, keys):
+    from site_apps.central.src.inspection_batch import linked_chemical_quantities
+
+    groups, totals, seen = {}, {}, set()
+    if 'ClientRequestID' not in df:
+        return groups, totals
+    for record in df.to_dict('records'):
+        source, usage = linked_chemical_quantities(record)
+        if not usage or source in seen:
+            continue
+        seen.add(source)
+        group = groups.setdefault(tuple(record[key] for key in keys), {})
+        for name, amounts in usage.items():
+            for bucket in (group.setdefault(name, {}), totals.setdefault(name, {})):
+                for unit, amount in amounts.items():
+                    bucket[unit] = bucket.get(unit, 0) + amount
+    return groups, totals
+
+
+def _chemical_cells(legacy, linked):
+    from site_apps.central.src.inspection_batch import format_chemical_quantities
+
+    return tuple(' / '.join(filter(None, (f'{qty:.1f}' if qty > 0.001 else '',
+                                        format_chemical_quantities(linked.get(name, {})))))
+                 for name, qty in zip(MONTHLY_CHEMICALS, legacy))
 
 
 def _populate_monthly_summary_trees_impl(self, df, has_note=None):
@@ -1072,7 +1098,9 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
     if 'MaterialID' in site_agg_dict:
         del site_agg_dict['MaterialID']
 
-    site_summary = df.groupby(['Site', '검사방법', '_MatGroup'], dropna=False).agg(site_agg_dict).reset_index()
+    site_keys = ['Site', '검사방법', '_MatGroup']
+    site_summary = df.groupby(site_keys, dropna=False).agg(site_agg_dict).reset_index()
+    linked_sites, linked_site_total = _linked_chemical_rollup(df, site_keys)
 
     # [NEW] Track active columns for dynamic hiding
     site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '금액', '형광자분', '흑색자분', '백색페인트', 
@@ -1139,6 +1167,8 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
         if is_active(pt_cln): active_cols.add('세척제')
         if is_active(pt_dev): active_cols.add('현상제')
         if is_active(pt_fluoro): active_cols.add('형광침투제')
+        linked = linked_sites.get(tuple(row[key] for key in site_keys), {})
+        active_cols.update(linked)
         if is_active(r_center): active_cols.add('센터미스')
         if is_active(r_density): active_cols.add('농도')
         if is_active(r_marking): active_cols.add('마킹미스')
@@ -1182,13 +1212,9 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
             f"{qty_v:.1f}" if is_active(qty_v) else '',
             f"{unit_price_v:,.0f}" if is_active(unit_price_v) else '',
             f"{test_fee_v:,.0f}" if is_active(test_fee_v) else '',
-            f"{row.get('NDT_형광자분', 0.0):.1f}" if is_active(row.get('NDT_형광자분', 0.0)) else '',
-            f"{black_mag:.1f}" if is_active(black_mag) else '',
-            f"{white_paint:.1f}" if is_active(white_paint) else '',
-            f"{pt_pen:.1f}" if is_active(pt_pen) else '',
-            f"{pt_cln:.1f}" if is_active(pt_cln) else '',
-            f"{pt_dev:.1f}" if is_active(pt_dev) else '',
-            f"{pt_fluoro:.1f}" if is_active(pt_fluoro) else '',
+            *_chemical_cells(
+                (row.get('NDT_형광자분', 0.0), black_mag, white_paint, pt_pen, pt_cln, pt_dev, pt_fluoro), linked,
+            ),
             f"{r_center:.1f}" if is_active(r_center) else '',
             f"{r_density:.1f}" if is_active(r_density) else '',
             f"{r_marking:.1f}" if is_active(r_marking) else '',
@@ -1213,10 +1239,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
             f"{tot_site_qty:.1f}" if is_active(tot_site_qty) else '',
             f"{overall_site_unit_price:,.0f}" if is_active(overall_site_unit_price) else '',
             f"{tot_site_test_fee:,.0f}" if is_active(tot_site_test_fee) else '',
-            '', # 형광자분
-            f"{tot_site_black_mag:.1f}" if is_active(tot_site_black_mag) else '',
-            f"{tot_site_white_paint:.1f}" if is_active(tot_site_white_paint) else '',
-            '', '', '', '', # 침투제, 세척제, 현상제, 형광침투제
+            *_chemical_cells((0, tot_site_black_mag, tot_site_white_paint, 0, 0, 0, 0), linked_site_total),
             '', '', '', '', '', '', '', # RTK 세부
             f"{tot_site_rtk:.1f}" if is_active(tot_site_rtk) else ''
         )

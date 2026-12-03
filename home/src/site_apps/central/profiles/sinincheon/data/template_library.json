@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "entries": {
+    "default": {
+      "CLOSURE": {
+        "client_id": "default",
+        "mode": "CLOSURE",
+        "code": "",
+        "path": "default/CLOSURE_Completion.xlsx",
+        "filename": "CLOSURE_Completion.xlsx",
+        "description": "2CC original completion report layout, blank and unsigned",
+        "converted_from_xls": false,
+        "updated_at": "2026-12-03 09:37:46"
+      }
+    }
+  }
+}

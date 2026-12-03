@@ -1,6 +1,7 @@
 """Explicit source tracking and transactional single-entry replacement."""
 from tkinter import messagebox
 import pandas as pd
+from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX
 
 
 def remember_source(app, index):
@@ -10,10 +11,16 @@ def remember_source(app, index):
 def save_prepared(app, plan):
     source = getattr(app, '_daily_edit_source', None)
     replace = None
+    records = app.daily_usage_df
+    linked = records.get('ClientRequestID', pd.Series('', index=records.index, dtype=str))
+    linked = linked.fillna('').astype(str).str.startswith(POWER_SOURCE_PREFIX)
     if source is not None:
         index, snapshot = source
         if index not in app.daily_usage_df.index or not app.daily_usage_df.loc[index].equals(snapshot):
             raise ValueError('원본 기록이 변경되었습니다. 최근 기록에서 다시 불러와주세요.')
+        if linked.loc[index]:
+            messagebox.showinfo('검사일보 연동 기록', '검사 내용은 작업/감독일보에서 수정할 수 있습니다.', parent=app.root)
+            return 0
         answer = messagebox.askyesnocancel('기록 재저장', '불러온 기존 기록을 덮어쓸까요?\n예: 덮어쓰기 / 아니오: 새 기록 추가 / 취소: 저장 취소', parent=app.root)
         if answer is None:
             return 0
@@ -21,8 +28,8 @@ def save_prepared(app, plan):
             replace = index
     else:
         # Without a source, check if an existing record matches the core job (Date, Site, Method, Pipe, Usage)
+        candidates = records.loc[~linked]
         for record in plan.get('records_to_save', []):
-            candidates = app.daily_usage_df
             if candidates.empty:
                 break
             match = pd.to_datetime(candidates['Date'], errors='coerce').dt.date == pd.to_datetime(record['Date']).date()
@@ -82,7 +89,7 @@ def save_prepared(app, plan):
             if orig_entry_time is not None and not pd.isna(orig_entry_time) and str(orig_entry_time).strip() and 'EntryTime' in app.daily_usage_df:
                 matched_same_entry = app.daily_usage_df[
                     (app.daily_usage_df.get('Date') == snapshot.get('Date')) &
-                    (app.daily_usage_df['EntryTime'] == orig_entry_time)
+                    (app.daily_usage_df['EntryTime'] == orig_entry_time) & ~linked
                 ].index.tolist()
                 if replace in matched_same_entry:
                     replace_targets = matched_same_entry

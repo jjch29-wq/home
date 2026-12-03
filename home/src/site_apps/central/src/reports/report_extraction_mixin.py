@@ -1587,7 +1587,7 @@ class ReportExtractionMixin:
             if draft_mode is not None:
                 mode = draft_mode
                 work_log = getattr(getattr(self, 'central_app', None), 'tab_daily_work_log', None)
-                ndt_list = work_log.checked_draft_ndt_rows(mode) if work_log is not None else []
+                ndt_list = work_log.checked_draft_ndt_rows(mode) if hasattr(work_log, "checked_draft_ndt_rows") else []
                 if not ndt_list:
                     messagebox.showinfo("현재 결과서 가져오기", f"결과서에서 {mode} 행을 체크하세요.", parent=self.root)
                     return

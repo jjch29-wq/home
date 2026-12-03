@@ -160,7 +160,7 @@ def _equipment_key(text):
     return tuple(sorted(set(re.sub(r'[-_]', '', token) for token in tokens)))
 
 
-def equipment_catalog(app, mode='aux', selected='', include_unknown=False):
+def equipment_catalog(app, mode='aux', selected='', include_unknown=False, *, method=None):
     """Use only this site's master, inventory and history; retain custom entries."""
     items = names(selected)
     attribute = 'equipments' if mode == 'main' else 'aux_equipments'
@@ -224,7 +224,7 @@ def equipment_catalog(app, mode='aux', selected='', include_unknown=False):
     aliases = {item: canonical[resolve(key)] for item, key in raw_keys.items()}
     candidates = sorted(set(aliases.values()), key=str.casefold)
     from site_apps.central.src.method_catalog import current_method, classify
-    method = current_method(app)
+    method = current_method(app) if method is None else str(method).strip().upper()
     if method:
         def allowed(label):
             methods, role = classifications.get(_equipment_key(label), classify(label))

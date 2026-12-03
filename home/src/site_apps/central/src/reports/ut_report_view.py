@@ -1,7 +1,9 @@
-"""UT report workspace for the small-business profile."""
+"""UT report workspace shared by supported profiles."""
+from datetime import date
+from pathlib import Path
 import re
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from zipfile import BadZipFile
 
 from site_apps.central.src.reports.ndt_history_import import SMB_RESULT_FIELDS, select_history_rows, smb_history_preview_row
@@ -10,7 +12,34 @@ from site_apps.central.src.services.template_library import resolve_template_for
 from site_apps.central.src.services.ut_report_service import (
     UT_COVER_FIELDS, UT_DETAIL_FIELDS, prepare_ut_history_report, validate_ut_template, write_ut_report,
 )
-from site_apps.central.src.site_profile import get_active_profile
+from site_apps.central.src.site_profile import get_active_profile, get_profile_data_dir
+
+
+def power_ut_history(profile, day, code):
+    from site_apps.central.src.power_inspection_log import inspection_scope, read_inspections
+    from site_apps.central.src.services.power_closure_report import enabled
+
+    if not enabled(profile):
+        return []
+    path = Path(get_profile_data_dir(profile)) / f"power_inspection_{day.isoformat()}.json"
+    incoming = []
+    for row in read_inspections(path, profile.profile_id):
+        if row.get("method") != "UT" or row.get("status") != "검사완료":
+            continue
+        scope = inspection_scope(row)
+        location = row.get("location", "")
+        conversion = row.get("conversion") or {}
+        note = [value for value in (scope, location, f"{row.get('quantity', '')} {row.get('unit', '')}".strip(),
+                                   f"환산 {row['settled']} {row.get('settled_unit', '')}" if row.get("settled") else "",
+                                   conversion.get("note", "")) if value]
+        incoming.append({
+            "_source_id": f"{profile.profile_id}:{day.isoformat()}:{row['id']}",
+            "Date": day.isoformat(), "검사방법": "UT", "품명": row.get("item", ""),
+            "Joint No.": " · ".join(value for value in (scope, location) if value),
+            "규격": code, "결과": row.get("result", ""), "구간정보": " / ".join(note),
+            "_source_project": profile.display_name,
+        })
+    return incoming
 
 
 def _make_table(parent, labels, *, selectmode="none", widths=None):
@@ -47,6 +76,8 @@ def _entry_fields(panel, names):
 
 def build_ut_report_tab(app, parent):
     profile = get_active_profile()
+    from site_apps.central.src.services.power_closure_report import enabled
+    power_mode = enabled(profile)
     catalog = load_report_catalog(profile)
     rows = []
     seen = set()
@@ -277,7 +308,7 @@ def build_ut_report_tab(app, parent):
             from site_apps.central.src.reports.ndt_history_import import confirm_draft_rows
 
             work_log = getattr(getattr(app, "central_app", None), "tab_daily_work_log", None)
-            incoming = work_log.checked_draft_ndt_rows("UT") if work_log is not None else []
+            incoming = work_log.checked_draft_ndt_rows("UT") if hasattr(work_log, "checked_draft_ndt_rows") else []
             if not incoming:
                 messagebox.showinfo("현재 결과서 가져오기", "결과서에서 UT 행을 체크하세요.", parent=parent)
                 return
@@ -287,6 +318,24 @@ def build_ut_report_tab(app, parent):
                 return
             if not confirm_draft_rows(parent, "UT", incoming):
                 return
+        elif power_mode:
+            day_text = simpledialog.askstring("신인천 검사일보", "검사일자를 YYYY-MM-DD로 입력하세요.",
+                                             initialvalue=date.today().isoformat(), parent=parent)
+            if day_text is None:
+                return
+            code = simpledialog.askstring("UT 적용규격", "승인된 적용규격을 입력하세요 (KS 또는 ASME).", parent=parent)
+            if code is None:
+                return
+            code = code.strip().upper()
+            try:
+                if code not in ("KS", "ASME"):
+                    raise ValueError("적용규격은 KS 또는 ASME를 입력하세요.")
+                incoming = power_ut_history(profile, date.fromisoformat(day_text.strip()), code)
+            except (OSError, ValueError) as error:
+                messagebox.showwarning("신인천 검사일보", str(error), parent=parent)
+                return
+            if not incoming:
+                messagebox.showinfo("신인천 검사일보", "해당 날짜에 검사완료 상태의 UT 기록이 없습니다.", parent=parent)
         else:
             incoming = select_history_rows(parent, "UT")
         if not incoming:

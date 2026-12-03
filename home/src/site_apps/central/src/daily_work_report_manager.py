@@ -632,14 +632,6 @@ class DailyWorkReportManager:
                         sheet.unmerge_cells(m_range.coord)
                 sheet.merge_cells(start_row=r, start_column=4, end_row=r, end_column=7)
             except: pass
-            safe_write(f'H{r}', "CAN")
-            m_d = {}
-            for syn in synonyms.get(m_key, []):
-                m_d = data.get('materials', {}).get(syn)
-                if m_d: break
-            if m_d:
-                safe_write(f'K{r}', '-'); safe_write(f'M{r}', numeric(m_d.get('used', 0)))
-                safe_write(f'O{r}', numeric(m_d.get('in', 0)))
 
         thin = Side(style='thin')
         for r in range(41 + base_shift, 53 + total_offset):
@@ -657,12 +649,16 @@ class DailyWorkReportManager:
             cell = sheet.cell(row=r, column=4); cell.value = display_name
             cell.font = Font(name='맑은 고딕', size=9)
             cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=False)
-            safe_write(f'H{r}', "CAN")
             m_d = {}
             for syn in synonyms.get(m_key, []):
                 m_d = data.get('materials', {}).get(syn)
                 if m_d: break
-            if m_d:
+            units = (m_d or {}).get('units', {})
+            safe_write(f'H{r}', next(iter(units)) if len(units) == 1 else ("혼합" if units else "CAN"))
+            if units:
+                used = ' / '.join(f'{qty:g} {unit}' for unit, qty in sorted(units.items())) if len(units) > 1 else numeric(m_d['used'])
+                safe_write(f'M{r}', used, shrink_to_fit=True)
+            elif m_d:
                 safe_write(f'K{r}', '-'); safe_write(f'M{r}', numeric(m_d.get('used', 0)))
                 safe_write(f'O{r}', numeric(m_d.get('in', 0)))
 

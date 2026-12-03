@@ -1,0 +1,36 @@
+{
+  "profile_id": "sinincheon",
+  "display_name": "#1~4CC 발전설비 비파괴검사 기술용역",
+  "site_type": "annual_contract",
+  "inventory_mode": "shared",
+  "window_title": "자재·NDT 관리 프로그램 [신인천 발전소 비파괴검사]",
+  "description": "신인천 발전소 비파괴검사 업무용 연간 단가계약 프로필. 회사 공용 재고를 사용하고 작업일보·기성정산·성적서는 신인천에 저장합니다.",
+  "enabled_tabs": [
+    "stock",
+    "io_transfer",
+    "inout",
+    "daily_usage",
+    "daily_history",
+    "monthly",
+    "work_log",
+    "ndt_billing",
+    "budget",
+    "ndt_report",
+    "clients_contracts"
+  ],
+  "enable_hot_tapping": false,
+  "companies": [],
+  "company_work_categories": {},
+  "all_work_categories": [
+    "",
+    "정기",
+    "추가",
+    "보수",
+    "긴급"
+  ],
+  "billing_title": "연간 단가계약 총 계약 수량",
+  "billing_overrides": {
+    "allow_lump_sum": true
+  },
+  "work_site": "신인천"
+}

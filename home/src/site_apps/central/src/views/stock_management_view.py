@@ -530,14 +530,18 @@ def delete_selected_material_impl(self):
         messagebox.showwarning("실패", "데이터프레임에서 항목을 삭제하지 못했습니다.")
 
 
-def save_material_edits_impl(self, mat_id, new_data):
+def save_material_edits_impl(self, mat_id, new_data, *, parent=None):
     """Save edited material data back to the database"""
     # Update DataFrame (Robust matching)
+    parent = parent or self.root
     target_id_str = self.normalize_id(mat_id)
     mask = self.materials_df['MaterialID'].apply(self.normalize_id) == target_id_str
     idx = self.materials_df.index[mask].tolist()
     if not idx:
-        messagebox.showerror("오류", "자재를 찾을 수 없습니다.")
+        messagebox.showerror("오류", "자재를 찾을 수 없습니다.", parent=parent)
+        return False
+    if "제조사" in new_data and len(idx) != 1:
+        messagebox.showerror("수정 저장 실패", "같은 품목 ID가 중복되어 있습니다.", parent=parent)
         return False
 
     old_materials = self.materials_df.copy(deep=True)
@@ -547,7 +551,10 @@ def save_material_edits_impl(self, mat_id, new_data):
             col_dtype = self.materials_df[col].dtype
 
             # Handle different data types appropriately
-            if col_dtype == 'float64' or col_dtype == 'int64':
+            if col == '제조사':
+                self.materials_df[col] = self.materials_df[col].astype(object)
+                val = str(val).strip() if pd.notna(val) else ''
+            elif col_dtype == 'float64' or col_dtype == 'int64':
                 # Numeric columns - convert to float, empty becomes 0.0
                 try:
                     val = float(val) if str(val).strip() else 0.0
@@ -563,18 +570,19 @@ def save_material_edits_impl(self, mat_id, new_data):
             self.materials_df.at[idx[0], col] = val
 
     # Re-check SN extraction after edit
-    model = self.materials_df.at[idx[0], '모델명']
-    sn = self.materials_df.at[idx[0], 'SN']
-    new_model, new_sn = self.extract_sn_from_model(model, sn)
-    self.materials_df.at[idx[0], '모델명'] = new_model
-    self.materials_df.at[idx[0], 'SN'] = new_sn
+    if {'모델명', 'SN'}.intersection(new_data):
+        model = self.materials_df.at[idx[0], '모델명']
+        sn = self.materials_df.at[idx[0], 'SN']
+        new_model, new_sn = self.extract_sn_from_model(model, sn)
+        self.materials_df.at[idx[0], '모델명'] = new_model
+        self.materials_df.at[idx[0], 'SN'] = new_sn
 
     try:
         if not self.save_data(require_primary=True):
             raise RuntimeError('원본 재고 파일에 수정 내역을 저장하지 못했습니다.')
     except Exception as error:
         self.materials_df = old_materials
-        messagebox.showerror("수정 저장 실패", f"{error}\n원본 품목 정보를 복원했습니다.", parent=self.root)
+        messagebox.showerror("수정 저장 실패", f"{error}\n원본 품목 정보를 복원했습니다.", parent=parent)
         return False
 
     # Refresh everything
@@ -582,7 +590,7 @@ def save_material_edits_impl(self, mat_id, new_data):
     self.update_registration_combos()
     self.update_material_combo()
 
-    messagebox.showinfo("완료", "자재 정보가 성공적으로 수정되었습니다.")
+    messagebox.showinfo("완료", "자재 정보가 성공적으로 수정되었습니다.", parent=parent)
     return True
 
 

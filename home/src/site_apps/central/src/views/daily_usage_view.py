@@ -330,7 +330,13 @@ def setup_daily_usage_tab_impl(self):
 
     # Left column stays consecutive; the right column groups the two equipment fields.
     ttk.Label(form_content, text="방법:").grid(row=2, column=0, padx=(5, 0), pady=1, sticky='e')
-    self.cb_daily_test_method = ttk.Combobox(form_content, width=15, values=[' ', 'RT', 'PAUT', 'UT', 'MT', 'PT', 'ETC'])
+    from site_apps.central.src.power_inspection_log import catalog_path
+    profile = self.site_profile
+    power_inspections_enabled = profile.site_type == "annual_contract" and catalog_path(profile).is_file()
+    methods = [' ', 'RT', 'PAUT', 'UT', 'MT', 'PT', 'ETC']
+    if power_inspections_enabled:
+        methods.insert(-1, 'ECT')
+    self.cb_daily_test_method = ttk.Combobox(form_content, width=15, values=methods)
     self.cb_daily_test_method.grid(row=2, column=1, padx=(2, 10), pady=1, sticky='w')
     ttk.Label(form_content, text='방법별 선택 목록 · 방법 변경 시 기존 선택은 유지되므로 확인해주세요.',
               foreground='#725500').grid(row=8, column=0, columnspan=4, sticky='w', padx=5, pady=6)
@@ -481,7 +487,8 @@ def setup_daily_usage_tab_impl(self):
     self.ndt_calc_frame.grid_remove() # 기본 숨김
 
     self.ndt_work_time_var = tk.StringVar(value="일반")
-    self.ndt_loc_type_var = tk.StringVar(value="열수송관")
+    self.daily_usage_default_category = "발전설비" if power_inspections_enabled else "열수송관"
+    self.ndt_loc_type_var = tk.StringVar(value=self.daily_usage_default_category)
     self.ndt_source_var = tk.StringVar(value="Ir-192 또는 Se-75 (1.0)")
     self.ndt_thickness_var = tk.StringVar(value="15mm 이하 (1.0)")
     self.ndt_pipe_var = tk.StringVar(value="250mm 초과 [10인치 이상] (1.0)")
@@ -499,7 +506,8 @@ def setup_daily_usage_tab_impl(self):
     is_smb = self.site_profile.site_type == "smb_general"
     category_frame = ttk.Frame(row0)
     ttk.Label(category_frame, text="구분:").pack(side='left')
-    categories = ["열수송관", "핫태핑", "PAD", "PAD(C심)", "PAD(L심)", "PAD(CAP)"]
+    categories = (["발전설비"] if power_inspections_enabled else
+                  ["열수송관", "핫태핑", "PAD", "PAD(C심)", "PAD(L심)", "PAD(CAP)"])
     ttk.Combobox(category_frame, textvariable=self.ndt_loc_type_var,
                  values=categories, width=18, state="readonly").pack(side='left', padx=2)
     if is_smb:
@@ -856,6 +864,9 @@ def setup_daily_usage_tab_impl(self):
     self.lbl_ndt_calc_result.pack(side='left', fill='x', expand=True, padx=5)
 
     def _calculate_ndt_fee():
+        if power_inspections_enabled and self.ndt_loc_type_var.get() == "발전설비":
+            self.lbl_ndt_calc_result.config(text="발전설비 환산 및 계약단가는 검사일보에서 가져오세요.")
+            return
         try:
             from site_apps.central.src.ndt_billing_tab import MATERIAL_COST, LABOR_COST
             ndt_type = self.cb_daily_test_method.get().strip().upper()
@@ -1289,6 +1300,10 @@ def setup_daily_usage_tab_impl(self):
     ttk.Label(lbl_frame, text="NDT 자재 소모량 (회사별)", font=('Arial', 9, 'bold')).pack(side='left', padx=(0, 10))
     ttk.Button(lbl_frame, text="+ 회사 추가", command=self.add_ndt_company_section, width=12).pack(side='left', padx=2)
     ttk.Button(lbl_frame, text="- 마지막 회사 삭제", command=self.remove_last_ndt_company, width=15).pack(side='left', padx=2)
+    self.daily_power_company_consumables = power_inspections_enabled
+    if power_inspections_enabled:
+        ttk.Button(lbl_frame, text="선택 작업에 소모품 반영",
+                   command=lambda: self.inspection_batch.apply_company_consumables()).pack(side='left', padx=2)
     
     self.ndt_frame = ttk.LabelFrame(self.daily_method_page, labelwidget=lbl_frame)
     self.ndt_frame.grid(row=0, column=1, padx=5, pady=5, sticky='new')
@@ -1627,8 +1642,11 @@ def setup_daily_usage_tab_impl(self):
     self.bottom_dashboard = ttk.PanedWindow(history_panel, orient=tk.HORIZONTAL)
     self.bottom_dashboard.pack(fill='both', expand=True, padx=5, pady=5)
     from site_apps.central.src.inspection_batch import InspectionBatch
-    self.inspection_batch = InspectionBatch(pending_panel, self)
+    self.inspection_batch = InspectionBatch(pending_panel, self, power_inspections_enabled=power_inspections_enabled)
     self.inspection_batch.pack(fill='both', expand=True, padx=5, pady=5)
+    if power_inspections_enabled:
+        ttk.Button(input_actions, text='검사일보에서 가져오기',
+                   command=self.inspection_batch.import_power_inspections).pack(side='left', padx=3)
 
     # 1. Left: Recent Entries Mini-table
     self.recent_frame = ttk.LabelFrame(self.bottom_dashboard, text="최근 기록 (최신 날짜순 · 최대 30건)")
@@ -2050,6 +2068,9 @@ def update_daily_usage_view_impl(self):
     # Display entries and calculate totals
     total_rtk = [0.0] * len(rtk_categories)
     total_ndt = [0.0] * 7
+    linked_ndt_totals = [dict() for _ in total_ndt]
+    seen_linked_consumables = set()
+    from site_apps.central.src.inspection_batch import linked_chemical_quantities, format_chemical_quantities
     total_test_amount = 0.0
     method_totals = {}
     total_unit_price = 0.0
@@ -2363,7 +2384,18 @@ def update_daily_usage_view_impl(self):
         
         # NDT values
         ndt_vals = []
+        source, linked_quantities = linked_chemical_quantities(entry)
+        if source and linked_quantities:
+            if source in seen_linked_consumables:
+                linked_quantities = {}
+            seen_linked_consumables.add(source)
         for i, mat in enumerate(["형광자분", "흑색자분", "백색페인트", "침투제", "세척제", "현상제", "형광침투제"]):
+            if source:
+                amounts = linked_quantities.get(mat, {})
+                ndt_vals.append(format_chemical_quantities(amounts))
+                for unit, qty in amounts.items():
+                    linked_ndt_totals[i][unit] = linked_ndt_totals[i].get(unit, 0) + qty
+                continue
             v = robust_to_f(entry.get(f'NDT_{mat}'))
             if v == 0:
                 if mat == "흑색자분": v = robust_to_f(entry.get('NDT_자분'))
@@ -2437,7 +2469,8 @@ def update_daily_usage_view_impl(self):
             disp_ota = ""
             disp_row_ots = [""] * 10
             disp_rtk = [""] * 8
-            disp_ndt = [""] * 7
+            if not linked_quantities:
+                disp_ndt = [""] * 7
         
         v_tuple = (
             usage_date,
@@ -2511,7 +2544,11 @@ def update_daily_usage_view_impl(self):
         total_rtk_ready = [f"{v:.1f}" if abs(v) > 0.001 else "" for v in total_rtk]
         while len(total_rtk_ready) < 8: total_rtk_ready.append("")
         
-        total_ndt_ready = [f"{v:.1f}" if abs(v) > 0.001 else "" for v in total_ndt]
+        total_ndt_ready = [
+            ' / '.join(filter(None, (f"{legacy:.1f}" if abs(legacy) > 0.001 else "",
+                                    format_chemical_quantities(linked))))
+            for legacy, linked in zip(total_ndt, linked_ndt_totals)
+        ]
         while len(total_ndt_ready) < 7: total_ndt_ready.append("")
 
         total_values = [
@@ -2630,7 +2667,7 @@ def update_daily_usage_view_impl(self):
         # NDT Columns
         ndt_col_names = ["형광자분", "흑색자분", "백색페인트", "침투제", "세척제", "현상제", "형광침투제"]
         for i, col_name in enumerate(ndt_col_names):
-            dynamic_col_status[col_name] = is_active(total_ndt[i])
+            dynamic_col_status[col_name] = is_active(total_ndt[i]) or bool(linked_ndt_totals[i])
             
         # --- BUILD FINAL VISIBILITY (MERGED LOGIC) ---
         all_cols = list(self.daily_usage_tree['columns'])

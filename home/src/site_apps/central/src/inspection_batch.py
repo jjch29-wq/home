@@ -3,7 +3,9 @@ from copy import deepcopy
 import json
 import math
 import re
-from tkinter import ttk, messagebox
+from datetime import datetime
+from pathlib import Path
+from tkinter import BooleanVar, Listbox, StringVar, Toplevel, ttk, messagebox
 
 import pandas as pd
 
@@ -68,7 +70,7 @@ def work_interval(value):
     if len(times) != 2:
         return None
     start, end = [int(h) * 60 + int(m) for h, m in times]
-    if any(int(m) >= 60 for _, m in times):
+    if any(int(m) >= 60 for _, m in times) or start >= 1440 or end > 1440:
         return None
     if end < start or ('익일' in str(value) and end < 1440):
         end += 1440
@@ -143,6 +145,239 @@ def resolve_daily_work_site(app):
     return site
 
 
+POWER_SOURCE_PREFIX = "power-inspection:"
+POWER_STOCK_LINK = "PowerInspectionSourceID"
+POWER_STOCK_UNIT = "PowerInspectionStockUnit"
+
+
+def saved_power_materials(record):
+    try:
+        materials = json.loads(str(record.get("소모성자재 사용", record.get("소모성자재사용", ""))))
+    except ValueError:
+        return []
+    return [item for item in materials if isinstance(item, dict)] if isinstance(materials, list) else []
+
+
+def linked_chemical_quantities(record):
+    from site_apps.central.src.models.stock_calculation import chemical_key
+
+    source = str(record.get("ClientRequestID", ""))
+    if not source.startswith(POWER_SOURCE_PREFIX):
+        return "", {}
+    totals = {}
+    for item in saved_power_materials(record):
+        name = chemical_key(item.get("label", ""))
+        if not name:
+            continue
+        try:
+            qty = number(item.get("quantity"), "소모품 사용량", True)
+        except ValueError:
+            continue
+        if qty:
+            unit = str(item.get("unit") or "").strip()
+            amounts = totals.setdefault(name, {})
+            amounts[unit] = amounts.get(unit, 0) + qty
+    return source, totals
+
+
+def format_chemical_quantities(amounts):
+    return " / ".join(f"{qty:g} {unit}".strip() for unit, qty in sorted(amounts.items()))
+
+
+def power_consumable_cells(resources, chemical_names):
+    from site_apps.central.src.models.stock_calculation import chemical_key
+
+    cells = {name: [] for name in chemical_names}
+    other = []
+    for item in resources.get("materials", ()):
+        name = chemical_key(item["label"])
+        quantity = f"{item['quantity']:g} {item['unit']}".strip()
+        maker = item.get("manufacturer")
+        if maker:
+            quantity = f"{quantity} ({maker})"
+        if name in cells:
+            cells[name].append(quantity)
+        else:
+            other.append(f"{item['label']} {quantity}")
+    return tuple(" / ".join(values) for values in (*cells.values(), other))
+
+
+def apply_power_resources(plan, resources):
+    plan["power_resources"] = deepcopy(resources)
+    main = " / ".join(resources.get("main", ()))
+    aux = " / ".join(resources.get("aux", ()))
+    for record in (plan["common_data"], *plan["records_to_save"]):
+        for index in range(1, 11):
+            for key in worker_fields(index):
+                record.pop(key, None)
+        for index, worker in enumerate(resources.get("workers", ()), 1):
+            record.update(dict(zip(worker_fields(index), worker)))
+        record.update({"장비명": main, "보조장비": aux,
+                       "소모성자재 사용": json.dumps(resources.get("materials", ()), ensure_ascii=False)})
+
+
+def power_consumables(app):
+    from site_apps.central.src.method_catalog import row_classification
+
+    items = {}
+    for row in app.materials_df.to_dict("records"):
+        if str(row.get("Active", 1)).strip().lower() in ("0", "0.0", "false"):
+            continue
+        material_id = app.normalize_id(row.get("MaterialID"))
+        name = app.clean_nan(row.get("품목명", ""))
+        model = app.clean_nan(row.get("모델명", ""))
+        methods, role = row_classification(row)
+        if material_id and name and (role == "material" or
+                (not methods and not role and app._is_consumable_material(f"{name} {model}".strip(), ""))):
+            items[material_id] = row
+    return items
+
+
+def power_material_unit(app, row):
+    return app.clean_nan(row.get("관리단위", "")) or app.clean_nan(row.get("Unit", ""))
+
+
+def power_material_options(app):
+    from site_apps.central.src.method_catalog import row_classification
+
+    choices = {}
+    for material_id, material in power_consumables(app).items():
+        name = app.clean_nan(material.get("품목명", ""))
+        model = app.clean_nan(material.get("모델명", ""))
+        unit = power_material_unit(app, material)
+        label = " ".join(filter(None, (name, model)))
+        manufacturer = app.clean_nan(material.get("제조사", "")).strip() or "제조사 미등록"
+        choices[f"{manufacturer} · {label} [{material_id}] · {unit}"] = {
+            "id": material_id, "label": label, "manufacturer": manufacturer, "unit": unit,
+            "methods": tuple(sorted(row_classification(material)[0])),
+        }
+    return choices
+
+
+def commit_power_consumables(app, plans):
+    uses = [(plan, material) for plan in plans for material in plan.get("power_resources", {}).get("materials", ())]
+    if not uses:
+        return
+    from site_apps.central.src.method_catalog import row_classification
+
+    catalog = power_consumables(app)
+    transactions = []
+    for plan, usage in uses:
+        data = plan["common_data"]
+        material_id = usage["id"]
+        material = catalog.get(material_id)
+        if material is None:
+            raise ValueError(f"소모품을 재고에서 찾을 수 없습니다. {usage['label']}")
+        methods, _ = row_classification(material)
+        method = str(data.get("검사방법", "")).strip().upper()
+        if methods and method and method not in methods:
+            raise ValueError(f"{usage['label']}은 {method} 검사에 등록된 소모품이 아닙니다. 선택을 확인하세요.")
+        if usage["unit"] != power_material_unit(app, material):
+            raise ValueError(f"{usage['label']}의 재고 단위가 바뀌었습니다. 작업 목록에서 다시 선택하세요.")
+        qty = number(usage["quantity"], "소모품 사용량", True)
+        if not qty:
+            raise ValueError("소모품 사용량은 0보다 커야 합니다.")
+        transactions.append({
+            "Date": pd.to_datetime(data["Date"]), "MaterialID": material["MaterialID"], "Type": "OUT",
+            "Quantity": -qty, "User": plan["all_workers"], "Site": data["Site"],
+            "Note": f"발전설비 검사 소모품 사용 · {data['검사품명']}", POWER_STOCK_LINK: data["ClientRequestID"],
+            POWER_STOCK_UNIT: usage["unit"],
+        })
+    app.transactions_df = pd.concat([app.transactions_df, pd.DataFrame(transactions)], ignore_index=True)
+
+
+def power_import_prices(rows, profile, day, client_name):
+    from site_apps.central.src.power_billing_view import compare_daily_inspections, design_path, display_contract_lines
+    from site_apps.central.src.services.client_contract_store import load_client_contract_store
+    from site_apps.central.src.services.power_billing_claims import decimal, won
+    from decimal import DecimalException
+
+    path = design_path(profile)
+    if not path.is_file():
+        return {}
+    design = json.loads(path.read_text(encoding="utf-8"))
+    from site_apps.central.src.services.power_closure_report import load_closures
+    closures = load_closures(profile)
+    store = load_client_contract_store(profile)
+    clients = {row["client_id"]: row["name"] for row in store["clients"]}
+    day_text = day.isoformat()
+    contracts = []
+    for contract in store["contracts"]:
+        client = clients.get(contract["client_id"], "")
+        if not client or (client_name and client != client_name) or contract["contract_type"] != "annual_unit":
+            continue
+        if not (contract.get("start_date") or "0000") <= day_text <= (contract.get("end_date") or "9999"):
+            continue
+        try:
+            groups, items = display_contract_lines(contract, design["sections"])
+        except (ValueError, DecimalException):
+            continue
+        contracts.append((contract, client, groups, items))
+    _, linked, pending = compare_daily_inspections(design, [(day_text, row) for row in rows])
+    results = {row["id"]: {"reason": row["reason"]} for row in pending}
+    for row in linked:
+        scope = row["scope"]
+        closure = closures.get(scope, {})
+        matches = []
+        for contract, client, groups, items in contracts:
+            if closure and closure["contract_no"] in contract["contract_name"]:
+                continue
+            rate = items.get((scope, row["code"])) or groups.get((scope, row["group"]))
+            if rate:
+                matches.append((contract, client, rate))
+        if len(matches) != 1:
+            reason = "일치 단가 여러 건" if matches else "준공 마감" if closure else "일치 계약단가 없음"
+            results[row["id"]] = {"reason": reason}
+            continue
+        contract, client, rate = matches[0]
+        price = decimal(rate["unit_price"])
+        quantity = decimal(row["settled"])
+        results[row["id"]] = {
+            "price": int(price), "amount": won(quantity * price), "client": client,
+            "contract": contract["contract_id"], "note": f"{quantity:f} {rate['unit']} × {price:,}원/{rate['unit']}",
+        }
+    return results
+
+
+def power_inspection_plans(rows, profile, day, existing_ids, prices=None):
+    from site_apps.central.src.power_inspection_log import inspection_scope
+
+    plans = []
+    for row in rows:
+        source = f"{POWER_SOURCE_PREFIX}{profile.profile_id}:{row['id']}"
+        if source in existing_ids or row.get('status') in ('미시행', '제외'):
+            continue
+        qty = number(row.get('quantity', ''), '검사량')
+        if not qty:
+            continue
+        unit = row['unit']
+        note = ' / '.join(part for part in (
+            inspection_scope(row), *(row.get(key, '') for key in ('part', 'location', 'status', 'result', 'follow_up')),
+        ) if part)
+        if row.get('settled') or row.get('measured') or row.get('correction'):
+            note += ' / ' + ' · '.join(text for text in (
+                f"실측 {row['measured']} {row.get('measured_unit', '')}" if row.get('measured') else '',
+                row.get('correction', ''),
+                f"정산 {row['settled']} {row.get('settled_unit', '')}" if row.get('settled') else '',
+            ) if text)
+        pricing = (prices or {}).get(row["id"], {})
+        record = {
+            'ClientRequestID': source, 'Date': day, 'Site': profile.work_site_name,
+            'EntryTime': datetime.now(), '검사방법': row['method'], '검사품명': row['item'],
+            '검사량': qty, 'Usage': qty, 'Unit': unit, 'MaterialID': '', '장비명': '',
+            '업체명': '', '구분': '발전설비', '검사구분': 'REP' if row.get('status') == '재검' else 'ORI',
+            '단가': pricing.get('price', 0), '검사비': pricing.get('amount', 0),
+            '조건1': pricing.get('note', pricing.get('reason', '')),
+            'Note': ' / '.join(filter(None, (note, pricing.get('note')))),
+        }
+        if row.get('settled'):
+            record['환산물량'] = number(row['settled'], '정산물량')
+        plans.append(dict(common_data=record.copy(), records_to_save=[record], power_pricing=pricing,
+                          company_data_list=[], all_workers='', workers_list=[]))
+        existing_ids.add(source)
+    return plans
+
+
 def combine_plans(plans, shared, ot_calculator=None):
     """Preserve each inspection's crew, sharing only daily site/vehicle expenses."""
     result = deepcopy(plans)
@@ -195,6 +430,7 @@ def commit_plans(app, plans):
     lists = {name: list(getattr(app, name)) for name in list_names}
     try:
         count = sum(app._commit_usage_plan(plan, auto_save=False) for plan in plans)
+        commit_power_consumables(app, plans)
         if not app.save_data(require_primary=True):
             raise RuntimeError('일괄 저장하지 못했습니다. 입력 목록은 유지됩니다. 파일 상태를 확인한 뒤 다시 저장하세요.')
         return count
@@ -207,7 +443,61 @@ def commit_plans(app, plans):
 
 
 class InspectionBatch(ttk.LabelFrame):
-    def __init__(self, parent, app):
+    def import_power_inspections(self):
+        from site_apps.central.src.power_inspection_log import read_inspections
+        from site_apps.central.src.site_profile import get_profile_data_dir
+
+        app = self.app
+        profile = app.site_profile
+        site = resolve_daily_work_site(app)
+        if site and site != profile.work_site_name:
+            messagebox.showwarning('검사일보 가져오기', f'현장명을 {profile.work_site_name}으로 선택한 뒤 가져오세요.', parent=self)
+            return
+        if self.editing is not None:
+            messagebox.showwarning('검사일보 가져오기', '현재 수정 중인 작업을 먼저 반영해 주세요.', parent=self)
+            return
+        try:
+            day = app.ent_daily_date.get_date()
+            path = Path(get_profile_data_dir(profile)) / f"power_inspection_{day.isoformat()}.json"
+            source_ids = set(app.daily_usage_df.get('ClientRequestID', ()))
+            rows = read_inspections(path, profile.profile_id)
+            client_name = app.cb_daily_client.get().strip()
+            prices = power_import_prices(rows, profile, day, client_name)
+            plans = power_inspection_plans(rows, profile, day, source_ids, prices)
+        except (OSError, ValueError, KeyError) as error:
+            messagebox.showerror('검사일보 가져오기', str(error), parent=self)
+            return
+        if not plans:
+            messagebox.showinfo('검사일보 가져오기', '선택한 날짜에 새로 가져올 검사 실적이 없습니다.', parent=self)
+            return
+        app.cb_daily_site.set(profile.work_site_name)
+        clients = {plan['power_pricing']['client'] for plan in plans if 'client' in plan['power_pricing']}
+        if not client_name and len(clients) == 1:
+            app.cb_daily_client.set(next(iter(clients)))
+        if not client_name and len(clients) > 1:
+            messagebox.showwarning('검사일보 가져오기', '여러 발주처 계약에 연결됩니다. 발주처를 선택한 뒤 가져오세요.', parent=self)
+            return
+        incoming = {plan['common_data']['ClientRequestID']: plan for plan in json_copy(plans)}
+        for index, plan in enumerate(self.plans):
+            key = plan['common_data'].get('ClientRequestID')
+            if key in incoming:
+                refreshed = incoming.pop(key)
+                if 'power_resources' in plan:
+                    apply_power_resources(refreshed, plan['power_resources'])
+                self.plans[index] = refreshed
+        self.plans.extend(incoming.values())
+        self.render()
+        if len(plans) == 1:
+            imported_id = plans[0]['common_data']['ClientRequestID']
+            index = next(i for i, plan in enumerate(self.plans)
+                         if plan['common_data'].get('ClientRequestID') == imported_id)
+            self.tree.selection_set(str(index))
+            self.tree.see(str(index))
+        priced = sum('price' in plan['power_pricing'] for plan in plans)
+        messagebox.showinfo('검사일보 가져오기', f'{day} 검사 실적 {len(plans)}건 반영 · 계약단가 적용 {priced}건.\n'
+                            '계산조건과 검사비를 확인한 뒤 저장하세요.', parent=self)
+
+    def __init__(self, parent, app, *, power_inspections_enabled=False):
         super().__init__(parent, padding=5)
         self.app = app
         self.plans = []
@@ -218,6 +508,9 @@ class InspectionBatch(ttk.LabelFrame):
         bar = ttk.Frame(self)
         bar.pack(fill='x', pady=2)
         ttk.Button(bar, text='✏️ 선택 작업 수정', command=self.edit, style='Info.TButton').pack(side='left', padx=3)
+        if power_inspections_enabled:
+            ttk.Button(bar, text='선택 작업에 일괄 반영',
+                       command=self.open_power_batch_apply, style='Info.TButton').pack(side='left', padx=3)
         ttk.Button(bar, text='🗑️ 선택 삭제', command=self.remove, style='Danger.TButton').pack(side='left', padx=2)
         ttk.Button(bar, text='🧹 목록 비우기', command=self.clear, style='Warning.TButton').pack(side='left', padx=3)
         self.summary = ttk.Label(bar, font=('Malgun Gothic', 10, 'bold'), foreground='#1565c0')
@@ -226,11 +519,15 @@ class InspectionBatch(ttk.LabelFrame):
         cols = ('method', 'pipe', 'item', 'material', 'quantity', 'unit', 'price', 'fee', 'condition', 'workers', 'times', 'ots', 'aux_equipment')
         area = ttk.Frame(self)
         area.pack(fill='both', expand=True)
-        self.tree = ttk.Treeview(area, columns=cols, show='headings', height=5, selectmode='extended')
+        self.chemical_names = tuple(app.ndt_materials_all) if power_inspections_enabled else ()
+        chemical_columns = tuple(f"chemical_{index}" for index in range(len(self.chemical_names)))
+        consumable_columns = (*chemical_columns, "other_consumables") if power_inspections_enabled else ()
+        tree_columns = (*cols, *consumable_columns)
+        self.tree = ttk.Treeview(area, columns=tree_columns, show='headings', height=5, selectmode='extended')
         for key, title, width in zip(cols, ('방법', '관경', '검사품명', '품목/장비', '검사량', '단위', '단가', '검사비', '계산조건', '참여 인원', '참여 시간', '참여 OT', '보조장비'),
                                      (65, 75, 100, 140, 90, 75, 90, 110, 170, 160, 230, 150, 220)):
-            self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, minwidth=45, stretch=True)
+            self.tree.heading(key, text=title, anchor='center')
+            self.tree.column(key, width=width, minwidth=45, anchor='center', stretch=False)
         self.tree.pack(side='left', fill='both', expand=True)
         scroll = ttk.Scrollbar(area, orient='vertical', command=self.tree.yview)
         scroll.pack(side='right', fill='y')
@@ -238,6 +535,19 @@ class InspectionBatch(ttk.LabelFrame):
         horizontal = ttk.Scrollbar(self, orient='horizontal', command=self.tree.xview)
         horizontal.pack(fill='x')
         self.tree.configure(xscrollcommand=horizontal.set)
+        self.power_inspections_enabled = power_inspections_enabled
+        if power_inspections_enabled:
+            self.base_columns = cols
+            self.chemical_columns = chemical_columns
+            self.tree.heading("material", text="장비", anchor="center")
+            for key, title in zip(consumable_columns, (*self.chemical_names, "기타 소모품")):
+                self.tree.heading(key, text=title, anchor="center")
+                self.tree.column(key, width=120 if key != "other_consumables" else 220,
+                                 minwidth=55, stretch=False, anchor="center")
+            for key, title, width in (("workers", "인원", 65), ("times", "작업시간", 135), ("ots", "OT 합계", 85)):
+                self.tree.heading(key, text=title, anchor="center")
+                self.tree.column(key, width=width)
+            self.tree.bind('<<TreeviewSelect>>', self.sync_power_method, add='+')
         save_bar = ttk.Frame(getattr(app, 'daily_save_bar', self))
         save_bar.pack(fill='x', pady=(6, 0))
         self.footer_summary = ttk.Label(save_bar)
@@ -393,12 +703,235 @@ class InspectionBatch(ttk.LabelFrame):
         self.collapsed_vehicle_boxes.clear()
         self.refresh_vehicle_editor_button()
 
+    def sync_power_method(self, _event=None):
+        selected = self.tree.selection()
+        if self.editing is not None or len(selected) != 1:
+            return
+        data = self.plans[int(selected[0])]['common_data']
+        if str(data.get('ClientRequestID', '')).startswith(POWER_SOURCE_PREFIX):
+            method = str(data.get('검사방법', '')).strip().upper()
+            if method and method != self.app.cb_daily_test_method.get():
+                # The traced method variable refreshes detail panels without applying manual-entry defaults.
+                self.app.cb_daily_test_method.set(method)
+
+    def apply_company_consumables(self):
+        selected = self.tree.selection()
+        if not selected and not self.plans and self.save_loaded_consumables():
+            return
+        if len(selected) != 1 or not str(self.plans[int(selected[0])]["common_data"].get(
+                "ClientRequestID", "")).startswith(POWER_SOURCE_PREFIX):
+            messagebox.showinfo("소모품 반영", "등록할 작업 목록에서 검사일보로 가져온 작업 한 건을 선택하세요.", parent=self)
+            return
+        plan = self.plans[int(selected[0])]
+        try:
+            materials, fields = self.company_consumables(plan)
+        except ValueError as error:
+            messagebox.showwarning("소모품 반영", str(error), parent=self)
+            return
+        resources = dict(plan.get("power_resources", {}), materials=materials)
+        apply_power_resources(plan, resources)
+        for entry in fields:
+            entry.delete(0, "end")
+        self.render()
+        self.tree.selection_set(selected)
+
+    def save_loaded_consumables(self):
+        app = self.app
+        edit_source = getattr(app, '_daily_edit_source', None)
+        if edit_source is None:
+            return False
+        index, snapshot = edit_source
+        source = str(snapshot.get('ClientRequestID', ''))
+        if not source.startswith(POWER_SOURCE_PREFIX):
+            return False
+        try:
+            records = app.daily_usage_df
+            if index not in records.index or not records.loc[index].equals(snapshot):
+                raise ValueError('저장된 기록이 변경되었습니다. 최근 기록에서 다시 불러오세요.')
+            if (pd.to_datetime(snapshot['Date']).date() != app.ent_daily_date.get_date()
+                    or str(snapshot['Site']).strip() != resolve_daily_work_site(app)):
+                raise ValueError('불러온 기록과 입력 화면의 날짜·현장이 다릅니다. 최근 기록에서 다시 불러오세요.')
+            original = saved_power_materials(snapshot)
+            plan = {'common_data': snapshot.to_dict(), 'power_resources': {'materials': original},
+                    'all_workers': ', '.join(str(snapshot.get(worker_fields(i)[0]) or '')
+                                             for i in range(1, 11) if app.clean_nan(snapshot.get(worker_fields(i)[0])))}
+            materials, _ = self.company_consumables(plan)
+            old_quantities = {item['id']: (item['quantity'], item['unit']) for item in original}
+            new_quantities = {item['id']: (item['quantity'], item['unit']) for item in materials}
+            if old_quantities != new_quantities:
+                transactions = app.transactions_df
+                app.daily_usage_df = records.copy(deep=True)
+                app.transactions_df = transactions.copy(deep=True)
+                try:
+                    if POWER_STOCK_LINK in transactions:
+                        app.transactions_df = transactions.loc[transactions[POWER_STOCK_LINK].fillna('') != source].copy()
+                    plan['power_resources']['materials'] = materials
+                    commit_power_consumables(app, [plan])
+                    matched = app.daily_usage_df['ClientRequestID'] == source
+                    app.daily_usage_df.loc[matched, '소모성자재 사용'] = json.dumps(materials, ensure_ascii=False)
+                    if not app.save_data(require_primary=True):
+                        raise RuntimeError('원본 파일에 저장하지 못했습니다.')
+                except Exception:
+                    app.daily_usage_df, app.transactions_df = records, transactions
+                    raise
+                app._daily_edit_source = (index, app.daily_usage_df.loc[index].copy(deep=True))
+                app.update_stock_view()
+                app.update_transaction_view()
+                app.update_daily_usage_view()
+                app.update_recent_entries_view()
+        except Exception as error:
+            messagebox.showerror('약품 사용량 저장', str(error), parent=self)
+            return True
+        messagebox.showinfo('약품 사용량 저장', '불러온 작업의 약품 사용량을 저장했습니다.', parent=self)
+        return True
+
+    def company_consumables(self, plan):
+        from site_apps.central.src.models.stock_calculation import chemical_key
+
+        method = str(plan["common_data"].get("검사방법", "")).strip().upper()
+        options = power_material_options(self.app).values()
+        updates, fields = {}, []
+        for section in self.app.ndt_company_entries:
+            maker = section["_company"].get().strip()
+            for chemical, entry in section.items():
+                if chemical == "_company" or not entry.get().strip():
+                    continue
+                if not maker:
+                    raise ValueError("수량을 입력한 줄의 회사코드에 재고 제조사를 선택하세요.")
+                matches = [item for item in options if item["manufacturer"].casefold() == maker.casefold()
+                           and method in item["methods"] and chemical_key(item["label"]) == chemical]
+                if len(matches) != 1 or not matches[0]["unit"]:
+                    raise ValueError(f"{maker} {chemical}: 현재 재고 현황에서 {method}용 품목의 제조사·단위와 "
+                                     "같은 제조사의 중복 등록 여부를 확인하세요.")
+                item = matches[0]
+                if item["id"] in updates:
+                    raise ValueError(f"{maker} {chemical}의 수량은 한 줄에 입력하세요.")
+                updates[item["id"]] = dict(item, quantity=number(entry.get(), chemical, True))
+                fields.append(entry)
+        if not updates:
+            raise ValueError("반영할 약품 수량을 입력하세요.")
+        materials = {item["id"]: item for item in plan.get("power_resources", {}).get("materials", ())}
+        materials.update(updates)
+        return [item for item in materials.values() if item["quantity"]], fields
+
+    def open_power_batch_apply(self):
+        selected = self.tree.selection()
+        if not selected or any(not str(self.plans[int(index)]['common_data'].get(
+                'ClientRequestID', '')).startswith(POWER_SOURCE_PREFIX) for index in selected):
+            messagebox.showinfo('일괄 반영', '검사일보에서 가져온 작업을 목록에서 선택하세요.', parent=self)
+            return
+        dialog = Toplevel(self)
+        dialog.title('선택 작업에 일괄 반영')
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill='both', expand=True)
+        ttk.Label(frame, text=f'선택한 {len(selected)}개 작업에 상단 입력 내용을 반영합니다.').pack(anchor='w', pady=(0, 6))
+        flags = {}
+        for key, label in (('equipment', '검사 정보 · 주 장비와 보조장비'),
+                           ('materials', '검사방법 상세 · 약품 사용량'),
+                           ('workers', '작업자 · 참여 인원, 근무시간, OT, 일비')):
+            flags[key] = BooleanVar(dialog)
+            checkbox = ttk.Checkbutton(frame, text=label, variable=flags[key])
+            checkbox.pack(anchor='w')
+            if key == 'materials' and len(selected) != 1:
+                checkbox.state(['disabled'])
+                ttk.Label(frame, text='약품 사용량은 작업 한 건을 선택할 때 반영할 수 있습니다.').pack(anchor='w')
+
+        def apply():
+            try:
+                self.apply_power_batch(selected, {key for key, flag in flags.items() if flag.get()})
+            except ValueError as error:
+                messagebox.showwarning('일괄 반영', str(error), parent=dialog)
+                return
+            dialog.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill='x', pady=(8, 0))
+        ttk.Button(buttons, text='반영', command=apply).pack(side='right')
+        ttk.Button(buttons, text='취소', command=dialog.destroy).pack(side='right', padx=4)
+
+    def power_batch_workers(self):
+        from site_apps.central.src.services.ot_calculator import ot_breakdown
+        from site_apps.central.src.worker_selection import worker_is_selected
+
+        crew, names = [], set()
+        day = self.app.ent_daily_date.get_date()
+        for index in range(1, 11):
+            group = getattr(self.app, f'worker_group{index}', None)
+            if group is None or not worker_is_selected(group):
+                continue
+            name = group.get_worker().strip()
+            if not name:
+                continue
+            hours, ot, meal = (get().strip() for get in (group.get_time, group.get_ot, group.get_meal))
+            key = re.sub(r'\s+', '', name)
+            if key in names:
+                raise ValueError(f'{name}: 같은 작업자가 중복 선택되어 있습니다.')
+            if (hours or ot) and work_interval(hours) is None:
+                raise ValueError(f'{name}: 작업시간을 시작~종료 형식으로 입력하세요.')
+            if hours and not ot:
+                ot = str(ot_breakdown(hours, pd.Timestamp(day))['amount'])
+            ot_amount(ot)
+            number(meal, '작업자 일비')
+            names.add(key)
+            crew.append((name, hours, ot, meal))
+        if not crew:
+            raise ValueError('작업자 탭에서 참여 인원을 선택하세요.')
+        return crew
+
+    def apply_power_batch(self, selected, scopes):
+        from site_apps.central.src.aux_equipment import equipment_catalog, names, value
+
+        if not scopes:
+            raise ValueError('반영할 항목을 선택하세요.')
+        if self.editing is not None:
+            raise ValueError('수정 중인 작업을 먼저 반영하세요.')
+        if 'materials' in scopes and len(selected) != 1:
+            raise ValueError('약품은 작업 한 건씩 반영하세요.')
+        app = self.app
+        crew = self.power_batch_workers() if 'workers' in scopes else None
+        equipment = {}
+        if 'equipment' in scopes:
+            equipment = {role: text for role, text in
+                         (('main', app.cb_daily_equip.get()), ('aux', value(app))) if names(text)}
+            if not equipment:
+                raise ValueError('검사 정보에서 주 장비 또는 보조장비를 선택하세요.')
+        updates, fields = [], []
+        for index in map(int, selected):
+            plan = deepcopy(self.plans[index])
+            data = plan['common_data']
+            resources = dict(plan.get('power_resources', {}))
+            for role, text in equipment.items():
+                candidates, aliases = equipment_catalog(app, role, text, include_unknown=True, method=data['검사방법'])
+                labels = list(dict.fromkeys(aliases.get(item, item) for item in names(text)))
+                if any(label not in candidates for label in labels):
+                    raise ValueError(f"{data['검사방법']} 작업에 적용할 수 없는 장비가 있습니다. 장비와 작업을 확인하세요.")
+                resources[role] = labels
+            if equipment and set(resources.get('main', ())).intersection(resources.get('aux', ())):
+                raise ValueError('같은 장비를 주 장비와 보조장비에 중복 반영할 수 없습니다.')
+            if crew is not None:
+                resources['workers'] = crew
+            if 'materials' in scopes:
+                resources['materials'], fields = self.company_consumables(plan)
+            apply_power_resources(plan, resources)
+            updates.append((index, plan))
+        for index, plan in updates:
+            self.plans[index] = plan
+        for entry in fields:
+            entry.delete(0, 'end')
+        self.render()
+        self.tree.selection_set(selected)
+
     def edit(self):
         selected = self.tree.selection()
         if len(selected) != 1:
             messagebox.showinfo('작업 수정', '수정할 작업 하나를 선택하세요.')
             return
         index = int(selected[0])
+        if str(self.plans[index].get('common_data', {}).get('ClientRequestID', '')).startswith(POWER_SOURCE_PREFIX):
+            self.edit_power_resources(index)
+            return
         data = deepcopy(self.plans[index]['editor'])
         current = self.app._get_usage_session_data()
         for key in ('date', 'site', 'company', 'travel_cost', 'meal_cost', 'vehicles', 'main_memo'):
@@ -428,6 +961,185 @@ class InspectionBatch(ttk.LabelFrame):
         self.editing = index
         self.render()
         self.app.entry_canvas.yview_moveto(0)
+
+    def edit_power_resources(self, index):
+        app = self.app
+        plan = self.plans[index]
+        saved = plan.get("power_resources", {})
+        dialog = Toplevel(self)
+        dialog.title("발전설비 작업자·장비")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=10)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=plan["common_data"]["검사품명"], wraplength=680).pack(anchor="w")
+        ttk.Label(frame, text="차량·주행거리·점검은 일일 사용량 화면에서 날짜·현장 공통으로 입력합니다.").pack(anchor="w", pady=4)
+        tabs = ttk.Notebook(frame)
+        tabs.pack(fill="both", expand=True)
+        labor, equipment = (ttk.Frame(tabs, padding=8) for _ in range(2))
+        for page, title in ((labor, "작업자·OT"), (equipment, "장비")):
+            tabs.add(page, text=title)
+
+        for col, label in enumerate(("작업자", "작업시간 (08:00~17:00)", "OT 금액(원)", "일비(원)")):
+            ttk.Label(labor, text=label).grid(row=0, column=col, padx=4)
+        workers = []
+        defaults = saved.get("workers", ())
+        worktimes = tuple(getattr(app, "worktimes", ()))
+        calculated_times = {}
+        job_date = pd.to_datetime(plan["common_data"].get("Date"), errors="coerce")
+
+        def update_ot(fields, *, force=False):
+            _, time, ot, _ = fields
+            value = time.get().strip()
+            key = str(time)
+            if not value:
+                if calculated_times.get(key):
+                    ot.set("")
+                    calculated_times[key] = ""
+                return
+            if (not force and calculated_times.get(key) == value and ot.get().strip()) or work_interval(value) is None:
+                return
+            if pd.isna(job_date):
+                return
+            from site_apps.central.src.services.ot_calculator import ot_breakdown
+            amount = ot_breakdown(value, job_date)["amount"]
+            ot.set(f"{amount:,}")
+            calculated_times[key] = value
+
+        def apply_first_time():
+            participants = [fields for fields in workers if fields[0].get().strip()]
+            if not participants or work_interval(participants[0][1].get()) is None:
+                messagebox.showinfo("작업시간 일괄 적용", "첫 작업자의 작업시간을 먼저 선택하세요.", parent=dialog)
+                return
+            value = participants[0][1].get()
+            for fields in participants:
+                fields[1].set(value)
+                update_ot(fields, force=True)
+
+        for row in range(10):
+            values = defaults[row] if row < len(defaults) else ("", "", "", "")
+            fields = [StringVar(dialog, value=value) for value in values]
+            workers.append(fields)
+            if values[2]:
+                calculated_times[str(fields[1])] = values[1].strip()
+            ttk.Combobox(labor, textvariable=fields[0], values=tuple(app.users), width=17).grid(
+                row=row + 1, column=0, padx=4, pady=2,
+            )
+            time_box = ttk.Combobox(labor, textvariable=fields[1], values=worktimes, width=19)
+            time_box.grid(row=row + 1, column=1, padx=4, pady=2)
+            for event in ("<<ComboboxSelected>>", "<FocusOut>", "<Return>"):
+                time_box.bind(event, lambda _event, values=fields: update_ot(values))
+            for col, var in enumerate(fields[2:], 2):
+                ttk.Entry(labor, textvariable=var, width=12).grid(
+                    row=row + 1, column=col, padx=4, pady=2,
+                )
+            if values[1] and not values[2]:
+                update_ot(fields)
+        ttk.Button(labor, text="첫 작업자 시간 일괄 적용", command=apply_first_time).grid(
+            row=11, column=0, columnspan=4, sticky="w", padx=4, pady=(8, 2),
+        )
+
+        lists = {}
+        from site_apps.central.src.aux_equipment import equipment_catalog
+        method = plan["common_data"].get("검사방법", "")
+        selected_equipment = {key: list(dict.fromkeys(saved.get(key, ()))) for key in ("main", "aux")}
+        include_unknown = BooleanVar(dialog, value=False)
+        equipment_choices, equipment_aliases, pickers = {}, {}, {}
+        settings = ttk.Frame(equipment)
+        settings.pack(fill="x", pady=(0, 4))
+        ttk.Label(settings, text=f"검사방법 {method or '미지정'}").pack(side="left")
+
+        def refresh_candidates():
+            for role, picker in pickers.items():
+                choices, aliases = equipment_catalog(
+                    app, mode=role, include_unknown=include_unknown.get(), method=method,
+                )
+                equipment_choices[role] = choices
+                equipment_aliases[role] = aliases
+                picker["values"] = tuple(choices)
+                if picker.get() not in choices:
+                    picker.set("")
+
+        ttk.Checkbutton(settings, text="미분류 장비도 표시", variable=include_unknown,
+                        command=refresh_candidates).pack(side="right")
+
+        def refresh_equipment(key):
+            listing = lists[key]
+            listing.delete(0, "end")
+            for value in selected_equipment[key]:
+                listing.insert("end", value)
+
+        def add_equipment(key, picker):
+            value = picker.get()
+            if value not in equipment_choices[key]:
+                messagebox.showinfo("장비 추가", "드롭다운에서 장비를 선택하세요.", parent=dialog)
+                return
+            if any(value == equipment_aliases[role].get(item, item)
+                   for role, values in selected_equipment.items() for item in values):
+                messagebox.showinfo("장비 중복", "이미 주 장비 또는 보조장비로 추가된 장비입니다.", parent=dialog)
+                return
+            selected_equipment[key].append(value)
+            picker.set("")
+            refresh_equipment(key)
+
+        def remove_equipment(key):
+            for selection in reversed(lists[key].curselection()):
+                selected_equipment[key].pop(selection)
+            refresh_equipment(key)
+
+        for label, key in (("주 장비", "main"), ("보조장비", "aux")):
+            box = ttk.LabelFrame(equipment, text=label, padding=5)
+            box.pack(side="left", fill="both", expand=True, padx=4)
+            bar = ttk.Frame(box)
+            bar.pack(fill="x", pady=(0, 4))
+            picker = ttk.Combobox(bar, state="readonly", width=26)
+            pickers[key] = picker
+            picker.pack(side="left", fill="x", expand=True)
+            ttk.Button(bar, text="추가", width=5,
+                       command=lambda role=key, combo=picker: add_equipment(role, combo)).pack(side="left", padx=(4, 0))
+            ttk.Button(box, text="선택 제거", command=lambda role=key: remove_equipment(role)).pack(side="bottom", anchor="e", pady=(4, 0))
+            area = ttk.Frame(box)
+            area.pack(fill="both", expand=True)
+            listing = Listbox(area, selectmode="extended", exportselection=False, height=10, width=36)
+            scroll = ttk.Scrollbar(area, orient="vertical", command=listing.yview)
+            listing.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right", fill="y")
+            listing.pack(side="left", fill="both", expand=True)
+            lists[key] = listing
+            refresh_equipment(key)
+        refresh_candidates()
+
+        def save():
+            crew, names = [], set()
+            try:
+                for fields in workers:
+                    if fields[0].get().strip() and fields[1].get().strip() and not fields[2].get().strip():
+                        update_ot(fields)
+                    name, hours, ot, meal = (value.get().strip() for value in fields)
+                    if not any((name, hours, ot, meal)):
+                        continue
+                    key = re.sub(r"\s+", "", name)
+                    if not key or key in names:
+                        raise ValueError("작업자 이름을 입력하고 중복을 확인하세요.")
+                    if (hours or ot) and work_interval(hours) is None:
+                        raise ValueError(f"{name}: 작업시간을 08:00~17:00 형식으로 입력하세요.")
+                    ot_amount(ot)
+                    number(meal, "작업자 일비")
+                    names.add(key)
+                    crew.append((name, hours, ot, meal))
+            except ValueError as error:
+                messagebox.showwarning("작업 투입 내역", str(error), parent=dialog)
+                return
+            apply_power_resources(plan, dict(saved, workers=crew, **selected_equipment))
+            dialog.destroy()
+            self.render()
+            if self.tree.exists(str(index)):
+                self.tree.selection_set(str(index))
+
+        controls = ttk.Frame(frame)
+        controls.pack(fill="x", pady=(6, 0))
+        ttk.Button(controls, text="취소", command=dialog.destroy).pack(side="right", padx=4)
+        ttk.Button(controls, text="작업 목록에 반영", command=save).pack(side="right")
 
     def reset_job_fields(self):
         """Leave date/site/workers/expenses/vehicles available for the next job."""
@@ -474,18 +1186,51 @@ class InspectionBatch(ttk.LabelFrame):
     def render(self):
         self.tree.delete(*self.tree.get_children())
         total = 0
+        visible_chemicals = set()
+        has_other_consumables = False
+        chemicals_by_method = {
+            'MT': {'형광자분', '흑색자분', '백색페인트'},
+            'PT': {'침투제', '세척제', '현상제', '형광침투제'},
+        }
         for i, plan in enumerate(self.plans):
             data = plan['common_data']
+            pricing = plan.get('power_pricing', {})
             fee = sum(r['검사비'] for r in plan['records_to_save'])
             total += fee
             crew = participants(plan)
             names = [str(p.get(worker_fields(i)[0], '') or '').strip() for i, p in enumerate(crew, 1)]
-            times = ' / '.join(f"{names[i-1]}: {p.get(worker_fields(i)[1], '')}" for i, p in enumerate(crew, 1) if names[i-1])
-            ots = ' / '.join(f"{names[i-1]}: {p.get(worker_fields(i)[2], '') or '0'}" for i, p in enumerate(crew, 1) if names[i-1])
-            self.tree.insert('', 'end', iid=str(i), values=(data['검사방법'], data.get('관경(Inch)', ''),
-                data['검사품명'], plan.get('material_display', ''), data['검사량'], data['Unit'],
-                f"{data['단가']:,.0f}", f'{fee:,.0f}', f"{data.get('조건1', '')} / {data.get('조건2', '')}",
-                ', '.join(n for n in names if n), times, ots, data.get('보조장비', '')))
+            workers = [(name, p.get(worker_fields(i)[1], ''), p.get(worker_fields(i)[2], ''))
+                       for i, (name, p) in enumerate(zip(names, crew), 1) if name]
+            if self.power_inspections_enabled:
+                people = f'{len(workers)}명' if workers else ''
+                times = ' / '.join(dict.fromkeys(str(hours).strip() for _, hours, _ in workers if hours))
+                ots = f'{sum(ot_amount(cost) for _, _, cost in workers):,.0f}원' if workers else ''
+            else:
+                people = ', '.join(name for name, _, _ in workers)
+                times = ' / '.join(f'{name}: {hours}' for name, hours, _ in workers)
+                ots = ' / '.join(f'{name}: {cost or "0"}' for name, _, cost in workers)
+            resources = plan.get("power_resources")
+            equipment = " / ".join(resources.get("main", ())) if resources is not None else plan.get('material_display', '')
+            values = (data['검사방법'], data.get('관경(Inch)', ''),
+                data['검사품명'], equipment, data['검사량'], data['Unit'],
+                f"{data['단가']:,.0f}", f'{fee:,.0f}', pricing.get('note') or pricing.get('reason')
+                or f"{data.get('조건1', '')} / {data.get('조건2', '')}",
+                people, times, ots, data.get('보조장비', ''))
+            if self.power_inspections_enabled:
+                cells = power_consumable_cells(resources or {}, self.chemical_names)
+                method = str(data['검사방법']).strip().upper()
+                visible_chemicals.update(chemicals_by_method.get(method, ()))
+                visible_chemicals.update(name for name, cell in zip(self.chemical_names, cells) if cell)
+                has_other_consumables |= bool(cells[-1])
+                values += cells
+            self.tree.insert('', 'end', iid=str(i), values=values)
+        if self.power_inspections_enabled:
+            columns = tuple(key for name, key in zip(self.chemical_names, self.chemical_columns)
+                            if name in visible_chemicals)
+            other = ('other_consumables',) if has_other_consumables else ()
+            self.tree['displaycolumns'] = (
+                *self.base_columns[:4], 'aux_equipment', *columns, *self.base_columns[4:-1], *other,
+            )
         suffix = ' · 수정 중: 작업 담기로 반영' if self.editing is not None else ''
         self.summary.config(text=f'{len(self.plans)}개 작업 / 검사비 {total:,.0f}원 (출장비 별도){suffix}')
         footer = getattr(self, 'footer_summary', None)
@@ -537,6 +1282,21 @@ class InspectionBatch(ttk.LabelFrame):
             return
         try:
             shared = self.shared()
+            imported = [plan['common_data'] for plan in self.plans
+                        if str(plan['common_data'].get('ClientRequestID', '')).startswith(POWER_SOURCE_PREFIX)]
+            if imported:
+                if any(str(row['Date']) != str(shared['Date']) or row['Site'] != shared['Site'] for row in imported):
+                    raise ValueError('가져온 검사일보와 공통 날짜·현장명이 다릅니다. 원래 날짜·현장을 선택해 주세요.')
+                if not self.app.cb_daily_client.get().strip():
+                    raise ValueError('가져온 검사 실적을 저장하려면 발주처를 선택해 주세요.')
+                priced_clients = {plan.get('power_pricing', {}).get('client') for plan in self.plans}
+                priced_clients.discard(None)
+                if priced_clients and priced_clients != {shared['발주처']}:
+                    raise ValueError('발주처가 바뀌었습니다. 검사일보에서 다시 가져와 검사비를 확인하세요.')
+                existing_ids = set(self.app.daily_usage_df.get('ClientRequestID', ()))
+                ids = [row['ClientRequestID'] for row in imported]
+                if len(set(ids)) != len(ids) or existing_ids.intersection(ids):
+                    raise ValueError('이미 등록된 검사일보 행이 있습니다. 중복 행을 목록에서 제거해 주세요.')
             if self.app.ent_daily_test_amount.get().strip():
                 raise ValueError('현재 입력 중인 작업이 있습니다. 작업 담기를 눌러 목록에 추가한 뒤 저장하세요.')
             plans = combine_plans(self.plans, shared, getattr(self.app, '_calculate_ot_from_worktime', None))
@@ -567,6 +1327,8 @@ class InspectionBatch(ttk.LabelFrame):
             duplicate = False
             for plan in plans:
                 for record in plan['records_to_save']:
+                    if str(record.get('ClientRequestID', '')).startswith(POWER_SOURCE_PREFIX):
+                        continue
                     sig = signature(record)
                     duplicate |= sig in seen
                     seen.add(sig)

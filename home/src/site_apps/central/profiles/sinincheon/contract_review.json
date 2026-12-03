@@ -1,0 +1,22 @@
+{
+  "contract_no": "C0042620070",
+  "contract_name": "#1~4CC 발전설비 비파괴검사 기술용역",
+  "contractor": "서울검사㈜",
+  "reviewed_scope": "2CC",
+  "rate_items": [
+    {"method": "ECT", "name": "와전류탐상검사", "unit": "본", "report_design_qty": "21,255", "detail_qty": "20,323", "report_qty": "20,323", "report_rate": 4161},
+    {"method": "UT", "name": "초음파탐상검사 · 조서상 PAUT 포함", "unit": "m", "report_design_qty": "203.466", "detail_qty": "115.946", "report_qty": "155.946", "report_rate": 130478},
+    {"method": "MT", "name": "자분탐상검사", "unit": "m", "report_design_qty": "1,376.755", "detail_qty": "987.692", "report_qty": "987.692", "report_rate": 76444},
+    {"method": "PT", "name": "액체침투탐상검사", "unit": "m", "report_design_qty": "373.198", "detail_qty": "306.685", "report_qty": "306.685", "report_rate": 119592}
+  ],
+  "checks": [
+    "서명된 원계약서에서 발주처 법인명, 계약기간, 원계약 금액을 확인합니다.",
+    "계약 산출내역서에서 품목 코드, 계약 수량·단위·단가와 PAUT의 UT 포함 여부를 확인합니다.",
+    "변경계약서 또는 결재된 정산 근거에서 UT 40.000 m 차이와 공급가액 차이를 확인합니다. 조서 214,191,000원 / 보고서 305,079,000원.",
+    "기성 회차별 승인 물량과 전회 청구 누계를 확인한 뒤 금회 물량을 산정합니다."
+  ],
+  "sources": [
+    "2. 준공검사조서_2CC.xlsx · 기성내역서 A13:G31",
+    "3. 준공검사 보고서_2CC.xlsx · 준공검사 보고서 A6:H10, A25:M32"
+  ]
+}

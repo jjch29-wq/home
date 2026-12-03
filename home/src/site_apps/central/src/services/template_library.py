@@ -15,7 +15,7 @@ from site_apps.central.src.site_profile import (
     get_profiles_root,
 )
 
-SUPPORTED_TEMPLATE_MODES: tuple[str, ...] = ("PMI", "RT", "PT", "MT", "UT", "PAUT", "PHOTO", "STATEMENT")
+SUPPORTED_TEMPLATE_MODES: tuple[str, ...] = ("PMI", "RT", "PT", "MT", "UT", "PAUT", "PHOTO", "STATEMENT", "CLOSURE")
 DEFAULT_CLIENT_KEY = "default"
 TEMPLATE_CODES = ("KS", "ASME", "ASTM", "JIS", "ISO", "AWS", "API", "EN")
 
@@ -49,7 +49,7 @@ def _load_registry(profile: SiteProfile | None = None) -> dict[str, Any]:
         with open(registry_path, "r", encoding="utf-8") as stream:
             data = json.load(stream)
         if isinstance(data, dict) and isinstance(data.get("entries"), dict):
-            if (profile or get_active_profile()).profile_id == "smb_general":
+            if (profile or get_active_profile()).profile_id in ("smb_general", "sinincheon"):
                 for client, bucket in data["entries"].items():
                     for entry in bucket.values():
                         if not isinstance(entry, dict) or not entry.get("path"):
@@ -76,7 +76,7 @@ def _load_registry(profile: SiteProfile | None = None) -> dict[str, Any]:
 
 def _save_registry(data: dict[str, Any], profile: SiteProfile | None = None) -> None:
     registry_path, templates_dir = _library_paths(profile)
-    if (profile or get_active_profile()).profile_id == "smb_general":
+    if (profile or get_active_profile()).profile_id in ("smb_general", "sinincheon"):
         root = Path(templates_dir).resolve()
         data = {**data, "entries": {
             client: {mode: dict(entry) for mode, entry in bucket.items()}
@@ -152,6 +152,10 @@ def register_template(
         raise ValueError(f"지원하지 않는 적용 코드입니다: {code}")
     if mode_up not in SUPPORTED_TEMPLATE_MODES:
         raise ValueError(f"지원하지 않는 템플릿 모드입니다: {mode}")
+    if mode_up == "CLOSURE":
+        from site_apps.central.src.services.power_closure_report import enabled
+        if not enabled(profile or get_active_profile()) or code:
+            raise ValueError("준공검사 보고서 양식은 신인천에서 적용 코드 미지정으로 등록하세요.")
     if not source_path or not os.path.isfile(source_path):
         raise FileNotFoundError(f"템플릿 파일을 찾을 수 없습니다: {source_path}")
 

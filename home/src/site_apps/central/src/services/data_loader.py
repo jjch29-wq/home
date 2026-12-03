@@ -11,6 +11,30 @@ from tkinter import messagebox
 
 logger = logging.getLogger(__name__)
 
+POWER_MATERIALS_COLUMN = '소모성자재 사용'
+
+
+def normalize_inventory_headers(df):
+    import re
+
+    columns = [re.sub(r'\s+', '', str(column)) for column in df.columns]
+    aliases = [i for i, column in enumerate(columns) if re.fullmatch(r'소모성자재사용(?:\.\d+)?', column)]
+    if len(aliases) > 1:
+        # A previous load could remove the space, leaving a second column after the next save.
+        priority = sorted(aliases, key=lambda i: str(df.columns[i]).strip() != POWER_MATERIALS_COLUMN)
+        values = df.iloc[:, priority[0]].replace(r'^\s*$', pd.NA, regex=True)
+        for index in priority[1:]:
+            values = values.combine_first(df.iloc[:, index].replace(r'^\s*$', pd.NA, regex=True))
+        keep = [i for i in range(len(columns)) if i not in aliases[1:]]
+        df = df.iloc[:, keep].copy()
+        columns = [columns[i] for i in keep]
+        df.isetitem(keep.index(aliases[0]), values)
+    if aliases:
+        columns[aliases[0]] = POWER_MATERIALS_COLUMN
+    df.columns = columns
+    return df
+
+
 def _resolve_operations_workbook_path(self):
     """Return (inv_path, ops_path, separate_ops) for the active profile."""
     inv_path = os.path.abspath(self.db_path)
@@ -66,9 +90,9 @@ def load_data_impl(self):
     else:
         self._operations_version = self._inventory_version
     def normalize_cols(df):
-        if df is not None and not df.empty:
+        if df is not None:
             # 1. Standardize whitespace and handle numeric column names
-            df.columns = [re.sub(r'\s+', '', str(c)) for c in df.columns]
+            df = normalize_inventory_headers(df)
             
             # 2. [ROBUST] Fallback mapping for common garbled column names
             # Instead of a complex map, we focus on the most critical ones using partial matches
@@ -581,12 +605,12 @@ def load_data_impl(self):
                         df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0.0).astype(float)
                 setattr(self, attr, df)
 
-    # Global header cleanup: remove ALL internal and edge whitespace and drop empty Unnamed:* ghost columns
+    # Standardize headers and drop empty Unnamed:* ghost columns.
     for df_attr in ['materials_df', 'transactions_df', 'daily_usage_df', 'budget_df']:
         if hasattr(self, df_attr):
             df = getattr(self, df_attr)
-            if df is not None and not df.empty:
-                df.columns = [re.sub(r'\s+', '', str(c)) for c in df.columns]
+            if df is not None:
+                df = normalize_inventory_headers(df)
                 ghost_cols = [
                     c for c in df.columns
                     if str(c).startswith('Unnamed:')

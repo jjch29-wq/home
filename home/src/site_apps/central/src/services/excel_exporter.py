@@ -68,7 +68,8 @@ def export_daily_work_report_impl(self):
         # DB 데이터 집합 (Option 1: 전체 합산 버전)
         from site_apps.central.src.site_profile import get_active_profile
 
-        is_smb = get_active_profile().site_type == 'smb_general'
+        profile = get_active_profile()
+        is_smb = profile.site_type == 'smb_general'
         batch = getattr(self, 'inspection_batch', None)
         site_records = pd.DataFrame()
         if is_smb and batch is not None and batch.plans:
@@ -583,8 +584,31 @@ def export_daily_work_report_impl(self):
                         data['materials'][m_key] = {'used': used}
 
         from site_apps.central.src.services.report_materials import collect_chemical_usage
+        from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX
+        chemical_records = site_records
+        daily_records = self.daily_usage_df
+        if profile.site_type == 'annual_contract':
+            day = pd.to_datetime(date_val).date()
+            site_key = str(site).strip().casefold()
+            prefix = f'{POWER_SOURCE_PREFIX}{profile.profile_id}:'
+            if {'Date', 'Site', 'ClientRequestID'}.issubset(daily_records):
+                dates = pd.to_datetime(daily_records['Date'], errors='coerce').dt.date
+                sites = daily_records['Site'].astype(str).str.strip().str.casefold()
+                sources = daily_records['ClientRequestID'].fillna('').astype(str)
+                linked = daily_records.loc[(dates == day) & (sites == site_key) & sources.str.startswith(prefix)]
+                if not linked.empty:
+                    chemical_records = pd.concat([site_records, linked.loc[~linked.index.isin(site_records.index)]])
+            pending = []
+            for plan in getattr(batch, 'plans', ()):
+                job = plan['common_data']
+                if (str(job.get('ClientRequestID', '')).startswith(prefix)
+                        and pd.to_datetime(job['Date']).date() == day
+                        and str(job['Site']).strip().casefold() == site_key):
+                    pending.extend(plan['records_to_save'])
+            if pending:
+                chemical_records = pd.concat([chemical_records, pd.DataFrame(pending)], ignore_index=True)
         data['materials'].update(collect_chemical_usage(
-            site_records, getattr(self, 'ndt_company_entries', [])))
+            chemical_records, getattr(self, 'ndt_company_entries', [])))
 
         # 2.5 OT Status Gathering
         data['ot_status'] = []

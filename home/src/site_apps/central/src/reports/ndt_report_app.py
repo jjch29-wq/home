@@ -860,7 +860,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                 if not getattr(self, 'is_embedded', False) and hasattr(self.root, 'state'):
                     self.config['WINDOW_STATE'] = self.root.state()
                 if 'mode_notebook' in d:
-                    self.config['ACTIVE_TAB'] = self.mode_notebook.index("current")
+                    self.config['ACTIVE_TAB'] = self._report_tab_order[self.mode_notebook.index("current")]
                 
                 # 4. 파일 경로 관성 저장
                 self.config['PMI_TARGET_PATH'] = self.target_file_path.get()
@@ -1233,7 +1233,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                 self.config['WINDOW_GEOMETRY'] = self.root.geometry()
             if not getattr(self, 'is_embedded', False) and hasattr(self.root, 'state'):
                 self.config['WINDOW_STATE'] = self.root.state()
-            try: self.config['ACTIVE_TAB'] = self.mode_notebook.index("current")
+            try: self.config['ACTIVE_TAB'] = self._report_tab_order[self.mode_notebook.index("current")]
             except: pass
             # [FIX] Ensure the config directory exists (Prevents Errno 2)
             os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -1641,7 +1641,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         except: pass
         try:
             selected_tab = self.mode_notebook.select()
-            tab_idx = self.mode_notebook.index(selected_tab)
+            tab_idx = self._report_tab_order[self.mode_notebook.index(selected_tab)]
             self._ensure_subtab_built(tab_idx)
             tab_text = self.mode_notebook.tab(selected_tab, "text")
             if "PMI" in tab_text: self.current_mode = "PMI"
@@ -1652,6 +1652,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             elif "MT" in tab_text: self.current_mode = "MT"
             elif "PAUT" in tab_text: self.current_mode = "PAUT"
             elif "Ultrasonic (UT)" in tab_text: self.current_mode = "UT"
+            elif "준공검사 보고서" in tab_text: self.current_mode = "CLOSURE"
+            elif "비파괴검사 결과서" in tab_text: self.current_mode = "POWER_RESULTS"
             elif "사진" in tab_text:
                 self.current_mode = "PHOTO"
                 self._sync_photo_report_info()
@@ -2037,27 +2039,45 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         }
         from site_apps.central.src.site_profile import get_active_profile
 
-        if get_active_profile().site_type == "smb_general":
+        profile = get_active_profile()
+        from site_apps.central.src.services.power_closure_report import enabled as closure_reports_enabled
+        if profile.site_type == "smb_general" or closure_reports_enabled(profile):
             from site_apps.central.src.reports.ut_report_view import build_ut_report_tab
 
             ut_frame = ttk.Frame(self.mode_notebook)
             self.mode_notebook.add(ut_frame, text=" 🔬 Ultrasonic (UT) ")
             self._subtab_builders[6] = lambda: build_ut_report_tab(self, ut_frame)
-        init_tab = getattr(self, '_initial_active_tab', 0)
+        if closure_reports_enabled(profile):
+            from site_apps.central.src.reports.power_closure_report_view import build_closure_report_tab
+            from site_apps.central.src.reports.power_results_report import build_results_tab
+
+            closure_frame = ttk.Frame(self.mode_notebook)
+            self.mode_notebook.add(closure_frame, text="준공검사 보고서")
+            self._subtab_builders[7] = lambda: build_closure_report_tab(closure_frame, profile)
+            results_frame = ttk.Frame(self.mode_notebook)
+            self.mode_notebook.add(results_frame, text="비파괴검사 결과서")
+            self._subtab_builders[8] = lambda: build_results_tab(results_frame, profile)
+        self._report_tab_order = tuple(self._subtab_builders)
+        if closure_reports_enabled(profile):
+            self._report_tab_order = (4, 6, 1, 3, 2, 0, 5, 8, 7)
+            original_tabs = self.mode_notebook.tabs()
+            for index, original_index in enumerate(self._report_tab_order):
+                self.mode_notebook.insert(index, original_tabs[original_index])
+        init_tab = getattr(self, '_initial_active_tab', self._report_tab_order[0])
         if not isinstance(init_tab, int) or init_tab not in self._subtab_builders:
-            init_tab = 0
+            init_tab = self._report_tab_order[0]
         self._ensure_subtab_built(init_tab)
-        init_mode_map = {0: "PMI", 1: "RT", 2: "PT", 3: "MT", 4: "PAUT", 5: "PHOTO", 6: "UT"}
+        init_mode_map = {0: "PMI", 1: "RT", 2: "PT", 3: "MT", 4: "PAUT", 5: "PHOTO",
+                         6: "UT", 7: "CLOSURE", 8: "POWER_RESULTS"}
         self.current_mode = init_mode_map.get(init_tab, "PMI")
         if self.current_mode in self._report_info_modes():
             self._load_report_info_for_mode(self.current_mode)
         elif self.current_mode == "PHOTO":
             self._sync_photo_report_info()
-        if init_tab != 0:
-            try:
-                self.mode_notebook.select(init_tab)
-            except Exception:
-                pass
+        try:
+            self.mode_notebook.select(self._report_tab_order.index(init_tab))
+        except Exception:
+            pass
 
     def _add_sidebar_toggle(self, paned, sidebar, mode=None):
         if not getattr(self, 'is_embedded', False):

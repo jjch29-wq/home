@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
+from pathlib import Path
 import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -40,7 +42,7 @@ from site_apps.central.src.services.report_catalog_service import (
     scan_single_client_archive,
     search_catalog_items,
 )
-from site_apps.central.src.site_profile import get_active_profile
+from site_apps.central.src.site_profile import get_active_profile, get_profiles_root
 
 
 def _rate_line(fields):
@@ -56,11 +58,14 @@ class ClientContractTab(ttk.Frame):
         super().__init__(parent, padding=8)
         self.main_app = main_app
         self.profile = getattr(main_app, "site_profile", None) or get_active_profile()
+        self.contract_review_path = Path(get_profiles_root(), self.profile.profile_id, "contract_review.json")
         self._clients_by_id: dict[str, dict] = {}
         self._contracts_by_id: dict[str, dict] = {}
 
         self._build_ui()
         self.refresh_all()
+        if hasattr(self, "design_tree"):
+            self.design_tree.selection_set("all")
 
     def _build_ui(self):
         paned = ttk.PanedWindow(self, orient="horizontal")
@@ -112,6 +117,10 @@ class ClientContractTab(ttk.Frame):
         self.client_tree.bind("<<TreeviewSelect>>", self._on_client_select)
         self.client_tree.bind("<Double-1>", lambda _e: self._edit_selected_client())
 
+        design_path = self.contract_review_path.with_name("inspection_design.json")
+        if design_path.is_file():
+            self._build_inspection_design_list(left, design_path)
+
         # Right pane: Contracts (top) + Templates (bottom)
         right = ttk.PanedWindow(paned, orient="vertical")
         paned.add(right, weight=3)
@@ -120,7 +129,9 @@ class ClientContractTab(ttk.Frame):
         ctr_box = ttk.LabelFrame(right, text="📑 계약 및 자유 단가표", padding=8)
         right.add(ctr_box, weight=3)
 
-        ctr_btns = ttk.Frame(ctr_box)
+        self.formal_contract_frame = ttk.Frame(ctr_box)
+        self.formal_contract_frame.pack(fill="both", expand=True)
+        ctr_btns = ttk.Frame(self.formal_contract_frame)
         ctr_btns.pack(fill="x", pady=(0, 6))
         ttk.Button(ctr_btns, text="+ 계약 추가", command=self._add_contract, style="Primary.TButton").pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="✏️ 계약·단가표 편집", command=self._edit_selected_contract).pack(side="left", padx=2)
@@ -130,7 +141,7 @@ class ClientContractTab(ttk.Frame):
         k_cols = ("contract_name", "contract_type", "period", "budget", "rate_cnt")
         if self.profile.site_type == 'smb_general':
             k_cols += ('actual_usage',)
-            actual_bar = ttk.Frame(ctr_box)
+            actual_bar = ttk.Frame(self.formal_contract_frame)
             actual_bar.pack(fill='x', pady=(0, 6))
             self.actual_month = tk.StringVar(value=datetime.now().strftime('%Y-%m'))
             self.actual_only = tk.BooleanVar(value=True)
@@ -143,7 +154,7 @@ class ClientContractTab(ttk.Frame):
                             command=self.refresh_actual_usage).pack(side='left', padx=4)
             ttk.Button(actual_bar, text='작업내역 보기', command=self._show_actual_usage).pack(side='left', padx=4)
             self.bind('<Map>', lambda _event: self.refresh_actual_usage(warn=False), add='+')
-        self.contract_tree = ttk.Treeview(ctr_box, columns=k_cols, show="headings", selectmode="browse")
+        self.contract_tree = ttk.Treeview(self.formal_contract_frame, columns=k_cols, show="headings", selectmode="browse")
         self.contract_tree.heading("contract_name", text="계약명")
         self.contract_tree.heading("contract_type", text="계약유형")
         self.contract_tree.heading("period", text="계약기간")
@@ -159,6 +170,8 @@ class ClientContractTab(ttk.Frame):
             self.contract_tree.column('actual_usage', width=175, anchor='e')
         self.contract_tree.pack(fill="both", expand=True)
         self.contract_tree.bind("<Double-1>", lambda _e: self._edit_selected_contract())
+        if hasattr(self, "design_tree"):
+            self.review_detail_frame = ttk.Frame(ctr_box)
 
         # Template library section
         tpl_box = ttk.LabelFrame(right, text="📂 거래처별 성적서·사진대장 템플릿 라이브러리", padding=8)
@@ -167,11 +180,13 @@ class ClientContractTab(ttk.Frame):
         tpl_btns = ttk.Frame(tpl_box)
         tpl_btns.pack(fill="x", pady=(0, 6))
         self.tpl_mode_var = tk.StringVar(value="RT")
+        from site_apps.central.src.services.power_closure_report import enabled as closure_reports_enabled
         ttk.Label(tpl_btns, text="모드:").pack(side="left", padx=(0, 4))
         ttk.Combobox(
             tpl_btns,
             textvariable=self.tpl_mode_var,
-            values=SUPPORTED_TEMPLATE_MODES,
+            values=tuple(mode for mode in SUPPORTED_TEMPLATE_MODES
+                         if mode != "CLOSURE" or closure_reports_enabled(self.profile)),
             state="readonly",
             width=10,
         ).pack(side="left", padx=(0, 6))
@@ -227,6 +242,8 @@ class ClientContractTab(ttk.Frame):
         self._refresh_contracts_and_templates()
 
     def _on_client_select(self, _event=None):
+        if self._selected_client_id() and hasattr(self, "design_tree"):
+            self._show_formal_contracts()
         self._refresh_contracts_and_templates()
 
     def _refresh_contracts_and_templates(self):
@@ -663,6 +680,166 @@ class ClientContractTab(ttk.Frame):
         delete_contract(ct_id, profile=self.profile)
         self.refresh_all()
 
+    def _build_inspection_design_list(self, parent, design_path):
+        frame = ttk.LabelFrame(parent, text="설계 내역", padding=6)
+        frame.pack(fill="x", pady=(8, 0))
+        try:
+            self.inspection_design = json.loads(design_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            ttk.Label(frame, text=f"설계 내역을 열 수 없습니다. {error}", wraplength=480).pack(anchor="w")
+            return
+        self.design_tree = ttk.Treeview(frame, columns=("scope", "detail"), show="headings",
+                                        selectmode="browse", height=5)
+        self.design_tree.heading("scope", text="구분")
+        self.design_tree.heading("detail", text="조회 내용")
+        self.design_tree.column("scope", width=145, stretch=False)
+        self.design_tree.column("detail", width=240)
+        self.design_tree.insert("", "end", iid="all", values=("전체 · 검사법별", "1~4CC 배정량 및 설계금액"))
+        for section, data in self.inspection_design["sections"].items():
+            self.design_tree.insert("", "end", iid=section, values=(section, f"설계 검사항목 {len(data['items'])}개"))
+        self.design_tree.pack(fill="x")
+        self.design_tree.bind("<<TreeviewSelect>>", self._show_inspection_design)
+        ttk.Button(frame, text="등록 계약 목록", command=self._show_formal_contracts).pack(anchor="e", pady=(4, 0))
+
+    def _show_inspection_design(self, _event=None):
+        selection = self.design_tree.selection()
+        if not selection:
+            return
+        selected_client = self.client_tree.selection()
+        if selected_client:
+            self.client_tree.selection_remove(*selected_client)
+        selected_contract = self.contract_tree.selection()
+        if selected_contract:
+            self.contract_tree.selection_remove(*selected_contract)
+        self.formal_contract_frame.pack_forget()
+        self.review_detail_frame.pack(fill="both", expand=True)
+        self._render_inspection_design(selection[0])
+
+    def _show_formal_contracts(self):
+        selection = self.design_tree.selection()
+        if selection:
+            self.design_tree.selection_remove(*selection)
+        self.review_detail_frame.pack_forget()
+        self.formal_contract_frame.pack(fill="both", expand=True)
+
+    @staticmethod
+    def _design_table(parent, columns, height):
+        table = ttk.Treeview(parent, columns=[key for key, _, _ in columns],
+                             show="headings", height=height, selectmode="browse")
+        for key, label, width in columns:
+            table.heading(key, text=label)
+            table.column(key, width=width, minwidth=40, anchor="w" if key == "name" else "center")
+        return table
+
+    def _render_inspection_design(self, scope, compare=False):
+        frame = self.review_detail_frame
+        for child in frame.winfo_children():
+            child.destroy()
+        design = self.inspection_design
+        sections = design["sections"]
+        header = ttk.Frame(frame)
+        header.pack(fill="x", pady=(0, 6))
+        title = "1~4CC 전체 · 검사법별 설계 내역" if scope == "all" else f"{scope} 설계 내역"
+        ttk.Label(header, text=title).pack(side="left")
+        if scope == "2CC" and self.contract_review_path.is_file():
+            ttk.Button(header, text="설계 보기" if compare else "준공 대조",
+                       command=lambda: self._render_inspection_design(scope, not compare)).pack(side="right")
+        if compare:
+            try:
+                draft = json.loads(self.contract_review_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                ttk.Label(frame, text=f"준공 대조 내역을 열 수 없습니다. {error}").pack(anchor="w")
+                return
+            self._build_contract_review_detail(frame, draft)
+            return
+
+        def quantity(value):
+            return f"{value:,.6f}".rstrip("0").rstrip(".")
+
+        columns = [("method", "검사법", 108), ("unit", "단위", 55), ("qty", "설계량", 100)]
+        if scope == "all":
+            columns.extend((cc, cc, 90) for cc in sections)
+        columns.extend((("rate", "설계단가(원)", 115), ("fee", "설계 검사비(원)", 125)))
+        table = self._design_table(frame, columns, 4)
+        table.pack(fill="x")
+        quantities = design["totals"] if scope == "all" else sections[scope]["qty"]
+        fees = design["design_fees"] if scope == "all" else {
+            method: qty * design["rates"][method] for method, qty in quantities.items()
+        }
+        for method, qty in quantities.items():
+            values = ["UT(PAUT 포함)" if method == "UT" else method,
+                      "본" if method == "ECT" else "m", quantity(qty)]
+            if scope == "all":
+                values.extend(quantity(data["qty"][method]) for data in sections.values())
+            values.extend((f"{design['rates'][method]:,.3f}", f"{fees[method]:,.0f}"))
+            table.insert("", "end", iid=method, values=values)
+
+        insurance = design["insurance"] if scope == "all" else sections[scope]["insurance"]
+        supply = sum(fees.values()) + insurance
+        totals = f"검사비 {sum(fees.values()):,.0f}원  ·  공제료 {insurance:,.0f}원  ·  공급가액 {supply:,.0f}원"
+        if scope == "all":
+            totals += f"  ·  부가세 {design['vat']:,}원  ·  합계 {supply + design['vat']:,.0f}원"
+        ttk.Label(frame, text=totals, wraplength=900).pack(anchor="w", pady=(6, 4))
+        ttk.Label(frame, text=design["source"], wraplength=850).pack(anchor="w")
+        if scope == "all":
+            return
+
+        bar = ttk.Frame(frame)
+        bar.pack(fill="x", pady=(6, 2))
+        label = ttk.Label(bar, text="전체 검사항목")
+        label.pack(side="left")
+        ttk.Button(bar, text="전체 보기", command=lambda: table.selection_remove(*table.selection())).pack(side="right")
+        area = ttk.Frame(frame)
+        area.pack(fill="both", expand=True)
+        items = self._design_table(area, (
+            ("code", "항목코드", 85), ("part", "설비 파트", 100), ("name", "검사부위", 360),
+            ("method", "검사방법", 75), ("qty", "설계량", 90), ("unit", "단위", 55),
+        ), 8)
+        scroll = ttk.Scrollbar(area, orient="vertical", command=items.yview)
+        items.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        items.pack(side="left", fill="both", expand=True)
+
+        def filter_items(_event=None):
+            selected = table.selection()
+            method = selected[0] if selected else None
+            label.configure(text=f"{method} 검사항목" if method else "전체 검사항목")
+            items.delete(*items.get_children())
+            for item in sections[scope]["items"]:
+                if not method or item["group"] == method:
+                    items.insert("", "end", values=(item["code"], item["part"], item["name"],
+                        item["method"], quantity(item["qty"]), "본" if item["group"] == "ECT" else "m"))
+
+        table.bind("<<TreeviewSelect>>", filter_items)
+        filter_items()
+
+    def _build_contract_review_detail(self, frame, draft):
+        ttk.Label(frame, text=f"{draft['contract_no']} · {draft['contract_name']}").pack(anchor="w")
+        ttk.Label(frame, text=f"검토 구간 {draft['reviewed_scope']}   계약자 {draft['contractor']}").pack(anchor="w")
+        ttk.Label(frame, text="설계서·준공서류 기준으로 대조한 수량입니다.").pack(anchor="w", pady=(3, 8))
+        columns = (
+            ("name", "검사 품목", 240), ("unit", "단위", 50),
+            ("design_qty", "설계서 설계량", 105), ("report_design_qty", "보고서 설계량", 96),
+            ("detail_qty", "조서 기성물량", 96), ("report_qty", "보고서 시공량", 96),
+            ("report_rate", "보고서 단가(원)", 104), ("status", "대조 상태", 85),
+        )
+        table = ttk.Treeview(frame, columns=[key for key, _, _ in columns], show="headings", height=4)
+        for key, label, width in columns:
+            table.heading(key, text=label)
+            table.column(key, width=width, anchor="w" if key == "name" else "e")
+        for item in draft["rate_items"]:
+            design_qty = self.inspection_design["sections"]["2CC"]["qty"][item["method"]]
+            values = dict(item, design_qty=f"{design_qty:,.4f}".rstrip("0").rstrip("."),
+                          status="실적 확인 필요" if item["detail_qty"] != item["report_qty"] else "실적 일치")
+            table.insert("", "end", values=[
+                f"{values[key]:,}" if key == "report_rate" else values[key] for key, _, _ in columns
+            ])
+        table.pack(fill="x")
+        ttk.Label(frame, text="확인할 계약·정산 근거").pack(anchor="w", pady=(12, 4))
+        for check in draft["checks"]:
+            ttk.Label(frame, text=f"• {check}", wraplength=680).pack(anchor="w")
+        ttk.Label(frame, text="\n".join(draft["sources"]), wraplength=680).pack(anchor="w", pady=8)
+
     def _export_selected_contract_billing(self):
         ct_id = self._selected_contract_id()
         if not ct_id or ct_id not in self._contracts_by_id:
@@ -670,6 +847,9 @@ class ClientContractTab(ttk.Frame):
             return
         contract = self._contracts_by_id[ct_id]
         client = self._clients_by_id.get(contract.get("client_id", ""))
+        if self.profile.site_type == "annual_contract" and self.contract_review_path.with_name("inspection_design.json").is_file():
+            messagebox.showinfo("기성·청구서 발행", "기성 정산(NDT)에서 계약과 회차를 선택해 청구서를 출력하세요.", parent=self)
+            return
         if self.profile.site_type == 'smb_general':
             self._export_smb_actual_billing(contract, client)
             return

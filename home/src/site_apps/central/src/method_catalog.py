@@ -20,13 +20,13 @@ def classify(label, category=''):
     s = text(label).upper()
     cat = text(category).upper()
     has = lambda pattern: re.search(pattern, s, re.I) is not None
-    if has(r'MT약품|자분|백색.?페인트'):
+    if has(r'MT\s*약품|자분|백색.?페인트|대비도료'):
         return {'MT'}, 'material'
-    if has(r'PT약품|침투제|현상제|세척제'):
+    if has(r'PT\s*약품|침투제|현상제|세척제'):
         return {'PT'}, 'material'
     if cat == 'FILM' or has(r'CARESTREAM|AGFA|필름|\bFILM\b'):
         return {'RT'}, 'material'
-    if has(r'BLACK\s*LIGHT|UV.?METER|자외선|조도계|조도측정|조도.?자외선'):
+    if has(r'BLACK\s*LIGHT|UV[\s-]*(?:METER|LAMP|램프)|자외선|조도계|조도측정|조도.?자외선'):
         return {'MT', 'PT'}, 'aux'
     if has(r'SURVEY|DOSIMETER|선량계|COLLIMATOR|콜리메이터|R/CONTROL|GUIDE.?TUBE|가이드.?튜브'):
         return {'RT'}, 'aux'

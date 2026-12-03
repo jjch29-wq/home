@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 PROFILE_ENV_VAR = "PMI_SITE_PROFILE"
@@ -126,10 +127,15 @@ class SiteProfile:
     billing_title: str = ""
     billing_overrides: dict[str, Any] = field(default_factory=dict)
     data_dir: str = ""
+    work_site: str = ""
 
     @property
     def is_central(self) -> bool:
         return self.profile_id == DEFAULT_PROFILE_ID
+
+    @property
+    def work_site_name(self) -> str:
+        return self.work_site or self.display_name
 
     def is_tab_enabled(self, tab_key: str) -> bool:
         return tab_key in self.enabled_tabs
@@ -238,6 +244,7 @@ def _profile_from_dict(profile_id: str, raw: dict[str, Any]) -> SiteProfile:
         billing_title=billing_title,
         billing_overrides=billing_overrides,
         data_dir=data_dir,
+        work_site=str(raw.get("work_site") or "").strip(),
     )
 
 
@@ -316,9 +323,39 @@ def create_site_profile(
         "billing_overrides": {},
     }
     json_path = os.path.join(profile_dir, "profile.json")
-    with open(json_path, "w", encoding="utf-8") as stream:
-        json.dump(payload, stream, ensure_ascii=False, indent=2)
+    try:
+        with open(json_path, "x", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+    except FileExistsError as error:
+        raise ValueError("이미 사용 중인 프로필 ID입니다. 기존 프로필을 편집하세요.") from error
     return load_site_profile(cleaned_id)
+
+
+def update_site_profile_details(profile_id: str, display_name: str, window_title: str, description: str) -> SiteProfile:
+    if not re.fullmatch(r"[a-zA-Z0-9_\-가-힣]+", profile_id):
+        raise ValueError("프로필 ID가 올바르지 않습니다.")
+    display_name = display_name.strip()
+    if not display_name:
+        raise ValueError("표시 이름을 입력하세요.")
+    path = Path(get_profiles_root(), profile_id, "profile.json")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("프로필 설정 파일 형식을 확인하세요.")
+    payload["work_site"] = _profile_from_dict(profile_id, payload).work_site_name
+    payload.update(display_name=display_name,
+                   window_title=window_title.strip() or f"자재·NDT 관리 프로그램 [{display_name}]",
+                   description=description.strip())
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return load_site_profile(profile_id)
 
 
 def smb_shared_settings_path() -> str:
@@ -398,8 +435,8 @@ def resolve_config_path(profile: SiteProfile, default_config_path: str) -> str:
 
 
 def load_shared_worker_names(profile: SiteProfile) -> list[str]:
-    """Read the optional SMB roster while keeping per-PC settings local."""
-    if profile.profile_id != "smb_general":
+    """Read the optional roster from the current profile's data directory."""
+    if profile.is_central:
         return []
     try:
         with open(os.path.join(get_profile_data_dir(profile), "worker_roster.json"), encoding="utf-8-sig") as stream:
@@ -596,6 +633,62 @@ def pick_profile_dialog(parent=None) -> str | None:
         ttk.Button(btns, text="취소", command=dlg.destroy).pack(side="right", padx=(6, 0))
         ttk.Button(btns, text="프로필 생성", command=do_create).pack(side="right")
 
+    def open_edit_dialog():
+        selection = tree.selection()
+        if not selection:
+            messagebox.showwarning("프로필 편집", "편집할 프로필을 선택하세요.", parent=picker)
+            return
+        profile = profiles_by_id[selection[0]]
+        dlg = tk.Toplevel(picker)
+        dlg.title("사업장 / 계약 프로필 편집")
+        dlg.transient(picker)
+        previous_grab = picker.grab_current()
+        dlg.grab_set()
+        frame = ttk.Frame(dlg, padding=14)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        ttk.Label(frame, text="프로필 ID").grid(row=0, column=0, sticky="w", pady=4)
+        ttk.Label(frame, text=profile.profile_id).grid(row=0, column=1, sticky="w", pady=4)
+        name = tk.StringVar(dlg, value=profile.display_name)
+        title = tk.StringVar(dlg, value=profile.window_title)
+        details = tk.StringVar(dlg, value=profile.description)
+        name_entry = None
+        for row, (label, variable) in enumerate((("표시 이름", name), ("창 제목", title), ("설명", details)), 1):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+            entry = ttk.Entry(frame, textvariable=variable, width=50)
+            entry.grid(row=row, column=1, sticky="ew", pady=4)
+            if row == 1:
+                name_entry = entry
+        site_type = SITE_TYPE_LABELS.get(profile.site_type, profile.site_type)
+        inventory = "공용재고" if profile.inventory_mode == "shared" else "독립재고"
+        ttk.Label(frame, text=f"업무 현장명 {profile.work_site_name} · {site_type} · {inventory}").grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=5,
+        )
+
+        def close():
+            dlg.destroy()
+            if previous_grab == picker:
+                picker.grab_set()
+            tree.focus_set()
+
+        def save():
+            try:
+                updated = update_site_profile_details(profile.profile_id, name.get(), title.get(), details.get())
+            except (OSError, ValueError, TypeError) as error:
+                messagebox.showerror("프로필 편집", str(error), parent=dlg)
+                return
+            close()
+            refresh_list(select_id=updated.profile_id)
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=5, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(buttons, text="취소", command=close).pack(side="right", padx=(6, 0))
+        ttk.Button(buttons, text="저장", command=save).pack(side="right")
+        dlg.protocol("WM_DELETE_WINDOW", close)
+        dlg.bind("<Escape>", lambda _event: close())
+        name_entry.focus_set()
+        name_entry.selection_range(0, "end")
+
     def launch_clicked(event):
         selected = tree.identify_row(event.y)
         if selected:
@@ -610,6 +703,7 @@ def pick_profile_dialog(parent=None) -> str | None:
     btn_row = ttk.Frame(container)
     btn_row.pack(side="bottom", fill="x", pady=(6, 0))
     ttk.Button(btn_row, text="+ 새 프로필 추가", command=open_create_dialog).pack(side="left")
+    ttk.Button(btn_row, text="프로필 편집", command=open_edit_dialog).pack(side="left", padx=(6, 0))
     ttk.Button(btn_row, text="중소업체 공유 폴더 연결", command=connect_shared_folder).pack(side="left", padx=(6, 0))
     ttk.Button(btn_row, text="취소", command=picker.destroy).pack(side="right", padx=(6, 0))
     ttk.Button(btn_row, text="선택한 프로필로 전환" if parent is not None else "선택한 프로필로 실행",
