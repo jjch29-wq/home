@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from xml.etree import ElementTree
+from uuid import uuid4
 
 from inspect_project import read_workspace
 
@@ -48,7 +49,8 @@ HARDWARE_DEFAULTS = {"transducer_part": "", "frequency": 5.0, "elements": 64, "p
                      "element_width": 0.5, "passive_width": 10.0, "instrument": 1, "channel": 1,
                      "wedge_part": "", "velocity": 2.4, "wedge_width": 20.0, "angle": 36.0,
                      "wedge_length": 54.0, "wedge_height": 32.0, "reverse_elements": False,
-                     "show_wedge": True}
+                     "show_wedge": True, "use_element_origin": False,
+                     "wedge_x": 58.6, "wedge_xt": 10.0, "wedge_z": 11.0}
 
 
 def probe_family(part):
@@ -60,12 +62,20 @@ class WedgeProfile:
     length: float = 54.0
     height: float = 32.0
     angle: float = 36.0
+    first_element_x: float | None = None
+    first_element_z: float | None = None
 
     @property
     def rear(self):
         return WEDGE_FRONT - self.length
 
     def ramp(self):
+        if self.first_element_x is not None:
+            u0, y0 = self.element_point(0, 0)
+            gradient = tan(radians(self.angle))
+            low = max(self.rear, min(u0, u0 + (y0 + 3) / gradient))
+            high = min(WEDGE_FRONT, u0 + (y0 + self.height) / gradient)
+            return (low, y0 - (low - u0) * gradient), (high, y0 - (high - u0) * gradient)
         shoulder = WEDGE_FRONT - min(8, self.length / 5)
         low = min(3, self.height / 5)
         rise = self.height - low
@@ -77,20 +87,46 @@ class WedgeProfile:
         return ((self.rear, 0), (WEDGE_FRONT, 0), (WEDGE_FRONT, -self.height), end,
                 start, (self.rear, start[1]))
 
-    def transducer_point(self, fraction):
+    def element_point(self, index, pitch):
+        angle = radians(self.angle)
+        distance = index * pitch
+        return WEDGE_FRONT - self.first_element_x + distance * cos(angle), -self.first_element_z - distance * sin(angle)
+
+    def transducer_point(self, fraction, pitch=0.6, count=64):
+        if self.first_element_x is not None:
+            return self.element_point(fraction * (count - 1), pitch)
         (u0, y0), (u1, y1) = self.ramp()
         t = .12 + .76 * fraction
         return u0 + (u1 - u0) * t, y0 + (y1 - y0) * t
 
-    def transducer_outline(self):
-        (u0, y0), (u1, y1) = self.transducer_point(0), self.transducer_point(1)
+    def transducer_outline(self, pitch=0.6, count=64):
+        (u0, y0), (u1, y1) = self.transducer_point(0, pitch, count), self.transducer_point(1, pitch, count)
+        if count == 1 and self.first_element_x is not None:
+            angle = radians(self.angle)
+            u0, y0 = u0 - pitch * cos(angle) / 2, y0 + pitch * sin(angle) / 2
+            u1, y1 = u1 + pitch * cos(angle) / 2, y1 - pitch * sin(angle) / 2
         length = hypot(u1 - u0, y1 - y0)
         dx, dy = 3 * (y1 - y0) / length, -3 * (u1 - u0) / length
         return ((u0, y0), (u0 + dx, y0 + dy), (u1 + dx, y1 + dy), (u1, y1))
 
 
 def wedge_profile(hardware):
+    if hardware["use_element_origin"]:
+        return WedgeProfile(hardware["wedge_x"] + hardware["wedge_xt"], hardware["wedge_height"],
+                            hardware["angle"], hardware["wedge_x"], hardware["wedge_z"])
     return WedgeProfile(hardware["wedge_length"], hardware["wedge_height"], hardware["angle"])
+
+
+def valid_element_origin(hardware):
+    if not hardware["use_element_origin"]:
+        return True
+    x, xt, z = (hardware[key] for key in ("wedge_x", "wedge_xt", "wedge_z"))
+    if not (0 < x <= 1000 and 0 <= xt <= 1000 and 5 <= x + xt <= 1000
+            and 0 < z < hardware["wedge_height"] and 0 < hardware["angle"] < 90):
+        return False
+    profile = wedge_profile(hardware)
+    u, depth = profile.element_point(hardware["elements"] - 1, hardware["pitch"])
+    return u <= WEDGE_FRONT and -depth <= hardware["wedge_height"]
 ZETEC_PRESETS = (
     ("AL - 3.5 MHz", 3.5, 32, .6, .5, 15), ("AL - 5 MHz", 5, 32, .6, .5, 15),
     ("AM - 10 MHz", 10, 32, .31, .21, 10), ("AM - 2.25 MHz", 2.25, 16, .75, .65, 12),
@@ -268,15 +304,53 @@ class SideMount:
     outline: PlateOutline
     surface_top: float
     surface_bottom: float
+    source_id: str | None = None
+    station: float | None = None
 
     def point(self, u, v):
         return self.x + self.inward * v, self.depth + self.tangent * u
 
-    def moved(self, depth):
+    def moved(self, depth, remember=True):
         shift = (self.depth - depth) * self.tangent
         outline = PlateOutline(tuple((u + shift, v) for u, v in self.outline.top),
                                tuple((u + shift, v) for u, v in self.outline.bottom))
-        return replace(self, depth=depth, outline=outline)
+        station = depth - self.surface_top if remember else self.station
+        return replace(self, depth=depth, outline=outline, station=station)
+
+    def vertices(self):
+        return tuple(self.point(u, v) for u, v in (*self.outline.top, *reversed(self.outline.bottom)))
+
+    @classmethod
+    def attach(cls, face, edge_x, depth, tangent, inward, top, bottom, source_id=None, station=None):
+        outline = PlateOutline.from_polygon([((y - depth) * tangent, (x - edge_x) * inward) for x, y in face])
+        return cls(edge_x, depth, tangent, inward, outline, top, bottom, source_id,
+                   depth - top if station is None else station)
+
+    def follow(self, face, wedge_length):
+        edge_x = (min if self.inward > 0 else max)(x for x, _ in face)
+        spans = [(min(a, b), max(a, b)) for (x, a), (other_x, b) in zip(face, (*face[1:], face[0]))
+                 if isclose(x, edge_x, abs_tol=1e-8) and isclose(other_x, edge_x, abs_tol=1e-8)]
+        if not spans:
+            return None
+        top, bottom = max(spans, key=lambda span: span[1] - span[0])
+        if bottom - top < wedge_length:
+            return None
+        station = self.station if self.station is not None else self.depth - self.surface_top
+        depth = max(top + wedge_length, min(bottom, top + station))
+        return self.attach(face, edge_x, depth, self.tangent, self.inward, top, bottom, self.source_id, station)
+
+
+class Drawing(tuple):
+    """Four existing drawing fields with an identity preserved by geometry edits."""
+
+    def __new__(cls, values, uid=None):
+        drawing = super().__new__(cls, values)
+        drawing.uid = uid or uuid4().hex
+        return drawing
+
+
+def face_signature(face):
+    return {(round(x, 7), round(y, 7)) for x, y in face}
 
 
 def surface_hit(origin, vector, depth, incline, edge, cap=None, vertices=None):
@@ -397,7 +471,7 @@ def probe_rays(position, direction, kind, color, thickness, incline, edge, repre
         start = beam_entry_offset(beamset, pitch, element_count, reversed_order)
         beam_color = beamset_color(index, color)
         center = aperture_center(beamset, element_count, reversed_order) / max(1, element_count - 1)
-        source = local(*wedge.transducer_point(center))
+        source = local(*wedge.transducer_point(center, pitch, element_count))
         for angle in angles:
             if beamset.use_refraction and outline:
                 candidates = []
@@ -483,6 +557,7 @@ class Viewer:
         self.saved_side_mounts = None
         self.mount_controls = {}
         self.piece_outline = None
+        self.piece_outline_id = None
         self.annotation_selection = None
         self.annotation_drag = None
         self.view_pan = {}
@@ -860,7 +935,7 @@ class Viewer:
         else:
             annotation = (tool, self.annotation_start[1], point, "")
         self.annotation_history.append((canvas, self.annotations[canvas][:]))
-        self.annotations[canvas].append(annotation)
+        self.annotations[canvas].append(Drawing(annotation))
         self.reset_annotation_tool()
         self.render_annotations(canvas)
 
@@ -934,6 +1009,8 @@ class Viewer:
             messagebox.showerror("시험체 외곽선 확인", str(error), parent=self.root)
             return
         self.piece_outline = outline
+        source = self.annotations[self.canvas][consumed[0]] if len(consumed) == 1 else None
+        self.piece_outline_id = getattr(source, "uid", None) or uuid4().hex
         self.piece_shape.set("직접 그린 외곽선")
         self.finish_outline_draft(apply=True, consumed=consumed)
         self.draw_tool.set("선택")
@@ -1043,7 +1120,7 @@ class Viewer:
         self.annotation_history.append((canvas, notes[:]))
         insert_at = min(connected)
         notes[:] = [note for index, note in enumerate(notes) if index not in connected]
-        notes.insert(insert_at, ("연결선", points[0], points[-1], tuple(points)))
+        notes.insert(insert_at, Drawing(("연결선", points[0], points[-1], tuple(points))))
         self.annotation_selection = (canvas, insert_at)
         self.render_annotations(canvas)
         self.drawing_status.configure(text=f"선 {len(connected)}개를 하나로 묶었습니다.")
@@ -1065,7 +1142,8 @@ class Viewer:
         kind, (x1, y1), (x2, y2), text = original[index]
         if kind == "연결선":
             text = tuple((x + dx, y + dy) for x, y in text)
-        self.annotations[canvas][index] = (kind, (x1 + dx, y1 + dy), (x2 + dx, y2 + dy), text)
+        self.annotations[canvas][index] = Drawing((kind, (x1 + dx, y1 + dy), (x2 + dx, y2 + dy), text),
+                                                  getattr(original[index], "uid", None))
         self.render_annotations(canvas)
 
     def finish_annotation_drag(self, event):
@@ -1117,17 +1195,22 @@ class Viewer:
             self.draw_side_probes(canvas, lambda *vertices: [pixel for x, y in vertices
                                                             for pixel in (ox + x * scale, oy + y * scale)])
 
-    def section_faces(self):
-        faces = []
-        for kind, (x1, y1), (x2, y2), data in self.annotations[self.canvas]:
+    def section_face_records(self):
+        notes = self.annotations[self.canvas]
+        for index, note in enumerate(notes):
+            if not isinstance(note, Drawing):
+                notes[index] = note = Drawing(note)
+            kind, (x1, y1), (x2, y2), data = note
             if kind == "사각형":
-                faces.append(((x1, y1), (x2, y1), (x2, y2), (x1, y2)))
+                yield note.uid, ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
             elif kind == "연결선" and data[0] == data[-1]:
-                faces.append(data[:-1])
+                yield note.uid, data[:-1]
         if self.outline_draft is None and self.piece_outline:
             outline = self.piece_outline
-            faces.append((*outline.top, *reversed(outline.bottom)))
-        return faces
+            yield self.piece_outline_id, (*outline.top, *reversed(outline.bottom))
+
+    def section_faces(self):
+        return [face for _, face in self.section_face_records()]
 
     def draw_reinforcement(self, canvas):
         caps = t_joint_caps(self.section_faces(), *self.reinforcement_sizes)
@@ -1239,7 +1322,8 @@ class Viewer:
                 data = tuple((x + (px - x) * length / (x2 - x1), y + (py - y) * height / (y2 - y1))
                              for px, py in vertices)
                 start, end = data[0], data[-1]
-            self.annotations[canvas][index] = (kind, start, end, data)
+            source = self.annotations[canvas][index]
+            self.annotations[canvas][index] = Drawing((kind, start, end, data), getattr(source, "uid", None))
             self.render_annotations(canvas)
             dialog.destroy()
 
@@ -1359,7 +1443,8 @@ class Viewer:
                 return
             points = self.beveled_corners(corners, choice.current(), run, depth)
             self.annotation_history.append((canvas, self.annotations[canvas][:]))
-            self.annotations[canvas][index] = ("연결선", points[0], points[-1], points)
+            source = self.annotations[canvas][index]
+            self.annotations[canvas][index] = Drawing(("연결선", points[0], points[-1], points), getattr(source, "uid", None))
             self.render_annotations(canvas)
             dialog.destroy()
 
@@ -1476,11 +1561,11 @@ class Viewer:
             shallow = mount.surface_top + hardware["wedge_length"]
             deep = mount.surface_bottom
             if shallow > deep:
-                hardware.pop("side_mount")
-                self.slider(position_panel, "웨지 앞 X (mm)", front_position, *limits)
+                ttk.Label(position_panel, text="웨지를 놓을 면 길이가 부족합니다.").pack(anchor="w")
                 return
             depth = max(shallow, min(deep, mount.depth))
-            hardware["side_mount"] = mount.moved(depth)
+            if depth != mount.depth:
+                hardware["side_mount"] = mount.moved(depth, remember=False)
             side_y = tk.DoubleVar(value=-depth)
 
             def move_side():
@@ -1541,8 +1626,12 @@ class Viewer:
                       ("instrument", "장비 ID"), ("channel", "시작 채널"))),
             ("웨지", (("wedge_part", "품번"), ("velocity", "음속 (mm/µs)"),
                    ("wedge_length", "길이 (mm)"), ("wedge_height", "높이 (mm)"),
-                   ("wedge_width", "폭 (mm)"), ("angle", "형상 각도 (°)"))),
+                   ("wedge_width", "폭 (mm)"), ("angle", "형상 각도 (°)"),
+                   ("wedge_x", "X · 앞면 기준 (mm)"), ("wedge_xt", "Xt · 뒷면 기준 (mm)"),
+                   ("wedge_z", "Z · 첫 소자 높이 (mm)"))),
         )
+        coordinate_mode = tk.BooleanVar(value=hardware["use_element_origin"])
+        coordinate_fields = {}
         section_row = ttk.Frame(form)
         section_row.pack(fill="x", pady=(0, 8))
         for title, rows in sections:
@@ -1561,12 +1650,34 @@ class Viewer:
                                                 values=tuple(WEDGE_DIMENSIONS))
                     wedge_picker.grid(row=row, column=1, sticky="ew")
                 else:
-                    ttk.Entry(section, textvariable=value).grid(row=row, column=1, sticky="ew")
+                    entry = ttk.Entry(section, textvariable=value)
+                    entry.grid(row=row, column=1, sticky="ew")
+                    if key in ("wedge_length", "wedge_x", "wedge_xt", "wedge_z"):
+                        coordinate_fields[key] = entry
                 fields[key] = value
             if title == "변환자":
                 ttk.Button(section, text="목록에서 가져오기…",
                            command=lambda: self.import_transducer(dialog, fields, refresh_choices)).grid(
                                row=len(rows), columnspan=2, sticky="e", pady=(6, 0))
+            else:
+                ttk.Checkbutton(section, text="첫 소자 기준 X·Xt·Z 사용", variable=coordinate_mode).grid(
+                    row=len(rows), columnspan=2, sticky="w", pady=(6, 0))
+
+        def refresh_coordinate_mode(*_args):
+            enabled = coordinate_mode.get()
+            coordinate_fields["wedge_length"].configure(state="readonly" if enabled else "normal")
+            for key in ("wedge_x", "wedge_xt", "wedge_z"):
+                coordinate_fields[key].configure(state="normal" if enabled else "disabled")
+            if enabled:
+                try:
+                    fields["wedge_length"].set(f'{float(fields["wedge_x"].get()) + float(fields["wedge_xt"].get()):.12g}')
+                except ValueError:
+                    fields["wedge_length"].set("")
+
+        refresh_coordinate_mode()
+        coordinate_mode.trace_add("write", refresh_coordinate_mode)
+        for key in ("wedge_x", "wedge_xt"):
+            fields[key].trace_add("write", refresh_coordinate_mode)
 
         def refresh_choices():
             family = family_picker.get()
@@ -1584,6 +1695,7 @@ class Viewer:
 
         def choose_wedge(wedge):
             length, height, width = WEDGE_DIMENSIONS[wedge]
+            coordinate_mode.set(False)
             values = {"wedge_part": wedge, "wedge_width": width,
                       "wedge_length": length, "wedge_height": height}
             for key, value in values.items():
@@ -1632,7 +1744,9 @@ class Viewer:
 
         def apply():
             try:
-                values = {key: type(hardware[key])(field.get().strip()) for key, field in fields.items()}
+                values = {key: (hardware[key] if not coordinate_mode.get() and key in ("wedge_x", "wedge_xt", "wedge_z")
+                                else type(hardware[key])(field.get().strip())) for key, field in fields.items()}
+                values["use_element_origin"] = coordinate_mode.get()
                 if not (1 <= values["elements"] <= 4096 and 1 <= values["instrument"] <= 4096
                         and 1 <= values["channel"] <= 65536 and 0 < values["frequency"] <= 100
                         and 0 < values["element_width"] <= values["pitch"] <= 100
@@ -1642,6 +1756,9 @@ class Viewer:
                     raise ValueError
             except ValueError:
                 messagebox.showerror("입력 확인", "수치 범위를 확인하세요. 소자 폭은 피치 이하여야 합니다.", parent=dialog)
+                return
+            if not valid_element_origin(values):
+                messagebox.showerror("웨지 기준 치수 확인", "X·Xt·Z와 경사각에 따라 첫 소자와 마지막 소자가 웨지 안에 들어와야 합니다.", parent=dialog)
                 return
             beamsets = next(probe[-1] for probe in self.probes if probe[-2] is hardware)
             count = values["elements"]
@@ -1955,7 +2072,7 @@ class Viewer:
         ox, oy, scale, _ = self.annotation_views[self.canvas]
         x, depth = (event.x - ox) / scale, (event.y - oy) / scale
         candidates = []
-        for face in self.section_faces():
+        for source_id, face in self.section_face_records():
             xs, ys = zip(*face)
             if max(ys) - min(ys) <= max(xs) - min(xs):
                 continue
@@ -1964,32 +2081,54 @@ class Viewer:
                     continue
                 if abs(edge_x - x) * scale <= 12 and min(a, b) <= depth <= max(a, b):
                     inward = 1 if edge_x == min(xs) else -1
-                    candidates.append((abs(edge_x - x), edge_x, min(a, b), max(a, b), inward, face))
+                    candidates.append((abs(edge_x - x), edge_x, min(a, b), max(a, b), inward, source_id, face))
         if not candidates:
             self.drawing_status.configure(text="수직판 외곽의 수직선 가까이를 클릭하세요.")
             return
-        _, edge_x, top, bottom, inward, face = min(candidates)
+        _, edge_x, top, bottom, inward, source_id, face = min(candidates, key=lambda item: item[0])
         if depth - hardware["wedge_length"] < top or depth > bottom:
             self.drawing_status.configure(text="웨지 전체가 닿도록 수직면에서 더 아래쪽을 선택하세요.")
             return
         direction = probe[3]
         try:
-            outline = PlateOutline.from_polygon([((y - depth) * direction, (px - edge_x) * inward) for px, y in face])
+            mount = SideMount.attach(face, edge_x, depth, direction, inward, top, bottom, source_id)
         except ValueError as error:
             self.drawing_status.configure(text=f"측면 형상 확인: {error}")
             return
-        hardware["side_mount"] = SideMount(edge_x, depth, direction, inward, outline, top, bottom)
+        hardware["side_mount"] = mount
         self.mount_controls[id(hardware)]()
         self.side_placement = None
         self.draw()
         self.drawing_status.configure(text=f"{probe[5]} · 수직면 배치 완료")
 
     def draw_side_probes(self, canvas, points):
-        faces = self.section_faces()
+        records = dict(self.section_face_records())
+        faces = list(records.values())
         rows = {-1: 0, 1: 0}
         for _, enabled, color, direction, kind, label, _, hardware, beamsets in self.probes:
             mount = hardware.get("side_mount")
             if mount is None:
+                continue
+            saved_face = face_signature(mount.vertices())
+            if mount.source_id is None:
+                source_id = next((key for key, face in records.items() if face_signature(face) == saved_face), None)
+                if source_id is None:
+                    continue
+                mount = replace(mount, source_id=source_id)
+                hardware["side_mount"] = mount
+            face = records.get(mount.source_id)
+            if face is None:
+                continue
+            if face_signature(face) != saved_face:
+                try:
+                    updated = mount.follow(face, hardware["wedge_length"])
+                except ValueError:
+                    updated = None
+                if updated is None:
+                    continue
+                hardware["side_mount"] = mount = updated
+                self.mount_controls[id(hardware)]()
+            if mount.surface_bottom - mount.surface_top < hardware["wedge_length"]:
                 continue
             wedge = wedge_profile(hardware)
             position = -direction * WEDGE_FRONT
@@ -2010,7 +2149,8 @@ class Viewer:
             if hardware["show_wedge"]:
                 canvas.create_polygon(*points(*(local(*point) for point in wedge.outline())),
                                       fill="#a9a5de", outline="#343454", tags=("side_probe", "wedge_body"))
-                canvas.create_polygon(*points(*(local(*point) for point in wedge.transducer_outline())),
+                canvas.create_polygon(*points(*(local(*point) for point in wedge.transducer_outline(
+                    hardware["pitch"], hardware["elements"]))),
                                       fill="#645fa8", outline="#343454", tags=("side_probe", "transducer_body"))
                 canvas.create_text(*points(local(0, -wedge.height - 5)), text=label,
                                    fill="#18283c", tags=("side_probe", "probe_label"))
@@ -2148,6 +2288,7 @@ class Viewer:
             self.piece_shape.set(shape.get())
             if shape.get() != "직접 그린 외곽선":
                 self.piece_outline = None
+                self.piece_outline_id = None
             self.material.set(material)
             self.compression.set(compression)
             self.shear.set(shear)
@@ -2311,6 +2452,9 @@ class Viewer:
             "piece_shape", "piece_length", "piece_width", "thickness", "material", "compression", "shear", "index_offset")}
         piece["custom_slope_angle"] = self.custom_slope_angle
         piece["outline"] = asdict(self.piece_outline) if self.piece_outline else None
+        piece["outline_id"] = self.piece_outline_id
+        def encode_notes(notes):
+            return [(*note, getattr(note, "uid", None)) for note in notes]
         probes = []
         for offset, enabled, _, _, kind, label, scan_z, hardware, beamsets in self.probes:
             settings = hardware.copy()
@@ -2322,7 +2466,7 @@ class Viewer:
         section = self.annotations[self.canvas]
         if self.outline_draft is not None:
             original_mounts = {id(hardware): mount for hardware, mount in self.saved_side_mounts or ()}
-            draft = {"notes": section[:], "vertices": self.outline_points[:], "tool": self.draw_tool.get(),
+            draft = {"notes": encode_notes(section), "vertices": self.outline_points[:], "tool": self.draw_tool.get(),
                      "start": self.annotation_start[1] if self.annotation_start and self.annotation_start[0] is self.canvas else None,
                      "original_mounts": [asdict(mount) if (mount := original_mounts.get(id(probe[-2]))) else None
                                          for probe in self.probes]}
@@ -2330,8 +2474,8 @@ class Viewer:
         return {"format": "ultrasonic-workbench", "version": 1, "piece": piece, "weld": self.weld,
                 "beams_in_caps": self.beams_in_caps, "show_auto_reinforcement": self.show_auto_reinforcement.get(),
                 "reinforcement_sizes": self.reinforcement_sizes, "show_probe_index": self.show_probe_index.get(),
-                "probes": probes, "next_probe": self.next_probe, "section": section[:],
-                "plan": self.annotations[self.plan][:], "draft": draft}
+                "probes": probes, "next_probe": self.next_probe, "section": encode_notes(section),
+                "plan": encode_notes(self.annotations[self.plan]), "draft": draft}
 
     @staticmethod
     def decode_project(data):
@@ -2374,19 +2518,28 @@ class Viewer:
             require(tangent in (-1, 1) and inward in (-1, 1) and top <= depth <= bottom)
             shape = outline(value["outline"])
             require(shape is not None)
-            return SideMount(x, depth, tangent, inward, shape, top, bottom)
+            source_id = value.get("source_id")
+            require(source_id is None or isinstance(source_id, str) and bool(source_id))
+            station = value.get("station")
+            if station is not None:
+                number(station, 0, 2000000)
+            return SideMount(x, depth, tangent, inward, shape, top, bottom, source_id, station)
 
         def notes(values):
             result = []
             require(isinstance(values, list) and len(values) <= 10000)
-            for kind, a, b, content in values:
+            for entry in values:
+                kind, a, b, content, *identity = entry
+                require(len(identity) <= 1)
+                uid = identity[0] if identity else None
+                require(uid is None or isinstance(uid, str) and bool(uid))
                 require(kind in ("선", "사각형", "원", "문자", "거리 치수", "연결선"))
                 if kind == "연결선":
                     require(2 <= len(content) <= 2000)
                     content = tuple(map(point, content))
                 else:
                     require(isinstance(content, str))
-                result.append((kind, point(a), point(b), content))
+                result.append(Drawing((kind, point(a), point(b), content), uid))
             return result
 
         require(data["format"] == "ultrasonic-workbench" and data["version"] == 1)
@@ -2401,6 +2554,9 @@ class Viewer:
         number(piece["index_offset"], -piece["piece_length"] / 2, piece["piece_length"] / 2)
         number(piece["custom_slope_angle"], -20, 20)
         piece["outline"] = outline(piece["outline"])
+        outline_id = piece.get("outline_id")
+        require(outline_id is None or isinstance(outline_id, str) and bool(outline_id))
+        piece["outline_id"] = (outline_id or uuid4().hex) if piece["outline"] is not None else None
         require((piece["piece_shape"] == "직접 그린 외곽선") == (piece["outline"] is not None))
         probes = []
         require(isinstance(data["probes"], list) and len(data["probes"]) <= 256)
@@ -2411,7 +2567,8 @@ class Viewer:
             flag(probe["enabled"])
             number(probe["scan_z"], 0, piece["piece_width"])
             hardware = probe["hardware"].copy()
-            hardware.setdefault("show_wedge", True)
+            for name in ("show_wedge", "use_element_origin", "wedge_x", "wedge_xt", "wedge_z"):
+                hardware.setdefault(name, HARDWARE_DEFAULTS[name])
             for name, default in HARDWARE_DEFAULTS.items():
                 value = hardware[name]
                 if type(default) is bool:
@@ -2419,10 +2576,13 @@ class Viewer:
                 elif type(default) is int:
                     integer(value, 1, 65536 if name == "channel" else 4096)
                 elif type(default) is float:
-                    number(value, 0 if name == "angle" else .000001, 89.999999 if name == "angle" else 1000)
+                    number(value, 0 if name in ("angle", "wedge_xt") else .000001, 89.999999 if name == "angle" else 1000)
                 else:
                     require(isinstance(value, str))
             require(hardware["element_width"] <= hardware["pitch"])
+            require(valid_element_origin(hardware))
+            if hardware["use_element_origin"]:
+                hardware["wedge_length"] = hardware["wedge_x"] + hardware["wedge_xt"]
             if hardware.get("side_mount"):
                 hardware["side_mount"] = mount(hardware["side_mount"])
             probe["hardware"] = hardware
@@ -2465,6 +2625,7 @@ class Viewer:
         for name in ("piece_shape", "piece_length", "piece_width", "thickness", "material", "compression", "shear", "index_offset"):
             getattr(self, name).set(data["piece"][name])
         self.piece_outline = data["piece"]["outline"]
+        self.piece_outline_id = data["piece"]["outline_id"]
         self.custom_slope_angle = data["piece"]["custom_slope_angle"]
         self.weld, self.beams_in_caps = data["weld"], data["beams_in_caps"]
         self.reinforcement_sizes = data["reinforcement_sizes"]
@@ -2711,7 +2872,8 @@ class Viewer:
             center_z = (near_z + far_z) / 2
             wedge = wedge_profile(hardware)
             if hardware["show_wedge"]:
-                for profile, tag in ((wedge.outline(), "wedge_body"), (wedge.transducer_outline(), "transducer_body")):
+                for profile, tag in ((wedge.outline(), "wedge_body"),
+                                     (wedge.transducer_outline(hardware["pitch"], hardware["elements"]), "transducer_body")):
                     vertices = [(x + direction * u, depth) for u, depth in (*profile, profile[0])]
                     for z in (near_z, far_z):
                         line([(px, surface(px) + depth, z) for px, depth in vertices], fill=color, tags=(tag,))
@@ -2877,7 +3039,8 @@ class Viewer:
             if hardware["show_wedge"]:
                 canvas.create_polygon(*points(*(local(*point) for point in wedge.outline())),
                                       fill="#a9a5de", outline="#343454", tags=("wedge_body",))
-                canvas.create_polygon(*points(*(local(*point) for point in wedge.transducer_outline())),
+                canvas.create_polygon(*points(*(local(*point) for point in wedge.transducer_outline(
+                    hardware["pitch"], hardware["elements"]))),
                                       fill="#645fa8", outline="#343454", tags=("transducer_body",))
                 canvas.create_text(*points(local(3, -wedge.height - 4)), text=label, fill="#18283c", tags=("probe_label",))
             if hardware["show_wedge"] and self.editing_beamset and self.editing_beamset[0] is beamsets:
@@ -2885,7 +3048,7 @@ class Viewer:
                 selected_order = element_order(beamsets[index], hardware["reverse_elements"]) if index < len(beamsets) else hardware["reverse_elements"]
                 low, high = (hardware["elements"], 1) if selected_order else (1, hardware["elements"])
                 for fraction, number in ((0, low), (1, high)):
-                    u, depth = wedge.transducer_point(fraction)
+                    u, depth = wedge.transducer_point(fraction, hardware["pitch"], hardware["elements"])
                     canvas.create_text(*points(local(u, depth - 7)), text=str(number), fill="#18283c")
             if enabled.get() and hardware["show_wedge"]:
                 for beam_color, path in probe_rays(x, direction, kind, color, thickness, incline, edge,
