@@ -8,10 +8,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+import webbrowser
 from xml.etree import ElementTree
 from uuid import uuid4
 
 from inspect_project import read_workspace
+from review_report import INSTRUMENT_FIELDS, REPORT_FIELDS, REPORT_LANGUAGES, render_review_sheet, section_svg
 
 
 TRANSDUCER_COLUMNS = ("Manufacturer", "PartNo", "Frequency", "TotalElements", "ElementPitch",
@@ -43,6 +45,11 @@ PROBE_WEDGE_PRESETS = {
 }
 WEDGE_FRONT = 9.0
 PROJECT_FILE_TYPES = (("초음파 작업대 프로젝트", "*.utwork.json"), ("JSON", "*.json"))
+INSTRUMENT_PRESETS = (
+    "OMNISCAN_X3(64:128PR) PAUT (QC-0093084)",
+    "PAUT MX2 (OMNI2-103085)",
+    "OmniScan-MX2 PAUT (OMNI2-100055)",
+)
 PROBE_KINDS = ("PA", "듀얼 PA", "TOFD", "일반 UT")
 DRAW_TOOLS = ("선택", "화면 이동", "선", "사각형", "원", "문자", "거리 치수", "시험체 외곽선")
 HARDWARE_DEFAULTS = {"transducer_part": "", "frequency": 5.0, "elements": 64, "pitch": 0.6,
@@ -533,10 +540,205 @@ def probe_rays(position, direction, kind, color, thickness, incline, edge, repre
             yield beam_color, [source, entry, bounce, end]
 
 
+def beamtool_workspace_project(path: Path) -> dict:
+    """Convert a BeamTool 8 (.ebwk) workspace XML into a validated workbench project dict."""
+    root = ElementTree.parse(path).getroot()
+    if root.tag != "Workspace" or root.get("Version") != "8":
+        raise ValueError("BeamTool 8 워크스페이스(.ebwk) 형식이 아닙니다.")
+
+    def read_float(element, attr, default):
+        if element is None:
+            return default
+        raw = element.get(attr)
+        if raw in (None, ""):
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            return default
+        return value if isfinite(value) else default
+
+    def read_int(element, attr, default):
+        return int(round(read_float(element, attr, default)))
+
+    def clamp(value, low, high):
+        return max(low, min(high, value))
+
+    piece_elem = next((elem for elem in root.iter("Piece") if elem.attrib), None)
+    piece_length = clamp(read_float(piece_elem, "Length", 200.0), 160.0, 1000.0)
+    piece_width = clamp(read_float(piece_elem, "Width", 100.0), 1.0, 10000.0)
+    thickness = clamp(read_float(piece_elem, "Thickness", 10.0), 5.0, 30.0)
+    material = ((piece_elem.get("MaterialName") if piece_elem is not None else None) or "Steel 1020").strip() or "Steel 1020"
+    compression = clamp(read_float(piece_elem, "Velocity", 5.89), 0.1, 20.0)
+    shear = clamp(read_float(piece_elem, "VelocityShear", 3.24), 0.1, compression)
+    index_offset = clamp(read_float(piece_elem, "IndexOffset", 0.0), -piece_length / 2, piece_length / 2)
+    haz_width = clamp(read_float(piece_elem, "HAZWidth", 5.0), 0.0, 30.0)
+    reflect_cap = piece_elem is not None and piece_elem.get("ReflectCap") == "1"
+
+    weld_geom = piece_elem.find("WeldGeometry") if piece_elem is not None else None
+    upper_fill = weld_geom.find("UpperFill") if weld_geom is not None else None
+    root_elem = weld_geom.find("Root") if weld_geom is not None else None
+    top_cap = weld_geom.find("TopCap") if weld_geom is not None else None
+    bottom_cap = weld_geom.find("BottomCap") if weld_geom is not None else None
+
+    weld = (
+        haz_width,
+        clamp(read_float(upper_fill, "Angle", 30.0), 0.0, 60.0),
+        clamp(read_float(root_elem, "Height", 2.0), 0.0, 5.0),
+        clamp(read_float(root_elem, "GapWidth", 2.0), 0.0, 20.0),
+        clamp(read_float(top_cap, "Height", 2.0), 0.0, 10.0),
+        clamp(read_float(bottom_cap, "Height", 2.0), 0.0, 10.0),
+    )
+    cap_overlaps = (
+        clamp(read_float(top_cap, "Overlap", 2.0), 0.0, 20.0),
+        clamp(read_float(bottom_cap, "Overlap", 2.0), 0.0, 20.0),
+    )
+
+    kind_map = {"PA": "PA", "TOFD": "TOFD", "UT": "일반 UT", "Conventional": "일반 UT"}
+    raw_probes = list(root.iter("Probe"))
+    label_counts = {}
+    for elem in raw_probes:
+        name = (elem.get("Label") or "").strip()
+        label_counts[name] = label_counts.get(name, 0) + 1
+
+    probes = []
+    focus_note = ""
+    for idx, probe_elem in enumerate(raw_probes, 1):
+        kind = kind_map.get((probe_elem.get("Type") or "PA").strip(), "PA")
+        front = read_float(probe_elem, "FrontPosition", -20.0)
+        mirrored = probe_elem.get("Mirrored") == "1"
+        if front < 0 or (front == 0 and not mirrored):
+            position = clamp(front - WEDGE_FRONT, -75.0, -10.0)
+            side_name = "좌측"
+        else:
+            position = clamp(front + WEDGE_FRONT, 10.0, 75.0)
+            side_name = "우측"
+        base_label = (probe_elem.get("Label") or f"{kind} {idx}").strip()
+        label = f"{base_label} ({side_name})" if label_counts.get(base_label, 0) > 1 else base_label
+        scan_z = clamp(read_float(probe_elem, "SidePosition", 0.0), 0.0, piece_width)
+        enabled = probe_elem.get("DisplayOnDrawing", "1") != "0"
+
+        hardware = HARDWARE_DEFAULTS.copy()
+        transducer = probe_elem.find("Transducer")
+        if transducer is not None:
+            elements = clamp(read_int(transducer, "TotalElements", hardware["elements"]), 1, 4096)
+            pitch = clamp(read_float(transducer, "ElementPitch", hardware["pitch"]), 0.01, 1000.0)
+            element_width = clamp(read_float(transducer, "ElementWidth", pitch), 0.01, pitch)
+            hardware.update(
+                transducer_part=(transducer.get("PartNumber") or "").strip(),
+                frequency=clamp(read_float(transducer, "Frequency", hardware["frequency"]), 0.1, 1000.0),
+                elements=elements,
+                pitch=pitch,
+                element_width=element_width,
+                passive_width=clamp(read_float(transducer, "ElementPassiveWidth", hardware["passive_width"]), 0.1, 1000.0),
+                reverse_elements=transducer.get("TransducerReversed") == "1",
+                instrument=clamp(read_int(transducer, "InstrumentID", 1), 1, 4096),
+                channel=clamp(read_int(transducer, "StartChannel", 1), 1, 65536),
+            )
+        wedge = probe_elem.find("Wedge")
+        if wedge is not None:
+            wedge_x = clamp(read_float(wedge, "X", hardware["wedge_x"]), 0.01, 1000.0)
+            wedge_xt = clamp(read_float(wedge, "Xt", hardware["wedge_xt"]), 0.0, 1000.0)
+            wedge_z = clamp(read_float(wedge, "Z", hardware["wedge_z"]), 0.01, 1000.0)
+            wedge_height = clamp(read_float(wedge, "Height", hardware["wedge_height"]), 0.1, 1000.0)
+            wedge_angle = clamp(read_float(wedge, "Angle", hardware["angle"]), 0.0, 89.9)
+            hardware.update(
+                wedge_part=(wedge.get("PartNumber") or "").strip(),
+                velocity=clamp(read_float(wedge, "Velocity", hardware["velocity"]), 0.1, 1000.0),
+                wedge_width=clamp(read_float(wedge, "Width", hardware["wedge_width"]), 0.1, 1000.0),
+                angle=wedge_angle,
+                wedge_height=wedge_height,
+                wedge_x=wedge_x,
+                wedge_xt=wedge_xt,
+                wedge_z=wedge_z,
+                wedge_length=clamp(wedge_x + wedge_xt, 5.0, 1000.0),
+                use_element_origin=True,
+            )
+            if not valid_element_origin(hardware):
+                hardware["use_element_origin"] = False
+
+        beamsets = []
+        for bs_elem in probe_elem.iter("Beamset"):
+            beams = list(bs_elem.iter("Beam"))
+            beam_angles = [read_float(b, "RefractedAngle", None) for b in beams]
+            beam_angles = [a for a in beam_angles if a is not None]
+            default_start = min(beam_angles) if beam_angles else 40.0
+            default_stop = max(beam_angles) if beam_angles else 70.0
+            start = clamp(read_float(bs_elem, "AngleMin", default_start), 0.0, 80.0)
+            stop = clamp(read_float(bs_elem, "AngleMax", default_stop), start, 80.0)
+            num_beams = read_int(bs_elem, "NumBeams", len(beam_angles) or 1)
+            step = clamp(round((stop - start) / (num_beams - 1), 4), 0.1, 80.0) if num_beams > 1 and stop > start else 1.0
+            first_el = clamp(read_int(bs_elem, "StartElement", 1), 1, hardware["elements"])
+            aperture = clamp(read_int(bs_elem, "ApertureElements", hardware["elements"]),
+                             1, hardware["elements"] - first_el + 1)
+            beamsets.append(asdict(Beamset(start=start, stop=stop, step=step,
+                                           first_element=first_el, aperture=aperture)))
+            if not focus_note:
+                fl = read_float(bs_elem, "FocusLength", 0.0)
+                gs = read_float(bs_elem, "GateStart", 0.0)
+                gl = read_float(bs_elem, "GateLength", 0.0)
+                if fl or gs or gl:
+                    focus_note = f"BeamTool 기록: 초점거리 {fl:g} mm / Gate 시작 {gs:g} mm · 길이 {gl:g} mm"
+
+        probes.append({
+            "kind": kind,
+            "label": label,
+            "position": position,
+            "scan_z": scan_z,
+            "enabled": enabled,
+            "hardware": hardware,
+            "beamsets": beamsets,
+        })
+
+    def join_attrs(*attrs):
+        return " / ".join(val for attr in attrs if (val := (root.get(attr) or "").strip()))
+
+    metadata = {"project": join_attrs("Project", "ProjectName", "WeldID") or path.stem}
+    if instrument := join_attrs("InstrumentManufacturer", "InstrumentModel"):
+        metadata["instrument"] = instrument
+    if setup := join_attrs("ProcedureID", "Procedure"):
+        metadata["setup"] = setup
+    if focus_note:
+        metadata["focus"] = focus_note
+    metadata["remarks"] = (root.get("Notes") or "").strip() or f"BeamTool 8 워크스페이스({path.name})에서 불러옴"
+
+    raw_project = {
+        "format": "ultrasonic-workbench",
+        "version": 1,
+        "piece": {
+            "piece_shape": "평판",
+            "piece_length": piece_length,
+            "piece_width": piece_width,
+            "thickness": thickness,
+            "material": material,
+            "compression": compression,
+            "shear": shear,
+            "index_offset": index_offset,
+            "custom_slope_angle": 0.0,
+            "outline": None,
+            "outline_id": None,
+        },
+        "weld": weld,
+        "cap_overlaps": cap_overlaps,
+        "beams_in_caps": (reflect_cap, reflect_cap),
+        "show_auto_reinforcement": False,
+        "reinforcement_sizes": (2.0, 2.0),
+        "show_probe_index": True,
+        "probes": probes,
+        "next_probe": len(probes) + 1,
+        "section": [],
+        "plan": [],
+        "draft": None,
+        "report_metadata": metadata,
+    }
+    return Viewer.decode_project(raw_project)
+
+
 class Viewer:
     def __init__(self, root):
         self.root = root
         self.project_path = None
+        self.report_metadata = {}
         root.title("초음파 검사 단면 작업대")
         root.geometry("1150x720")
         root.minsize(780, 500)
@@ -565,8 +767,10 @@ class Viewer:
         menu = tk.Menu(root)
         file_menu = tk.Menu(menu, tearoff=False)
         file_menu.add_command(label="프로젝트 열기…", accelerator="Ctrl+Shift+O", command=self.open_project)
+        file_menu.add_command(label="새 A10 10T 스캔 플랜", command=self.new_a10_10t_project)
         file_menu.add_command(label="프로젝트 저장", accelerator="Ctrl+S", command=self.save_project)
         file_menu.add_command(label="프로젝트 다른 이름으로 저장…", command=lambda: self.save_project(save_as=True))
+        file_menu.add_command(label="검토서 출력…", command=self.configure_report)
         file_menu.add_separator()
         file_menu.add_command(label="BeamTool 8 설정 열기…", accelerator="Ctrl+O", command=self.open_workspace)
         file_menu.add_separator()
@@ -592,6 +796,7 @@ class Viewer:
         ttk.Button(header, text="시험체 설정…", command=self.configure_piece).pack(side="left", padx=(4, 0))
         ttk.Button(header, text="새 시험체 그리기", command=self.start_piece_outline).pack(side="left", padx=(4, 0))
         ttk.Button(header, text="용접부 설정…", command=self.configure_weld).pack(side="left")
+        ttk.Button(header, text="장비 설정…", command=self.configure_instrument).pack(side="left", padx=(4, 0))
         probe_button = ttk.Menubutton(header, text="탐촉자 추가 ▾")
         probe_menu = tk.Menu(probe_button, tearoff=False)
         for label in PROBE_KINDS:
@@ -601,6 +806,7 @@ class Viewer:
         ttk.Separator(header, orient="vertical").pack(side="left", fill="y", padx=8)
         ttk.Button(header, text="단면 스케치", command=lambda: self.tabs.select(self.canvas)).pack(side="left")
         ttk.Button(header, text="파일 설정", command=lambda: self.tabs.select(self.settings)).pack(side="left", padx=4)
+        ttk.Button(header, text="검토서 출력…", command=self.configure_report).pack(side="right", padx=(4, 0))
         for label, command in (("확대", lambda: self.change_zoom(1.25)),
                                ("축소", lambda: self.change_zoom(0.8)),
                                ("화면 맞춤", self.fit_view)):
@@ -682,6 +888,7 @@ class Viewer:
         self.compression = tk.DoubleVar(value=5.890)
         self.shear = tk.DoubleVar(value=3.240)
         self.weld = (5.0, 30.0, 2.0, 2.0, 2.0, 2.0)
+        self.cap_overlaps = (2.0, 2.0)
         self.beams_in_caps = (False, False)
         self.slider(controls, "판 두께 (mm)", self.thickness, 5, 30)
         sidebar = tk.Canvas(controls, width=230, highlightthickness=0)
@@ -2319,7 +2526,9 @@ class Viewer:
         preview.pack(side="right", fill="both", expand=True, padx=(0, 12), pady=12)
         inputs = []
         for label, value in zip(("HAZ 폭 (mm)", "베벨 각도 (°)", "루트 높이 (mm)",
-                                 "루트 간격 (mm)", "상부 캡 높이 (mm)", "하부 캡 높이 (mm)"), self.weld):
+                                 "루트 간격 (mm)", "상부 캡 높이 (mm)", "하부 캡 높이 (mm)",
+                                 "상부 캡 오버랩 (mm)", "하부 캡 오버랩 (mm)"),
+                                (*self.weld, *self.cap_overlaps)):
             ttk.Label(form, text=label).pack(anchor="w")
             entry = ttk.Entry(form, width=18)
             entry.insert(0, str(value))
@@ -2331,16 +2540,17 @@ class Viewer:
 
         def read_values():
             values = tuple(float(entry.get()) for entry in inputs)
-            haz, angle, root, gap, upper, lower = values
+            haz, angle, root, gap, upper, lower, upper_overlap, lower_overlap = values
             if not (0 <= haz <= 30 and 0 <= angle <= 60 and 0 <= root <= 5
-                    and 0 <= gap <= 20 and 0 <= upper <= 10 and 0 <= lower <= 10):
+                    and 0 <= gap <= 20 and 0 <= upper <= 10 and 0 <= lower <= 10
+                    and 0 <= upper_overlap <= 20 and 0 <= lower_overlap <= 20):
                 raise ValueError
-            return values
+            return values[:6], values[6:]
 
         def redraw(_event=None):
             preview.delete("all")
             try:
-                values = read_values()
+                values, overlaps = read_values()
             except ValueError:
                 preview.create_text(12, 12, anchor="nw", text="치수 입력값을 확인하세요.")
                 return
@@ -2353,13 +2563,13 @@ class Viewer:
                         (width / 2 + x * scale, height / 2 + (y - thickness / 2) * scale)]
 
             preview.create_rectangle(*points((-55, 0), (55, thickness)), fill="#fff", outline="#64748b")
-            self.draw_weld(preview, points, lambda _x: 0, thickness, values)
+            self.draw_weld(preview, points, lambda _x: 0, thickness, values, overlaps)
 
         def apply():
             try:
-                self.weld = read_values()
+                self.weld, self.cap_overlaps = read_values()
             except ValueError:
-                messagebox.showerror("입력 확인", "HAZ 0~30, 각도 0~60, 루트 높이 0~5, 간격 0~20, 캡 높이 0~10 범위로 입력하세요.", parent=dialog)
+                messagebox.showerror("입력 확인", "HAZ 0~30, 각도 0~60, 루트 높이 0~5, 간격 0~20, 캡 높이 0~10, 캡 오버랩 0~20 범위로 입력하세요.", parent=dialog)
                 return
             self.beams_in_caps = tuple(option.get() for option in cap_options)
             self.draw()
@@ -2381,14 +2591,16 @@ class Viewer:
     def ray_caps(self):
         thickness = self.thickness.get()
         _, angle, root, gap, upper, lower = self.weld
+        top_overlap, bottom_overlap = self.cap_overlaps
         half_gap = gap / 2
         lip = half_gap + (thickness - root) * tan(radians(angle))
-        return ((lip + 2, 0, -upper) if upper and self.beams_in_caps[0] else None,
-                (half_gap + 2, thickness, lower) if lower and self.beams_in_caps[1] else None)
+        return ((lip + top_overlap, 0, -upper) if upper and self.beams_in_caps[0] else None,
+                (half_gap + bottom_overlap, thickness, lower) if lower and self.beams_in_caps[1] else None)
 
     @staticmethod
-    def draw_weld(canvas, points, surface, thickness, values):
+    def draw_weld(canvas, points, surface, thickness, values, cap_overlaps=(2.0, 2.0)):
         haz, angle, root, gap, upper, lower = values
+        top_overlap, bottom_overlap = cap_overlaps
         shoulder_depth = thickness - root
         half_gap = gap / 2
         lip = half_gap + shoulder_depth * tan(radians(angle))
@@ -2405,7 +2617,7 @@ class Viewer:
         for x in (-lip - haz, lip + haz):
             if haz:
                 canvas.create_text(*points((x, surface(x) - 4)), text="HAZ", fill="#334155")
-        for half_span, depth, cap in ((lip + 2, 0, -upper), (half_gap + 2, thickness, lower)):
+        for half_span, depth, cap in ((lip + top_overlap, 0, -upper), (half_gap + bottom_overlap, thickness, lower)):
             if cap:
                 arc = [(x, surface(x) + depth + cap * (1 - (x / half_span) ** 2))
                        for x in (half_span * step / 12 for step in range(-12, 13))]
@@ -2472,10 +2684,12 @@ class Viewer:
                                          for probe in self.probes]}
             section = self.outline_draft[0]
         return {"format": "ultrasonic-workbench", "version": 1, "piece": piece, "weld": self.weld,
+                "cap_overlaps": self.cap_overlaps,
                 "beams_in_caps": self.beams_in_caps, "show_auto_reinforcement": self.show_auto_reinforcement.get(),
                 "reinforcement_sizes": self.reinforcement_sizes, "show_probe_index": self.show_probe_index.get(),
                 "probes": probes, "next_probe": self.next_probe, "section": encode_notes(section),
-                "plan": encode_notes(self.annotations[self.plan]), "draft": draft}
+                "plan": encode_notes(self.annotations[self.plan]), "draft": draft,
+                "report_metadata": self.report_metadata.copy()}
 
     @staticmethod
     def decode_project(data):
@@ -2601,21 +2815,28 @@ class Viewer:
                 beamsets.append(beam)
             probe["beamsets"] = beamsets
             probes.append(probe)
-        require(len(data["weld"]) == 6 and len(data["reinforcement_sizes"]) == 2 and len(data["beams_in_caps"]) == 2)
+        raw_overlaps = data.get("cap_overlaps", (2.0, 2.0))
+        require(len(data["weld"]) == 6 and len(raw_overlaps) == 2
+                and len(data["reinforcement_sizes"]) == 2 and len(data["beams_in_caps"]) == 2)
         caps = tuple(flag(value) for value in data["beams_in_caps"])
         weld = tuple(number(value, 0, limit) for value, limit in zip(data["weld"], (30, 60, 5, 20, 10, 10)))
+        cap_overlaps = tuple(number(value, 0, 20) for value in raw_overlaps)
         sizes = tuple(number(value, 0, 30) for value in data["reinforcement_sizes"])
+        metadata = data.get("report_metadata", {})
+        require(isinstance(metadata, dict) and all(isinstance(value, str) and len(value) <= 500
+                                                  for value in metadata.values()))
         draft = data["draft"]
         if draft is not None:
             require(draft["tool"] in DRAW_TOOLS and len(draft["original_mounts"]) == len(probes))
             draft = {"notes": notes(draft["notes"]), "vertices": list(map(point, draft["vertices"])),
                      "tool": draft["tool"], "start": None if draft["start"] is None else point(draft["start"]),
                      "original_mounts": [mount(value) for value in draft["original_mounts"]]}
-        return dict(data, piece=piece, probes=probes, weld=weld, beams_in_caps=caps, reinforcement_sizes=sizes,
+        return dict(data, piece=piece, probes=probes, weld=weld, cap_overlaps=cap_overlaps,
+                    beams_in_caps=caps, reinforcement_sizes=sizes,
                     next_probe=integer(data["next_probe"], len(probes) + 1, 1000000),
                     show_auto_reinforcement=flag(data["show_auto_reinforcement"]),
                     show_probe_index=flag(data["show_probe_index"]), section=notes(data["section"]),
-                    plan=notes(data["plan"]), draft=draft)
+                    plan=notes(data["plan"]), draft=draft, report_metadata=metadata)
 
     def restore_project(self, data):
         self.reset_annotation_tool()
@@ -2628,7 +2849,9 @@ class Viewer:
         self.piece_outline_id = data["piece"]["outline_id"]
         self.custom_slope_angle = data["piece"]["custom_slope_angle"]
         self.weld, self.beams_in_caps = data["weld"], data["beams_in_caps"]
+        self.cap_overlaps = tuple(data.get("cap_overlaps", (2.0, 2.0)))
         self.reinforcement_sizes = data["reinforcement_sizes"]
+        self.report_metadata = data["report_metadata"].copy()
         self.show_auto_reinforcement.set(data["show_auto_reinforcement"])
         self.show_probe_index.set(data["show_probe_index"])
         for card in self.probe_controls.winfo_children():
@@ -2714,20 +2937,142 @@ class Viewer:
         if self.can_replace_project():
             self.root.destroy()
 
+    def new_a10_10t_project(self):
+        if not self.can_replace_project():
+            return
+        hardware = dict(HARDWARE_DEFAULTS, transducer_part="5L16-A10", elements=16, element_width=0.6,
+                        wedge_part="SA10-N55S 5L16", velocity=2.33, angle=36.1, wedge_width=23.0,
+                        wedge_length=23.02, wedge_height=14.22, use_element_origin=True,
+                        wedge_x=20.33, wedge_xt=2.69, wedge_z=6.95)
+        probes = [
+            {"kind": "PA", "label": "PA 좌측", "position": -15.51724 - WEDGE_FRONT, "scan_z": 0.0,
+             "enabled": True, "hardware": hardware.copy(),
+             "beamsets": [Beamset(40, 70, 1, first_element=1, aperture=16)]},
+            {"kind": "PA", "label": "PA 우측", "position": 15.51724 + WEDGE_FRONT, "scan_z": 0.0,
+             "enabled": True, "hardware": hardware.copy(),
+             "beamsets": [Beamset(40, 70, 1, first_element=1, aperture=16)]},
+        ]
+        data = {"piece": {"piece_shape": "평판", "piece_length": 200.0, "piece_width": 100.0,
+                          "thickness": 10.00388, "material": "Steel 1020", "compression": 5.89, "shear": 3.24,
+                          "index_offset": 0.0, "custom_slope_angle": 0.0, "outline": None, "outline_id": None},
+                "weld": (5.0, 30.0, 2.0, 2.0, 2.0, 2.0), "cap_overlaps": (5.0, 5.0),
+                "beams_in_caps": (False, False),
+                "show_auto_reinforcement": False, "reinforcement_sizes": (2.0, 2.0), "show_probe_index": True,
+                "probes": probes, "next_probe": 3, "section": [], "plan": [], "draft": None,
+                "report_metadata": {"project": "A10 10T", "instrument": "Olympus OmniScan MX2",
+                                    "focus": "BeamTool 기록: 초점거리 5 mm / Gate 시작·길이·Gate 2 길이 각 5 mm",
+                                    "exam_volume": "양쪽 검사 계획 (±15.52 mm 대칭 배치) / 커버리지 근거 미입력",
+                                    "remarks": "A10 10T 양측 대칭 배치 재현. 실제 초점·게이트 및 루트 1st leg 커버리지 확인 필요."}}
+        self.restore_project(data)
+        self.project_path = self.saved_project = None
+        self.drawing_status.configure(text="A10 10T · 양측 대칭 스캔 플랜 적용")
+
+    def configure_report(self):
+        if self.outline_draft is not None:
+            messagebox.showinfo("검토서 출력", "작성 중인 시험체를 적용하거나 취소한 뒤 출력하세요.", parent=self.root)
+            return
+        def export(dialog, metadata):
+            filename = filedialog.asksaveasfilename(parent=dialog, defaultextension=".html",
+                                                    initialfile="PAUT-검토서.html",
+                                                    filetypes=(("인쇄용 HTML", "*.html"),))
+            if not filename:
+                return
+            path = Path(filename)
+            try:
+                path.write_text(self.review_html(metadata), encoding="utf-8")
+            except (OSError, ValueError) as error:
+                messagebox.showerror("검토서 출력 실패", str(error), parent=dialog)
+                return
+            self.report_metadata = metadata
+            dialog.destroy()
+            if not webbrowser.open(path.resolve().as_uri()):
+                messagebox.showinfo("검토서 저장됨", f"브라우저에서 이 파일을 열어 인쇄하세요.\n{path}", parent=self.root)
+
+        self.metadata_dialog("PAUT 검토서 출력", REPORT_FIELDS,
+                             "시험체·빔셋과 저장된 장비 설정을 가져옵니다. 빈 칸은 미확인으로 표시합니다.",
+                             "HTML 저장 및 열기", export, choices={"language": REPORT_LANGUAGES})
+
+    def configure_instrument(self):
+        def apply(dialog, metadata):
+            self.report_metadata = metadata
+            self.drawing_status.configure(text="장비 설정 적용됨 · 프로젝트 저장 시 함께 보관")
+            dialog.destroy()
+
+        self.metadata_dialog("장비 설정", INSTRUMENT_FIELDS,
+                             "실제 장비에서 확인한 값을 입력하세요. 이 값은 검토서 기록에 사용됩니다.", "적용", apply,
+                             choices={"instrument": INSTRUMENT_PRESETS})
+
+    def metadata_dialog(self, title, field_definitions, intro, button_label, callback, choices=None):
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        form = ttk.Frame(dialog, padding=14)
+        form.pack(fill="both", expand=True)
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text=intro, wraplength=540).grid(row=0, columnspan=2, sticky="w", pady=(0, 8))
+        fields = {}
+        for row, (key, label) in enumerate(field_definitions, 1):
+            initial = self.report_metadata.get(key, "")
+            if key == "language" and initial not in REPORT_LANGUAGES:
+                initial = REPORT_LANGUAGES[0]
+            value = tk.StringVar(value=initial)
+            ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 10), pady=3)
+            control = (ttk.Combobox(form, textvariable=value, width=45, values=choices[key],
+                                    state="readonly" if key == "language" else "normal")
+                       if choices and key in choices else ttk.Entry(form, textvariable=value, width=45))
+            control.grid(row=row, column=1, sticky="ew")
+            fields[key] = value
+
+        def commit():
+            entered = {key: value.get().strip() for key, value in fields.items()}
+            if any(len(value) > 500 for value in entered.values()):
+                messagebox.showerror("입력 확인", "각 입력은 500자 이내로 작성하세요.", parent=dialog)
+                return
+            metadata = {key: value for key, value in self.report_metadata.items() if key not in fields}
+            metadata.update({key: value for key, value in entered.items() if value})
+            callback(dialog, metadata)
+
+        ttk.Button(form, text=button_label, command=commit).grid(row=len(fields) + 1, column=1, sticky="e", pady=(10, 0))
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.grab_set()
+
+    def review_html(self, metadata):
+        selection = self.annotation_selection
+        try:
+            self.annotation_selection = None
+            self.draw(report=True)
+            return render_review_sheet(self.project_data(), metadata,
+                                       section_svg(self.canvas, metadata.get("language", "한국어")))
+        finally:
+            self.annotation_selection = selection
+            self.draw()
+
     def open_workspace(self):
-        filename = filedialog.askopenfilename(parent=self.root)
+        filename = filedialog.askopenfilename(
+            parent=self.root,
+            filetypes=(("BeamTool 8 워크스페이스", "*.ebwk"), ("모든 파일", "*.*")),
+        )
         if not filename:
             return
+        path = Path(filename)
         try:
-            data = read_workspace(Path(filename))
+            data = read_workspace(path)
+            project = beamtool_workspace_project(path)
         except (OSError, ValueError, ElementTree.ParseError) as error:
             messagebox.showerror("설정 파일 읽기 실패", str(error), parent=self.root)
             return
         self.settings.configure(state="normal")
         self.settings.delete("1.0", "end")
-        self.settings.insert("1.0", f"{Path(filename).name}\n\n" + json.dumps(data, indent=2, ensure_ascii=False))
+        self.settings.insert("1.0", f"{path.name}\n\n" + json.dumps(data, indent=2, ensure_ascii=False))
         self.settings.configure(state="disabled")
-        self.tabs.select(self.settings)
+        if self.can_replace_project():
+            self.restore_project(project)
+            self.project_path = self.saved_project = None
+            self.drawing_status.configure(
+                text=f"BeamTool 파일 불러옴 · {path.name} (탐촉자 {len(project['probes'])}개)"
+            )
+        else:
+            self.tabs.select(self.settings)
 
     def change_zoom(self, factor):
         view = self.active_drawing_view()
@@ -2846,7 +3191,8 @@ class Viewer:
                 line([(x, depth, z) for z in (0, span)], fill=weld_color, dash=(4, 3),
                      tags=("weld_edge",))
 
-        for half_span, depth, cap in ((lip + 2, 0, -upper_cap), (half_gap + 2, thickness, lower_cap)):
+        top_overlap, bottom_overlap = self.cap_overlaps
+        for half_span, depth, cap in ((lip + top_overlap, 0, -upper_cap), (half_gap + bottom_overlap, thickness, lower_cap)):
             if cap and not outline:
                 for z in (0, span):
                     line([(x, surface(x) + depth + cap * (1 - (x / half_span) ** 2), z)
@@ -2965,14 +3311,14 @@ class Viewer:
         self.draw_rulers(canvas)
         canvas.create_text(width - 12, height - 12, text="X →   Z ↑", anchor="se", fill="#334155")
 
-    def draw(self, _event=None):
-        if self.tabs.select() == str(self.plan):
+    def draw(self, _event=None, *, report=False):
+        if not report and self.tabs.select() == str(self.plan):
             self.draw_plan()
-        elif self.tabs.select() == str(self.scene):
+        elif not report and self.tabs.select() == str(self.scene):
             self.draw_scene()
         canvas = self.canvas
         canvas.delete("all")
-        width, height = canvas.winfo_width(), canvas.winfo_height()
+        width, height = (1200, 660) if report else (canvas.winfo_width(), canvas.winfo_height())
         edge = self.piece_length.get() / 2
         outline = self.piece_outline
         left_x, right_x = self.part_x_limits()
@@ -2994,9 +3340,9 @@ class Viewer:
         row_spacing = 24
         reserve = 22 + len(index_dimensions) * row_spacing if index_dimensions else 0
         scale = min(max(1, width - 32) / max(250, 2 * abs(left_x), 2 * abs(right_x)),
-                    max(1, height - 64 - reserve) / (bottom_depth - top)) * self.view_zoom[canvas]
+                    max(1, height - 64 - reserve) / (bottom_depth - top)) * (1 if report else self.view_zoom[canvas])
         center_y = (top + bottom_depth) / 2
-        pan_x, pan_y = self.view_pan[canvas]
+        pan_x, pan_y = (0, 0) if report else self.view_pan[canvas]
         origin_x = width / 2 + pan_x
         origin_y = (height - reserve) / 2 - center_y * scale + pan_y
         self.annotation_views[canvas] = (origin_x, origin_y, scale, 1)
@@ -3016,14 +3362,15 @@ class Viewer:
             self.preview_piece_outline()
             return
 
-        canvas.create_text(46, 35, anchor="nw", text="단면 스케치 · 예시 빔 경로 (mm)", fill="#334155")
+        if not report:
+            canvas.create_text(46, 35, anchor="nw", text="단면 스케치 · 예시 빔 경로 (mm)", fill="#334155")
         if outline:
             canvas.create_polygon(*points(*outline.top, *reversed(outline.bottom)), fill="#fff", outline="#475569")
         else:
             canvas.create_polygon(*points((-edge, 0), (0, 0), (edge, surface(edge)),
                                          (edge, surface(edge) + thickness), (0, thickness), (-edge, thickness)),
                                   fill="#fff", outline="#475569")
-            self.draw_weld(canvas, points, surface, thickness, self.weld)
+            self.draw_weld(canvas, points, surface, thickness, self.weld, self.cap_overlaps)
             dimension = "#27704b"
             canvas.create_line(*points((-edge + 6, 0), (-edge + 6, thickness)), fill=dimension, arrow="both")
             canvas.create_text(*points((-edge + 10, thickness / 2)), text=f"{thickness:.2f} mm", anchor="w", fill=dimension)
@@ -3087,9 +3434,11 @@ class Viewer:
         if offset:
             bottom = surface(offset) + thickness
             canvas.create_line(*points((offset, bottom - 7), (offset, bottom + 5)), fill="#475569", dash=(3, 2))
-            canvas.create_text(*points((offset, bottom + 7)), text=f"인덱스 {offset:+.2f} mm", anchor="n", fill="#334155")
+            canvas.create_text(*points((offset, bottom + 7)), text=f"인덱스 {offset:+.2f} mm", anchor="n", fill="#334155",
+                               tags=("piece_index",))
         self.render_annotations(canvas)
-        self.draw_rulers(canvas)
+        if not report:
+            self.draw_rulers(canvas)
 
 
 if __name__ == "__main__":

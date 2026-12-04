@@ -1,7 +1,9 @@
 from math import asin, cos, isclose, radians, sin, tan
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from viewer import Beamset, SideMount, Viewer, WedgeProfile, face_signature, probe_rays
+from viewer import Beamset, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays
 
 
 class SideMountTests(unittest.TestCase):
@@ -54,6 +56,56 @@ class FlatPlateRayTests(unittest.TestCase):
         self.assertTrue(isclose(bounce[0] - entry[0], leg_x))
         self.assertTrue(isclose(exit_point[0] - bounce[0], leg_x))
         self.assertEqual((entry[1], bounce[1], exit_point[1]), (0, thickness, 0))
+
+
+class BeamToolImportTests(unittest.TestCase):
+    def test_imports_dual_probe_ebwk_and_cap_overlaps(self):
+        xml = """<Workspace Version="8" SchemaVersion="103" BuildVersion="8.1.7.104" Project="A10 10T">
+  <Piece PieceMode="0" Thickness="10.00388" Length="200" Width="100" IndexOffset="0" HAZWidth="5"
+         MaterialName="Steel 1020" Velocity="5.89" VelocityShear="3.24" ReflectCap="0">
+    <WeldGeometry>
+      <UpperFill Angle="30" />
+      <Root Height="2" GapWidth="2" />
+      <TopCap Height="2" Overlap="5" />
+      <BottomCap Height="2" Overlap="5" />
+    </WeldGeometry>
+  </Piece>
+  <Probe Type="PA" Label="PA Probe" FrontPosition="15.51724" SidePosition="0" DisplayOnDrawing="1" Mirrored="1">
+    <Wedge PartNumber="SA10-N55S 5L16" Width="23" Velocity="2.33" X="20.33" Xt="2.69" Z="6.95" Height="14.22" Angle="36.1" />
+    <Transducer PartNumber="5L16-A10" Frequency="5" TotalElements="16" ElementPitch="0.6" ElementWidth="0.6" ElementPassiveWidth="10" />
+    <Beamset StartElement="1" ApertureElements="16" NumBeams="31" AngleMin="40" AngleMax="70" FocusLength="5" GateStart="5" GateLength="5" />
+  </Probe>
+  <Probe Type="PA" Label="PA Probe" FrontPosition="-15.51724" SidePosition="0" DisplayOnDrawing="1" Mirrored="0">
+    <Wedge PartNumber="SA10-N55S 5L16" Width="23" Velocity="2.33" X="20.33" Xt="2.69" Z="6.95" Height="14.22" Angle="36.1" />
+    <Transducer PartNumber="5L16-A10" Frequency="5" TotalElements="16" ElementPitch="0.6" ElementWidth="0.6" ElementPassiveWidth="10" />
+    <Beamset StartElement="1" ApertureElements="16" NumBeams="31" AngleMin="40" AngleMax="70" FocusLength="5" GateStart="5" GateLength="5" />
+  </Probe>
+</Workspace>"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.ebwk"
+            path.write_text(xml, encoding="utf-8")
+            project = beamtool_workspace_project(path)
+
+        self.assertEqual(project["cap_overlaps"], (5.0, 5.0))
+        self.assertEqual(project["weld"], (5.0, 30.0, 2.0, 2.0, 2.0, 2.0))
+        self.assertEqual(len(project["probes"]), 2)
+        right, left = project["probes"]
+        self.assertAlmostEqual(right["position"], 15.51724 + WEDGE_FRONT)
+        self.assertAlmostEqual(left["position"], -15.51724 - WEDGE_FRONT)
+        self.assertEqual(right["label"], "PA Probe (우측)")
+        self.assertEqual(left["label"], "PA Probe (좌측)")
+        self.assertTrue(left["hardware"]["use_element_origin"])
+        self.assertEqual(left["beamsets"][0], Beamset(40.0, 70.0, 1.0, first_element=1, aperture=16))
+
+    def test_decode_project_defaults_missing_cap_overlaps(self):
+        xml = """<Workspace Version="8"><Piece Thickness="10" Length="200" Width="100" MaterialName="Steel 1020" Velocity="5.89" VelocityShear="3.24" /></Workspace>"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "minimal.ebwk"
+            path.write_text(xml, encoding="utf-8")
+            project = beamtool_workspace_project(path)
+        project.pop("cap_overlaps")
+        decoded = Viewer.decode_project(project)
+        self.assertEqual(decoded["cap_overlaps"], (2.0, 2.0))
 
 
 if __name__ == "__main__":
