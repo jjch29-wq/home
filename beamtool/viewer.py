@@ -2,6 +2,7 @@
 
 import csv
 from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 import json
 from math import asin, atan2, ceil, cos, degrees, floor, hypot, isclose, isfinite, log10, pi, radians, sin, tan
 from pathlib import Path
@@ -261,6 +262,106 @@ def joined_beam_path(entry, next_point, members, plate_bottom):
 class PlateOutline:
     top: tuple
     bottom: tuple
+    butt_gap: float | None = None
+    butt_edge: str = "right"
+    manual_outer: tuple = ()
+    manual_root: tuple = ()
+
+    @cached_property
+    def maximum_thickness(self):
+        stations = {x for x, _ in (*self.top, *self.bottom)}
+        return max(self.height(self.bottom, x) - self.height(self.top, x) for x in stations)
+
+    def members(self):
+        if self.butt_gap is None:
+            return (self,)
+        right_edge = self.butt_edge == "right"
+        sign = 1 if right_edge else -1
+        tip = self.top[-1 if right_edge else 0][0]
+
+        def translate(chain):
+            return tuple(sorted((sign * (x - tip) - self.butt_gap / 2, y) for x, y in chain))
+
+        def reflect(chain):
+            return tuple((-x, y) for x, y in reversed(chain))
+
+        top, bottom = translate(self.top), translate(self.bottom)
+        return PlateOutline(top, bottom), PlateOutline(reflect(top), reflect(bottom))
+
+    def member_at(self, x):
+        members = self.members()
+        return members[0] if len(members) == 1 or x < 0 else members[1]
+
+    @staticmethod
+    def smooth_cap(points):
+        if len(points) < 3 or any(b[0] <= a[0] for a, b in zip(points, points[1:])):
+            return points
+        slopes = [(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(points, points[1:])]
+        tangents = (0, *(2 * a * b / (a + b) if a * b > 0 else 0
+                        for a, b in zip(slopes, slopes[1:])), 0)
+        curve = [points[0]]
+        for (x1, y1), (x2, y2), m1, m2 in zip(points, points[1:], tangents, tangents[1:]):
+            width = x2 - x1
+            for index in range(1, 8):
+                t = index / 8
+                y = ((1 - t)**2 * ((1 + 2 * t) * y1 + t * width * m1)
+                     + t**2 * ((3 - 2 * t) * y2 - (1 - t) * width * m2))
+                curve.append((x1 + t * width, y))
+            curve.append((x2, y2))
+        return curve
+
+    def filled_butt_joint(self, outer_height, root_height):
+        left, right = self.members()
+
+        def joined_chain(chain, bulge):
+            # Find the inner bevel shoulder, stepping over any flat root land.
+            slopes = [not isclose(a[1], b[1], abs_tol=1e-9) for a, b in zip(chain, chain[1:])]
+            shoulder = next((i for i in range(len(slopes) - 1, -1, -1) if slopes[i]), None)
+            if shoulder is None:
+                prefix = chain
+            else:
+                while shoulder > 0 and slopes[shoulder - 1]:
+                    shoulder -= 1
+                prefix = chain[:shoulder + 1]
+            x, depth = prefix[-1]
+            if bulge and shoulder is None and x == 0:
+                # A square butt with zero gap still needs a finite cap width.
+                x = max(chain[0][0], -2.0)
+                prefix = tuple(point for point in chain if point[0] < x) + ((x, depth),)
+            mirror = tuple((-px, y) for px, y in reversed(prefix))
+            if x == 0:
+                return (*prefix, *mirror[1:])
+            cap = tuple((x * (1 - 2 * t), depth + bulge * sin(pi * t))
+                        for t in (index / 20 for index in range(1, 20))) if bulge else ()
+            return (*prefix, *cap, *mirror)
+
+        def manual_chain(points, left_chain, right_chain, upper):
+            if len(points) < 2 or any(b[0] <= a[0] for a, b in zip(points, points[1:])):
+                raise ValueError("덧살 점을 왼쪽에서 오른쪽 순서로 두 개 이상 지정하세요.")
+            start, end = points[0][0], points[-1][0]
+            if not (left_chain[0][0] <= start <= left_chain[-1][0]
+                    and right_chain[0][0] <= end <= right_chain[-1][0]):
+                raise ValueError("시작점과 끝점은 각각 왼쪽과 오른쪽 모재 위에 지정하세요.")
+            points = ((start, self.height(left_chain, start)), *points[1:-1], (end, self.height(right_chain, end)))
+            points = self.smooth_cap(points)
+            for member in (left_chain, right_chain):
+                stations = {x for x, _ in (*member, *points)
+                            if max(start, member[0][0]) <= x <= min(end, member[-1][0])}
+                for x in stations:
+                    delta = self.height(points, x) - self.height(member, x)
+                    if (upper and delta > 1e-8) or (not upper and delta < -1e-8):
+                        raise ValueError("덧살 윤곽이 모재 안쪽을 지나갑니다.")
+            return (*(p for p in left_chain if p[0] < start), *points,
+                    *(p for p in right_chain if p[0] > end))
+
+        top = (manual_chain(self.manual_outer, left.top, right.top, True) if self.manual_outer
+               else joined_chain(left.top, -outer_height))
+        bottom = (manual_chain(self.manual_root, left.bottom, right.bottom, False) if self.manual_root
+                  else joined_chain(left.bottom, root_height))
+        if (self.manual_outer or self.manual_root) and any(
+                self.height(top, x) > self.height(bottom, x) for x, _ in (*top, *bottom)):
+            raise ValueError("외곽 덧살과 루트 덧살의 윤곽이 서로 교차합니다.")
+        return PlateOutline(top, bottom)
 
     @staticmethod
     def height(chain, x):
@@ -435,6 +536,11 @@ def interface_vectors(angle, direction, slope, wedge_speed, part_speed):
 def probe_rays(position, direction, kind, color, thickness, incline, edge, representative=False,
                beamsets=None, pitch=0.6, element_count=64, wedge_speed=2.4, part_speed=3.24,
                reverse_elements=False, wedge=WedgeProfile(), caps=(None, None), outline=None):
+    if outline and outline.butt_gap is not None:
+        if kind == "TOFD":
+            return
+        outline = outline.member_at(position + direction * (wedge.rear + WEDGE_FRONT) / 2)
+
     def local(u, depth):
         x = position + direction * u
         surface = PlateOutline.height(outline.top, x) if outline else -incline * max(x, 0)
@@ -760,6 +866,7 @@ class Viewer:
         self.mount_controls = {}
         self.piece_outline = None
         self.piece_outline_id = None
+        self.manual_cap_draft = None
         self.annotation_selection = None
         self.annotation_drag = None
         self.view_pan = {}
@@ -840,9 +947,20 @@ class Viewer:
         ttk.Button(coordinates, text="좌표 지정", command=self.place_exact_point).pack(side="left", padx=5)
         ttk.Button(coordinates, text="외곽 꼭짓점", command=self.choose_outline_vertices).pack(side="left", padx=5)
         ttk.Button(coordinates, text="외곽선 닫아 적용", command=self.apply_piece_outline).pack(side="left", padx=5)
+        ttk.Button(coordinates, text="맞대기 대칭 복사", command=self.mirror_butt_joint).pack(side="left", padx=5)
         ttk.Checkbutton(coordinates, text="외곽·루트 덧살 자동", variable=self.show_auto_reinforcement,
                         command=self.toggle_reinforcement).pack(side="left", padx=5)
         ttk.Button(coordinates, text="덧살 치수…", command=self.configure_reinforcement).pack(side="left", padx=5)
+        cap_menu_button = ttk.Menubutton(coordinates, text="덧살 직접 그리기 ▾")
+        cap_menu = tk.Menu(cap_menu_button, tearoff=False)
+        cap_menu.add_command(label="외곽 덧살 그리기", command=lambda: self.start_manual_cap("manual_outer"))
+        cap_menu.add_command(label="루트 덧살 그리기", command=lambda: self.start_manual_cap("manual_root"))
+        cap_menu.add_command(label="그린 덧살 적용", command=self.apply_manual_cap)
+        cap_menu.add_separator()
+        cap_menu.add_command(label="외곽 덧살 자동으로", command=lambda: self.reset_manual_cap("manual_outer"))
+        cap_menu.add_command(label="루트 덧살 자동으로", command=lambda: self.reset_manual_cap("manual_root"))
+        cap_menu_button.configure(menu=cap_menu)
+        cap_menu_button.pack(side="left", padx=5)
         root.bind("<Escape>", lambda _event: self.cancel_drawing())
         panels = ttk.Panedwindow(root, orient="horizontal")
         panels.pack(fill="both", expand=True, padx=12, pady=(0, 12))
@@ -879,8 +997,8 @@ class Viewer:
             record = dict(zip(TRANSDUCER_COLUMNS, map(str, ("Zetec", *model))))
             self.transducer_catalog[f"Zetec · {model[0]}"] = record
         self.thickness = tk.DoubleVar(value=15.87)
-        self.piece_shape = tk.StringVar(value="경사 단면")
-        self.custom_slope_angle = 5.43
+        self.piece_shape = tk.StringVar(value="평판")
+        self.custom_slope_angle = degrees(atan2(0.095, 1))
         self.piece_length = tk.DoubleVar(value=310)
         self.piece_width = tk.DoubleVar(value=200)
         self.index_offset = tk.DoubleVar(value=0)
@@ -890,7 +1008,15 @@ class Viewer:
         self.weld = (5.0, 30.0, 2.0, 2.0, 2.0, 2.0)
         self.cap_overlaps = (2.0, 2.0)
         self.beams_in_caps = (False, False)
-        self.slider(controls, "판 두께 (mm)", self.thickness, 5, 30)
+        thickness_panel = ttk.Frame(controls)
+        thickness_panel.pack(fill="x")
+        self.thickness_slider = ttk.Frame(thickness_panel)
+        self.thickness_slider.grid(row=0, column=0, sticky="ew")
+        thickness_panel.columnconfigure(0, weight=1)
+        self.slider(self.thickness_slider, "판 두께 (mm)", self.thickness, 5, 30)
+        self.outline_thickness_label = ttk.Label(thickness_panel)
+        self.outline_thickness_label.grid(row=0, column=0, sticky="w", pady=6)
+        self.outline_thickness_label.grid_remove()
         sidebar = tk.Canvas(controls, width=230, highlightthickness=0)
         scrollbar = ttk.Scrollbar(controls, orient="vertical", command=sidebar.yview)
         sidebar.configure(yscrollcommand=scrollbar.set)
@@ -998,6 +1124,7 @@ class Viewer:
         self.finish_annotation_drag(event)
 
     def start_piece_outline(self):
+        self.manual_cap_draft = None
         self.tabs.select(self.canvas)
         if self.outline_draft is None:
             self.saved_side_mounts = [(probe[-2], probe[-2].get("side_mount")) for probe in self.probes]
@@ -1020,6 +1147,11 @@ class Viewer:
         self.draw()
 
     def cancel_drawing(self):
+        if self.manual_cap_draft is not None:
+            self.manual_cap_draft = None
+            self.reset_annotation_tool()
+            self.draw()
+            return
         if self.side_placement is not None:
             self.side_placement = None
             self.drawing_status.configure(text="측면 배치를 취소했습니다.")
@@ -1072,7 +1204,8 @@ class Viewer:
 
     def place_exact_point(self):
         canvas = next((view for view in self.annotations if self.tabs.select() == str(view)), None)
-        if canvas is None or canvas not in self.annotation_views or self.draw_tool.get() in ("선택", "화면 이동"):
+        if (canvas is None or canvas not in self.annotation_views
+                or (self.manual_cap_draft is None and self.draw_tool.get() in ("선택", "화면 이동"))):
             return
         try:
             x, y = float(self.coordinate_x.get()), float(self.coordinate_y.get())
@@ -1086,6 +1219,9 @@ class Viewer:
     def annotation_click(self, event):
         canvas = event.widget
         if canvas not in self.annotation_views or event.x < 36 or event.y < 27:
+            return
+        if self.manual_cap_draft is not None:
+            self.place_annotation(canvas, self.annotation_point(event))
             return
         if self.side_placement is not None and canvas is self.canvas:
             self.place_side_probe(event)
@@ -1119,6 +1255,13 @@ class Viewer:
         self.place_annotation(canvas, point)
 
     def place_annotation(self, canvas, point):
+        if self.manual_cap_draft is not None:
+            if canvas is self.canvas:
+                _, points = self.manual_cap_draft
+                points.append(point)
+                self.drawing_status.configure(text=f"덧살 점 {len(points)}개 · 메뉴에서 그린 덧살 적용 · Esc 취소")
+                self.draw()
+            return
         if self.outline_draft is not None and canvas is not self.canvas:
             self.drawing_status.configure(text="새 시험체는 단면 탭에서 그리세요.")
             return
@@ -1151,7 +1294,7 @@ class Viewer:
         if canvas not in self.annotation_views:
             return
         canvas.delete("drawing_crosshair")
-        if self.draw_tool.get() in ("선택", "화면 이동") or self.pan_drag:
+        if (self.manual_cap_draft is None and self.draw_tool.get() in ("선택", "화면 이동")) or self.pan_drag:
             return
         point = self.constrain_point(canvas, self.annotation_point(event))
         ox, oy, scale, vertical = self.annotation_views[canvas]
@@ -1220,9 +1363,43 @@ class Viewer:
         self.piece_outline_id = getattr(source, "uid", None) or uuid4().hex
         self.piece_shape.set("직접 그린 외곽선")
         self.finish_outline_draft(apply=True, consumed=consumed)
+        for update in self.mount_controls.values():
+            update()
         self.draw_tool.set("선택")
         self.reset_annotation_tool()
         self.tabs.select(self.canvas)
+        self.fit_view()
+
+    def mirror_butt_joint(self):
+        if self.outline_draft is not None or self.piece_outline is None:
+            messagebox.showinfo("맞대기 대칭 복사", "한쪽 시험체 외곽선을 먼저 닫아 적용하세요.", parent=self.root)
+            return
+        edge = simpledialog.askstring("개선부 위치", "원본 외곽선의 개선부 쪽을 입력하세요 (왼쪽 / 오른쪽).",
+                                      initialvalue="오른쪽" if self.piece_outline.butt_edge == "right" else "왼쪽",
+                                      parent=self.root)
+        if edge is None:
+            return
+        edge = edge.strip()
+        if edge not in ("왼쪽", "오른쪽"):
+            messagebox.showerror("개선부 위치", "왼쪽 또는 오른쪽을 입력하세요.", parent=self.root)
+            return
+        gap = simpledialog.askfloat("루트 간격", "두 판의 가장 가까운 끝 사이 간격 (mm)",
+                                    minvalue=0, initialvalue=self.piece_outline.butt_gap or 0, parent=self.root)
+        if gap is None:
+            return
+        if not isfinite(gap) or gap > 1000000:
+            messagebox.showerror("루트 간격", "유효한 루트 간격을 입력하세요.", parent=self.root)
+            return
+        edge = "right" if edge == "오른쪽" else "left"
+        if (gap, edge) != (self.piece_outline.butt_gap, self.piece_outline.butt_edge):
+            if (self.piece_outline.manual_outer or self.piece_outline.manual_root) and not messagebox.askyesno(
+                    "직접 그린 덧살", "맞대기 배치를 바꾸면 직접 그린 덧살이 자동 윤곽으로 돌아갑니다. 계속할까요?",
+                    parent=self.root):
+                return
+            self.piece_outline = replace(self.piece_outline, butt_gap=gap, butt_edge=edge, manual_outer=(), manual_root=())
+        self.manual_cap_draft = None
+        for update in self.mount_controls.values():
+            update()
         self.fit_view()
 
     def finish_outline_draft(self, apply, consumed=()):
@@ -1334,9 +1511,32 @@ class Viewer:
 
     def part_x_limits(self):
         if self.piece_outline:
-            return self.piece_outline.top[0][0], self.piece_outline.top[-1][0]
+            members = self.piece_outline.members()
+            return members[0].top[0][0], members[-1].top[-1][0]
         edge = self.piece_length.get() / 2
         return -edge, edge
+
+    def top_mount_ranges(self, direction, length, member=None):
+        if self.piece_outline:
+            if member is None and self.piece_outline.butt_gap is not None:
+                return [span for member in self.piece_outline.members()
+                        for span in self.top_mount_ranges(direction, length, member)]
+            top = (member or self.piece_outline).top
+        else:
+            left, right = self.part_x_limits()
+            top = ((left, 0), (0, 0), (right, -right * self.piece_incline()))
+        spans = []
+        start = top[0][0]
+        previous_slope = None
+        for (left, a), (right, b) in zip(top, top[1:]):
+            slope = (b - a) / (right - left)
+            if previous_slope is not None and not isclose(slope, previous_slope, abs_tol=1e-9):
+                spans.append((start, left))
+                start = left
+            previous_slope = slope
+        spans.append((start, top[-1][0]))
+        return [(left + length, right) if direction > 0 else (left, right - length)
+                for left, right in spans if right - left >= length]
 
     def drag_annotation(self, event):
         if not self.annotation_drag or self.annotation_drag[0] is not event.widget:
@@ -1413,13 +1613,16 @@ class Viewer:
             elif kind == "연결선" and data[0] == data[-1]:
                 yield note.uid, data[:-1]
         if self.outline_draft is None and self.piece_outline:
-            outline = self.piece_outline
-            yield self.piece_outline_id, (*outline.top, *reversed(outline.bottom))
+            for index, outline in enumerate(self.piece_outline.members()):
+                source_id = self.piece_outline_id if index == 0 else f"{self.piece_outline_id}:mirror"
+                yield source_id, (*outline.top, *reversed(outline.bottom))
 
     def section_faces(self):
         return [face for _, face in self.section_face_records()]
 
     def draw_reinforcement(self, canvas):
+        if self.piece_outline and self.piece_outline.butt_gap is not None:
+            return
         caps = t_joint_caps(self.section_faces(), *self.reinforcement_sizes)
         ox, oy, scale, _ = self.annotation_views[canvas]
         for label, coordinates in caps:
@@ -1431,8 +1634,48 @@ class Viewer:
     def toggle_reinforcement(self):
         self.tabs.select(self.canvas)
         self.draw()
-        if self.show_auto_reinforcement.get() and not self.canvas.find_withtag("auto_reinforcement"):
+        if self.canvas.find_withtag("butt_weld_fill"):
+            self.drawing_status.configure(text="맞대기 용접부와 덧살을 채웠습니다.")
+        elif self.show_auto_reinforcement.get() and not self.canvas.find_withtag("auto_reinforcement"):
             self.drawing_status.configure(text="오른쪽 개선 수직판과 아래 수평판을 가까이 배치하세요.")
+
+    def start_manual_cap(self, field):
+        if self.outline_draft is not None or not self.piece_outline or self.piece_outline.butt_gap is None:
+            messagebox.showinfo("덧살 직접 그리기", "맞대기 대칭 복사로 두 모재를 배치한 뒤 사용하세요.", parent=self.root)
+            return
+        self.tabs.select(self.canvas)
+        self.reset_annotation_tool()
+        self.manual_cap_draft = (field, [])
+        self.drawing_status.configure(text="왼쪽 모재 접점부터 오른쪽 접점까지 순서대로 지정하세요. · Esc 취소")
+        self.draw()
+
+    def apply_manual_cap(self):
+        if self.manual_cap_draft is None:
+            return
+        field, points = self.manual_cap_draft
+        if len(points) < 2 or len(points) > 2000:
+            messagebox.showerror("덧살 윤곽 확인", "점을 2~2000개 지정하세요.", parent=self.root)
+            return
+        if any(abs(value) > 1000000 for point in points for value in point):
+            messagebox.showerror("덧살 윤곽 확인", "저장 가능한 mm 좌표 범위를 벗어났습니다.", parent=self.root)
+            return
+        self.set_manual_cap(field, tuple(points))
+
+    def reset_manual_cap(self, field):
+        if self.piece_outline and self.piece_outline.butt_gap is not None:
+            self.set_manual_cap(field, ())
+
+    def set_manual_cap(self, field, points):
+        outline = replace(self.piece_outline, **{field: points})
+        try:
+            outline.filled_butt_joint(*self.reinforcement_sizes)
+        except ValueError as error:
+            messagebox.showerror("덧살 윤곽 확인", str(error), parent=self.root)
+            return
+        self.piece_outline = outline
+        self.manual_cap_draft = None
+        self.show_auto_reinforcement.set(True)
+        self.toggle_reinforcement()
 
     def configure_reinforcement(self):
         dialog = tk.Toplevel(self.root)
@@ -1448,7 +1691,10 @@ class Viewer:
             field.insert(0, f"{size:g}")
             field.grid(row=row, column=1)
             fields.append(field)
-        ttk.Label(form, text="루트는 접점을 연결한 선에서 왼쪽으로 돌출됩니다.\n0 mm는 해당 덧살을 숨깁니다.",
+        butt = self.piece_outline and self.piece_outline.butt_gap is not None
+        hint = ("맞대기에서는 위쪽과 아래쪽으로 돌출됩니다.\n0 mm여도 개선부 사이는 채웁니다." if butt else
+                "루트는 접점을 연결한 선에서 왼쪽으로 돌출됩니다.\n0 mm는 해당 덧살을 숨깁니다.")
+        ttk.Label(form, text=hint,
                   justify="left").grid(row=2, columnspan=2, sticky="w", pady=6)
 
         def apply():
@@ -1459,6 +1705,12 @@ class Viewer:
             except ValueError:
                 messagebox.showerror("덧살 치수 확인", "돌출량을 0~30 mm 범위로 입력하세요.", parent=dialog)
                 return
+            if butt:
+                try:
+                    self.piece_outline.filled_butt_joint(*values)
+                except ValueError as error:
+                    messagebox.showerror("덧살 치수 확인", str(error), parent=dialog)
+                    return
             self.reinforcement_sizes = values
             self.show_auto_reinforcement.set(True)
             self.toggle_reinforcement()
@@ -1695,7 +1947,7 @@ class Viewer:
         card.pack(fill="x", pady=(5, 0))
         offset = tk.DoubleVar(value=position)
         enabled = tk.BooleanVar(value=saved["enabled"] if saved else True)
-        direction = 1 if position < 0 else -1
+        direction = saved.get("direction", 1 if position < 0 else -1) if saved else (1 if position < 0 else -1)
         front_offset = direction * WEDGE_FRONT
         front_position = tk.DoubleVar(value=position + front_offset)
 
@@ -1703,7 +1955,7 @@ class Viewer:
             offset.set(front_position.get() - front_offset)
 
         front_position.trace_add("write", update_probe_position)
-        color = "#a1258b" if position < 0 else "#087f8c"
+        color = "#a1258b" if direction > 0 else "#087f8c"
         scan_z = tk.DoubleVar(value=saved["scan_z"] if saved else 0)
         beamsets = [] if kind == "TOFD" else [Beamset(55, 55, aperture=1)] if kind == "일반 UT" else [Beamset()]
         if kind == "PA":
@@ -1720,8 +1972,6 @@ class Viewer:
             beamsets = saved["beamsets"][:]
         probe = (offset, enabled, color, direction, kind, label, scan_z, hardware, beamsets)
         self.probes.append(probe)
-        probe_limits = (-75, -10) if position < 0 else (10, 75)
-        limits = tuple(limit + front_offset for limit in probe_limits)
 
         def remove():
             self.probes.remove(probe)
@@ -1763,7 +2013,14 @@ class Viewer:
                 child.destroy()
             mount = hardware.get("side_mount")
             if not mount:
-                self.slider(position_panel, "웨지 앞 X (mm)", front_position, *limits)
+                ranges = self.top_mount_ranges(direction, wedge_profile(hardware).length)
+                if not ranges:
+                    ttk.Label(position_panel, text="웨지를 놓을 연속 상면이 부족합니다.").pack(anchor="w")
+                    return
+                current = front_position.get()
+                low, high = min(ranges, key=lambda span: abs(current - max(span[0], min(span[1], current))))
+                front_position.set(max(low, min(high, current)))
+                self.slider(position_panel, "웨지 앞 X (mm)", front_position, low, high)
                 return
             shallow = mount.surface_top + hardware["wedge_length"]
             deep = mount.surface_bottom
@@ -2146,7 +2403,7 @@ class Viewer:
                                    self.piece_length.get() / 2, beamsets=[beamset], pitch=hardware["pitch"],
                                    element_count=count, wedge_speed=hardware["velocity"], part_speed=self.shear.get(),
                                    reverse_elements=reversed_order, wedge=wedge_profile(hardware), caps=self.ray_caps(),
-                                   outline=self.piece_outline))
+                                   outline=self.filled_butt_outline() or self.piece_outline))
             entry_x = [path[1][0] for _, path in rays]
             if entry_x:
                 position_label.configure(text=f"■ 입사 X {min(entry_x):.2f} ~ {max(entry_x):.2f} mm")
@@ -2425,7 +2682,7 @@ class Viewer:
         shape = self.piece_shape.get()
         if shape == "사용자 지정":
             return tan(radians(self.custom_slope_angle))
-        return 0.095 if shape == "경사 단면" else 0
+        return 0
 
     def configure_piece(self):
         dialog = tk.Toplevel(self.root)
@@ -2439,7 +2696,7 @@ class Viewer:
         shape = tk.StringVar(value=self.piece_shape.get())
         modes = ttk.Frame(geometry)
         modes.pack(fill="x")
-        choices = ("평판", "경사 단면", "사용자 지정")
+        choices = ("평판", "사용자 지정")
         if self.piece_outline:
             choices += ("직접 그린 외곽선",)
         for label in choices:
@@ -2449,7 +2706,8 @@ class Viewer:
         ttk.Label(slope_row, text="오른쪽 판 경사각 (°)").pack(side="left")
         slope = ttk.Entry(slope_row, width=10)
         slope.pack(side="right")
-        slope.insert(0, f"{self.custom_slope_angle:g}")
+        displayed_angle = f"{self.custom_slope_angle:.2f}"
+        slope.insert(0, displayed_angle)
 
         def update_slope_state(*_args):
             slope.configure(state="normal" if shape.get() == "사용자 지정" else "disabled")
@@ -2485,7 +2743,8 @@ class Viewer:
                 return
             if shape.get() == "사용자 지정":
                 try:
-                    angle = float(slope.get())
+                    entered_angle = slope.get().strip()
+                    angle = self.custom_slope_angle if entered_angle == displayed_angle else float(entered_angle)
                     if not -20 <= angle <= 20:
                         raise ValueError
                 except ValueError:
@@ -2496,6 +2755,7 @@ class Viewer:
             if shape.get() != "직접 그린 외곽선":
                 self.piece_outline = None
                 self.piece_outline_id = None
+                self.manual_cap_draft = None
             self.material.set(material)
             self.compression.set(compression)
             self.shear.set(shear)
@@ -2506,6 +2766,8 @@ class Viewer:
                     scan_z.set(width)
             self.index_offset.set(offset)
             self.thickness.set(thickness)
+            for update in self.mount_controls.values():
+                update()
             self.fit_view()
             dialog.destroy()
 
@@ -2597,6 +2859,12 @@ class Viewer:
         return ((lip + top_overlap, 0, -upper) if upper and self.beams_in_caps[0] else None,
                 (half_gap + bottom_overlap, thickness, lower) if lower and self.beams_in_caps[1] else None)
 
+    def filled_butt_outline(self):
+        outline = self.piece_outline
+        if outline and outline.butt_gap is not None and self.show_auto_reinforcement.get():
+            return outline.filled_butt_joint(*self.reinforcement_sizes)
+        return None
+
     @staticmethod
     def draw_weld(canvas, points, surface, thickness, values, cap_overlaps=(2.0, 2.0)):
         haz, angle, root, gap, upper, lower = values
@@ -2668,11 +2936,11 @@ class Viewer:
         def encode_notes(notes):
             return [(*note, getattr(note, "uid", None)) for note in notes]
         probes = []
-        for offset, enabled, _, _, kind, label, scan_z, hardware, beamsets in self.probes:
+        for offset, enabled, _, direction, kind, label, scan_z, hardware, beamsets in self.probes:
             settings = hardware.copy()
             if settings.get("side_mount"):
                 settings["side_mount"] = asdict(settings["side_mount"])
-            probes.append(dict(kind=kind, label=label, position=offset.get(), enabled=enabled.get(),
+            probes.append(dict(kind=kind, label=label, position=offset.get(), direction=direction, enabled=enabled.get(),
                                scan_z=scan_z.get(), hardware=settings, beamsets=[asdict(beamset) for beamset in beamsets]))
         draft = None
         section = self.annotations[self.canvas]
@@ -2721,7 +2989,18 @@ class Viewer:
             require(top[0][0] == bottom[0][0] and top[-1][0] == bottom[-1][0])
             require(all(b[0] > a[0] for chain in (top, bottom) for a, b in zip(chain, chain[1:])))
             require(all(PlateOutline.height(bottom, x) >= PlateOutline.height(top, x) for x, _ in (*top, *bottom)))
-            return PlateOutline(top, bottom)
+            gap = value.get("butt_gap")
+            edge = value.get("butt_edge", "right")
+            require(edge in ("left", "right"))
+            if gap is not None:
+                number(gap, 0, 1000000)
+            manual_outer = tuple(map(point, value.get("manual_outer", ())))
+            manual_root = tuple(map(point, value.get("manual_root", ())))
+            require(len(manual_outer) <= 2000 and len(manual_root) <= 2000)
+            result = PlateOutline(top, bottom, gap, edge, manual_outer, manual_root)
+            if manual_outer or manual_root:
+                require(gap is not None)
+            return result
 
         def mount(value):
             if value is None:
@@ -2777,7 +3056,10 @@ class Viewer:
         for saved in data["probes"]:
             probe = saved.copy()
             require(probe["kind"] in PROBE_KINDS and isinstance(probe["label"], str))
-            require(10 <= abs(number(probe["position"])) <= 75)
+            position = number(probe["position"])
+            direction = probe.get("direction", 1 if position < 0 else -1)
+            require(type(direction) is int and direction in (-1, 1))
+            probe["direction"] = direction
             flag(probe["enabled"])
             number(probe["scan_z"], 0, piece["piece_width"])
             hardware = probe["hardware"].copy()
@@ -2822,6 +3104,8 @@ class Viewer:
         weld = tuple(number(value, 0, limit) for value, limit in zip(data["weld"], (30, 60, 5, 20, 10, 10)))
         cap_overlaps = tuple(number(value, 0, 20) for value in raw_overlaps)
         sizes = tuple(number(value, 0, 30) for value in data["reinforcement_sizes"])
+        if piece["outline"] and (piece["outline"].manual_outer or piece["outline"].manual_root):
+            piece["outline"].filled_butt_joint(*sizes)
         metadata = data.get("report_metadata", {})
         require(isinstance(metadata, dict) and all(isinstance(value, str) and len(value) <= 500
                                                   for value in metadata.values()))
@@ -2839,15 +3123,19 @@ class Viewer:
                     plan=notes(data["plan"]), draft=draft, report_metadata=metadata)
 
     def restore_project(self, data):
+        self.manual_cap_draft = None
+        piece = data["piece"]
+        if piece["piece_shape"] == "경사 단면":
+            piece = dict(piece, piece_shape="사용자 지정", custom_slope_angle=degrees(atan2(0.095, 1)))
         self.reset_annotation_tool()
         self.annotation_selection = self.side_placement = None
         self.outline_draft = self.saved_side_mounts = None
         self.outline_points = []
         for name in ("piece_shape", "piece_length", "piece_width", "thickness", "material", "compression", "shear", "index_offset"):
-            getattr(self, name).set(data["piece"][name])
-        self.piece_outline = data["piece"]["outline"]
-        self.piece_outline_id = data["piece"]["outline_id"]
-        self.custom_slope_angle = data["piece"]["custom_slope_angle"]
+            getattr(self, name).set(piece[name])
+        self.piece_outline = piece["outline"]
+        self.piece_outline_id = piece["outline_id"]
+        self.custom_slope_angle = piece["custom_slope_angle"]
         self.weld, self.beams_in_caps = data["weld"], data["beams_in_caps"]
         self.cap_overlaps = tuple(data.get("cap_overlaps", (2.0, 2.0)))
         self.reinforcement_sizes = data["reinforcement_sizes"]
@@ -3157,14 +3445,16 @@ class Viewer:
             canvas.create_line(*(pixel for vertex in vertices for pixel in project(*vertex)), **style)
 
         def surface(x):
-            return PlateOutline.height(outline.top, x) if outline else -incline * max(0, x)
+            return PlateOutline.height(outline.member_at(x).top, x) if outline else -incline * max(0, x)
 
+        filled_butt = self.filled_butt_outline()
         if outline:
-            boundary = (*outline.top, *reversed(outline.bottom), outline.top[0])
-            for z in (0, span):
-                line([(x, depth, z) for x, depth in boundary], fill="#475569")
-            for x, depth in boundary[:-1]:
-                line([(x, depth, z) for z in (0, span)], fill="#64748b")
+            for member in (*outline.members(), *((filled_butt,) if filled_butt else ())):
+                boundary = (*member.top, *reversed(member.bottom), member.top[0])
+                for z in (0, span):
+                    line([(x, depth, z) for x, depth in boundary], fill="#475569")
+                for x, depth in boundary[:-1]:
+                    line([(x, depth, z) for z in (0, span)], fill="#64748b")
         else:
             for depth in (0, thickness):
                 for z in (0, span):
@@ -3232,7 +3522,7 @@ class Viewer:
                                                   representative=True, beamsets=beamsets, pitch=hardware["pitch"],
                                                   element_count=hardware["elements"], wedge_speed=hardware["velocity"],
                                                   part_speed=self.shear.get(), reverse_elements=hardware["reverse_elements"],
-                                                  wedge=wedge, caps=self.ray_caps(), outline=outline):
+                                                  wedge=wedge, caps=self.ray_caps(), outline=filled_butt or outline):
                     line([(px, depth, center_z) for px, depth in ray], fill=ray_color, width=2, tags=("scene_beam",))
         canvas.create_text(12, 12, text="드래그 회전 · 휠 확대/축소 · 예시 빔", anchor="nw", fill="#334155")
 
@@ -3257,7 +3547,15 @@ class Viewer:
 
         left, right = x(left_x), x(right_x)
         top = z(span)
-        canvas.create_rectangle(left, top, right, bottom, fill="#fff", outline="#475569")
+        filled_butt = self.filled_butt_outline()
+        if self.piece_outline:
+            if filled_butt:
+                canvas.create_rectangle(left, top, right, bottom, fill="#f6d6a8", outline="#9a6327")
+            for member in self.piece_outline.members():
+                canvas.create_rectangle(x(member.top[0][0]), top, x(member.top[-1][0]), bottom,
+                                        fill="#fff", outline="#475569")
+        else:
+            canvas.create_rectangle(left, top, right, bottom, fill="#fff", outline="#475569")
         _, angle, root, gap, _, _ = self.weld
         lip = gap / 2 + (self.thickness.get() - root) * tan(radians(angle))
         if not self.piece_outline:
@@ -3289,7 +3587,7 @@ class Viewer:
                                                    representative=True, beamsets=beamsets, pitch=hardware["pitch"],
                                                    element_count=hardware["elements"], wedge_speed=hardware["velocity"],
                                                    part_speed=self.shear.get(), reverse_elements=hardware["reverse_elements"],
-                                                   wedge=wedge, caps=self.ray_caps(), outline=self.piece_outline):
+                                                   wedge=wedge, caps=self.ray_caps(), outline=filled_butt or self.piece_outline):
                     entry, next_x = x(ray[1][0]), x(ray[2][0])
                     canvas.create_line(entry, lane_y, next_x, lane_y,
                                        fill=beam_color, width=2, arrow="last" if len(ray) == 3 else "none",
@@ -3312,6 +3610,15 @@ class Viewer:
         canvas.create_text(width - 12, height - 12, text="X →   Z ↑", anchor="se", fill="#334155")
 
     def draw(self, _event=None, *, report=False):
+        if not report:
+            if self.piece_outline:
+                self.thickness_slider.grid_remove()
+                self.outline_thickness_label.configure(
+                    text=f"모재 최대 두께 (외곽선): {self.piece_outline.maximum_thickness:.2f} mm")
+                self.outline_thickness_label.grid()
+            else:
+                self.outline_thickness_label.grid_remove()
+                self.thickness_slider.grid()
         if not report and self.tabs.select() == str(self.plan):
             self.draw_plan()
         elif not report and self.tabs.select() == str(self.scene):
@@ -3321,6 +3628,7 @@ class Viewer:
         width, height = (1200, 660) if report else (canvas.winfo_width(), canvas.winfo_height())
         edge = self.piece_length.get() / 2
         outline = self.piece_outline
+        filled_butt = self.filled_butt_outline()
         left_x, right_x = self.part_x_limits()
         thickness = self.thickness.get()
         incline = self.piece_incline()
@@ -3328,8 +3636,9 @@ class Viewer:
         top = -max(tallest + 10 + max(0, incline) * 85, incline * edge)
         bottom_depth = thickness + max(0, -incline * edge)
         if outline:
-            top = min(y for _, y in outline.top) - tallest - 10
-            bottom_depth = max(y for _, y in outline.bottom)
+            envelope = filled_butt or outline
+            top = min(y for _, y in envelope.top) - tallest - 10
+            bottom_depth = max(y for _, y in envelope.bottom)
         index_dimensions = []
         if self.show_probe_index.get():
             for offset, _, color, direction, _, label, _, hardware, _ in self.probes:
@@ -3348,7 +3657,7 @@ class Viewer:
         self.annotation_views[canvas] = (origin_x, origin_y, scale, 1)
 
         def surface(x):
-            return PlateOutline.height(outline.top, x) if outline else -incline * max(x, 0)
+            return PlateOutline.height(outline.member_at(x).top, x) if outline else -incline * max(x, 0)
 
         def points(*coordinates):
             return [pixel for x, y in coordinates for pixel in (origin_x + x * scale, origin_y + y * scale)]
@@ -3365,7 +3674,12 @@ class Viewer:
         if not report:
             canvas.create_text(46, 35, anchor="nw", text="단면 스케치 · 예시 빔 경로 (mm)", fill="#334155")
         if outline:
-            canvas.create_polygon(*points(*outline.top, *reversed(outline.bottom)), fill="#fff", outline="#475569")
+            if filled_butt:
+                canvas.create_polygon(*points(*filled_butt.top, *reversed(filled_butt.bottom)),
+                                      fill="#f6d6a8", outline="#9a6327", tags=("butt_weld_fill",))
+            for member in outline.members():
+                canvas.create_polygon(*points(*member.top, *reversed(member.bottom)), fill="#fff",
+                                      outline="#475569", tags=("joint_member",))
         else:
             canvas.create_polygon(*points((-edge, 0), (0, 0), (edge, surface(edge)),
                                          (edge, surface(edge) + thickness), (0, thickness), (-edge, thickness)),
@@ -3402,7 +3716,7 @@ class Viewer:
                                                    beamsets=beamsets, pitch=hardware["pitch"],
                                                    element_count=hardware["elements"], wedge_speed=hardware["velocity"],
                                                    part_speed=self.shear.get(), reverse_elements=hardware["reverse_elements"],
-                                                   wedge=wedge, caps=self.ray_caps(), outline=outline):
+                                                   wedge=wedge, caps=self.ray_caps(), outline=filled_butt or outline):
                     active = self.editing_beamset
                     tags = ()
                     if active:
@@ -3419,6 +3733,14 @@ class Viewer:
 
         canvas.tag_raise("active_beam")
         canvas.tag_raise("active_entry")
+
+        if not report and self.manual_cap_draft is not None:
+            _, vertices = self.manual_cap_draft
+            if len(vertices) >= 2:
+                canvas.create_line(*points(*PlateOutline.smooth_cap(vertices)), fill="#9a3412", width=2, dash=(4, 3))
+            for vertex in vertices:
+                px, py = points(vertex)
+                canvas.create_oval(px - 3, py - 3, px + 3, py + 3, fill="#9a3412", outline="")
 
         for row, (front, color, label) in enumerate(index_dimensions):
             front_x, front_y = points((front, surface(front)))

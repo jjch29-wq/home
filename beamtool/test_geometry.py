@@ -3,7 +3,36 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from viewer import Beamset, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays
+from viewer import Beamset, PlateOutline, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays
+
+
+class ButtJointTests(unittest.TestCase):
+    def test_filled_butt_uses_cap_boundaries_for_rays(self):
+        joint = PlateOutline(((-70, 0), (-8, 0), (0, 8)),
+                             ((-70, 20), (-8, 20), (0, 12)), butt_gap=2)
+        filled = joint.filled_butt_joint(2, 3)
+        self.assertEqual(PlateOutline.height(filled.top, 0), -2)
+        self.assertEqual(PlateOutline.height(filled.bottom, 0), 23)
+        flush = joint.filled_butt_joint(0, 0)
+        self.assertEqual(PlateOutline.height(flush.top, 0), 0)
+        self.assertEqual(PlateOutline.height(flush.bottom, 0), 20)
+
+        beamsets = [Beamset(65, 65, use_refraction=False)]
+        _, open_path = next(probe_rays(-24, 1, "PA", "blue", 20, 0, 71, beamsets=beamsets, outline=joint))
+        _, filled_path = next(probe_rays(-24, 1, "PA", "blue", 20, 0, 71, beamsets=beamsets, outline=filled))
+        self.assertLess(max(x for x, _ in open_path), 0)
+        self.assertGreater(max(x for x, _ in filled_path), 0)
+
+    def test_mirrors_bevel_with_root_gap_for_either_edge(self):
+        top = ((-60, 0), (-48, -8), (40, -8), (50, 0))
+        bottom = ((-60, 0), (-48, 5), (40, 5), (50, 0))
+        for edge in ("left", "right"):
+            with self.subTest(edge=edge):
+                left, right = PlateOutline(top, bottom, butt_gap=3, butt_edge=edge).members()
+                self.assertEqual(left.top[-1], (-1.5, 0))
+                self.assertEqual(right.top[0], (1.5, 0))
+                self.assertEqual(right.top, tuple((-x, y) for x, y in reversed(left.top)))
+                self.assertEqual(right.bottom, tuple((-x, y) for x, y in reversed(left.bottom)))
 
 
 class SideMountTests(unittest.TestCase):
