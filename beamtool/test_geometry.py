@@ -6,6 +6,23 @@ import unittest
 from viewer import Beamset, PlateOutline, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays
 
 
+class PlateOutlineTests(unittest.TestCase):
+    def test_accepts_a_beveled_end_that_meets_the_bottom(self):
+        thickness = 14.9785407725
+        shoulder = 300.3135483870968
+        tip = 310.5418695652174
+        points = ((0, -thickness), (shoulder, -thickness), (tip, 0), (0, 0))
+        for direction in (1, -1):
+            with self.subTest(direction=direction):
+                outline = PlateOutline.from_polygon([(direction * x, y) for x, y in points])
+                self.assertEqual(outline.height(outline.top, direction * tip), 0)
+                self.assertEqual(outline.maximum_thickness, thickness)
+
+    def test_rejects_intersecting_top_and_bottom(self):
+        with self.assertRaisesRegex(ValueError, "교차"):
+            PlateOutline.from_polygon(((0, 0), (8, 12), (10, 0), (0, 10)))
+
+
 class ButtJointTests(unittest.TestCase):
     def test_filled_butt_uses_cap_boundaries_for_rays(self):
         joint = PlateOutline(((-70, 0), (-8, 0), (0, 8)),
@@ -52,6 +69,17 @@ class SideMountTests(unittest.TestCase):
 
 
 class FlatPlateRayTests(unittest.TestCase):
+    def test_direct_mode_stops_at_first_backwall_for_ut_and_pa(self):
+        for kind in ("일반 UT", "PA"):
+            with self.subTest(kind=kind):
+                args = (-40, 1, kind, "blue", 15, 0, 155)
+                beamsets = [Beamset(55, 55, use_refraction=False, ut_skip=1.25)]
+                _, reflected = next(probe_rays(*args, beamsets=beamsets))
+                _, direct = next(probe_rays(*args, beamsets=beamsets, direct_only=True))
+                self.assertGreater(len(reflected), 3)
+                self.assertEqual(direct, reflected[:3])
+                self.assertEqual(direct[-1][1], 15)
+
     def test_beamtool_wedge_dimensions_and_reversed_aperture(self):
         wedge = WedgeProfile(length=68.6, height=43, angle=36, first_element_x=58.6, first_element_z=11)
         theta = 55.4838709677419
