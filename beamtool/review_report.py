@@ -253,7 +253,12 @@ def render_review_sheet(data, metadata, diagram, *, ut_entries=None, ut_scan=Non
         wave = tr("종파", "Longitudinal") if longitudinal_wave else tr("횡파", "Shear")
         access = []
         for side, bounds in zip((tr("좌측", "Left"), tr("우측", "Right")), piece["direct_access"]):
-            value = f"{bounds[0]:g} ~ {bounds[1]:g} mm" if bounds else tr("미지정", "Unspecified")
+            if bounds == "blocked":
+                value = tr("접근 불가", "Inaccessible")
+            elif bounds is None:
+                value = tr("자동 범위", "Automatic range")
+            else:
+                value = f"{bounds[0]:g} ~ {bounds[1]:g} mm"
             access.append(f"{side} {value}")
         coverage_rows.append((tr("계획 주사 범위", "Planned scan range"),
                               f'{tr("직사빔", "Direct beam")} · {wave} · {tr("웨지 앞 X", "Wedge front X")} · {" / ".join(access)}'))

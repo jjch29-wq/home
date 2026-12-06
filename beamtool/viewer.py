@@ -41,6 +41,11 @@ WEDGE_DIMENSIONS = {
     "SA11-N55S": (41.0, 29.0, 23.0), "SA12-N55S": (73.0, 45.0, 23.0),
     "SA10-N55S": (23.0, 14.0, 23.0), "SA15-N60S": (18.0, 12.0, 22.0),
 }
+WEDGE_SPEC_URLS = {
+    "SA2-N55S": "https://ims.evidentscientific.com/en/products/u8720096/u8720096",
+    "SA2-N60L": "https://ims.evidentscientific.com/en/products/phased-array-wedges/u8720135",
+}
+WEDGE_CATALOG_URL = "https://ims.evidentscientific.com/en/probes/wedges"
 # Installed BeamTool 8 PAWedges catalog, "SA2-N60L 5L64" (standard mounting).
 SA2_N60L_5L64 = {
     "velocity": 2.33, "angle": 20.0, "wedge_length": 78.14, "wedge_height": 50.0,
@@ -424,6 +429,14 @@ class Beamset:
     def angles(self):
         count = floor((self.stop - self.start) / self.step + 1e-9) + 1
         return [self.start + index * self.step for index in range(count)]
+
+
+class PaRayPath(list):
+    def __init__(self, points, beamset_index, angle, first_face):
+        super().__init__(points)
+        self.beamset_index = beamset_index
+        self.angle = angle
+        self.first_face = first_face
 
 
 class UtRayPath(list):
@@ -842,6 +855,52 @@ def surface_hit(origin, vector, depth, incline, edge, cap=None, vertices=None, *
     return min(hits, default=None)
 
 
+def fusion_line_hits(entry, end, surface, thickness, weld):
+    """Return the first crossing on each nominal fusion line, in ray order."""
+    _, angle, root, gap, _, _ = weld
+    shoulder = thickness - root
+    half_gap = gap / 2
+    lip = half_gap + shoulder * tan(radians(angle))
+    dx, dy = end[0] - entry[0], end[1] - entry[1]
+    hits = {}
+    for sign, side in ((-1, "좌측"), (1, "우측")):
+        top_x, root_x = sign * lip, sign * half_gap
+        root_surface = surface(root_x)
+        face = ((top_x, surface(top_x)), (root_x, root_surface + shoulder),
+                (root_x, root_surface + thickness))
+        for a, b in zip(face, face[1:]):
+            ex, ey = b[0] - a[0], b[1] - a[1]
+            cross = dx * ey - dy * ex
+            if abs(cross) < 1e-9:
+                continue
+            ax, ay = a[0] - entry[0], a[1] - entry[1]
+            along_ray = (ax * ey - ay * ex) / cross
+            along_face = (ax * dy - ay * dx) / cross
+            if 0 <= along_ray <= 1 and 0 <= along_face <= 1:
+                hits[side] = min(along_ray, hits.get(side, 1))
+    return {side: (entry[0] + distance * dx, entry[1] + distance * dy)
+            for side, distance in sorted(hits.items(), key=lambda hit: hit[1])}
+
+
+def weld_center_hit(entry, end, surface, thickness):
+    dx = end[0] - entry[0]
+    if abs(dx) < 1e-9:
+        return None
+    t = -entry[0] / dx
+    if 0 <= t <= 1:
+        y = entry[1] + t * (end[1] - entry[1])
+        if surface(0) <= y <= surface(0) + thickness:
+            return 0., y
+    return None
+
+
+def mixed_return_display_depth(depth, longitudinal_speed, shear_speed):
+    """Longitudinal depth readout for equal-length longitudinal-out/shear-back legs."""
+    if not all(isfinite(value) and value > 0 for value in (longitudinal_speed, shear_speed)):
+        return None
+    return depth * (1 + longitudinal_speed / shear_speed) / 2
+
+
 def reflected_vector(vector, slope):
     dx, dy = vector
     normal_projection = (dy - slope * dx) / (1 + slope * slope)
@@ -1060,20 +1119,20 @@ def probe_rays(position, direction, kind, color, thickness, incline, edge, repre
                     after = custom_hit(end, reflected_vector(vector, slope))
                     if after:
                         path.append(after[1])
-                yield beam_color, path
+                yield beam_color, PaRayPath(path, index, angle, face)
                 continue
             backwall = surface_hit(entry, vector, thickness, incline, edge, caps[1], left_incline=left_incline)
             if backwall is None:
-                yield beam_color, [source, entry, side_exit(entry, vector)]
+                yield beam_color, PaRayPath([source, entry, side_exit(entry, vector)], index, angle, "side")
                 continue
             _, bounce, slope = backwall
             if direct_only:
-                yield beam_color, [source, entry, bounce]
+                yield beam_color, PaRayPath([source, entry, bounce], index, angle, "bottom")
                 continue
             outgoing = reflected_vector(vector, slope)
             top = surface_hit(bounce, outgoing, 0, incline, edge, caps[0], left_incline=left_incline)
             end = top[1] if top else side_exit(bounce, outgoing)
-            yield beam_color, [source, entry, bounce, end]
+            yield beam_color, PaRayPath([source, entry, bounce, end], index, angle, "bottom")
 
 
 def beamtool_workspace_project(path: Path) -> dict:
@@ -1280,6 +1339,9 @@ class Viewer:
         root.minsize(780, 500)
         self.show_probe_index = tk.BooleanVar(value=True)
         self.show_probes = tk.BooleanVar(value=True)
+        self.show_pa_entries = tk.BooleanVar(value=True)
+        self.show_virtual_ascan = tk.BooleanVar(value=True)
+        self.show_ascan_noise_example = tk.BooleanVar(value=False)
         self.show_auto_reinforcement = tk.BooleanVar(value=False)
         self.reinforcement_sizes = (1.0, 0.5)
         self.draw_tool = tk.StringVar(value="선택")
@@ -1295,6 +1357,10 @@ class Viewer:
         self.side_placement = None
         self.saved_side_mounts = None
         self.mount_controls = {}
+        self.angle_checks = {}
+        self.ascan_reference_selection = {}
+        self.measured_echoes = {}
+        self.angle_readouts = {}
         self.piece_outline = None
         self.piece_outline_id = None
         self.manual_cap_draft = None
@@ -1362,6 +1428,12 @@ class Viewer:
         ttk.Checkbutton(drawing_bar, text="1 mm 맞춤", variable=self.snap_drawing).pack(side="left", padx=5)
         ttk.Checkbutton(drawing_bar, text="0축 맞춤", variable=self.snap_origin).pack(side="left", padx=5)
         ttk.Checkbutton(drawing_bar, text="직교", variable=self.ortho_drawing).pack(side="left", padx=5)
+        ttk.Checkbutton(drawing_bar, text="PA 입사점", variable=self.show_pa_entries, command=self.draw).pack(
+            side="left", padx=5)
+        ttk.Checkbutton(drawing_bar, text="가상 A스캔", variable=self.show_virtual_ascan, command=self.draw).pack(
+            side="left", padx=5)
+        ttk.Checkbutton(drawing_bar, text="조직 잡음 예시", variable=self.show_ascan_noise_example,
+                        command=self.draw).pack(side="left", padx=5)
         ttk.Button(drawing_bar, text="선택 삭제", command=self.delete_annotation).pack(side="left", padx=4)
         self.resize_button = ttk.Button(drawing_bar, text="도형 치수…", command=self.resize_annotation,
                                         state="disabled")
@@ -2644,6 +2716,10 @@ class Viewer:
         self.probes.clear()
         self.selected_ut = None
         self.mount_controls.clear()
+        self.angle_checks.clear()
+        self.ascan_reference_selection.clear()
+        self.measured_echoes.clear()
+        self.angle_readouts.clear()
         self.side_placement = None
         self.editing_beamset = None
         self.next_probe = 1
@@ -2730,6 +2806,10 @@ class Viewer:
                 self.selected_ut = None
             self.probes.remove(probe)
             self.mount_controls.pop(id(hardware), None)
+            self.angle_checks.pop(id(hardware), None)
+            self.ascan_reference_selection.pop(id(hardware), None)
+            self.measured_echoes.pop(id(hardware), None)
+            self.angle_readouts.pop(id(hardware), None)
             card.destroy()
             self.draw()
 
@@ -2798,6 +2878,8 @@ class Viewer:
 
         self.mount_controls[id(hardware)] = refresh_mount_controls
         refresh_mount_controls()
+        refresh_angle_check = (self.add_angle_check(card, hardware, beamsets)
+                               if kind in ("PA", "듀얼 PA") else None)
         scan_row = ttk.Frame(card)
         scan_row.pack(fill="x", pady=(4, 0))
         self.probe_field(scan_row, "주사 위치 Z (mm)", scan_z, lambda: (0, self.piece_span()))
@@ -2806,6 +2888,8 @@ class Viewer:
             beam_panel.pack(fill="x", pady=(5, 0))
 
             def refresh():
+                if refresh_angle_check:
+                    refresh_angle_check()
                 card.configure(text=self.probe_display_label(kind, label, hardware, beamsets))
                 for child in beam_panel.winfo_children():
                     child.destroy()
@@ -2826,6 +2910,102 @@ class Viewer:
                                command=lambda: self.configure_beamset(beamsets, len(beamsets), refresh, hardware)).pack(fill="x")
 
             refresh()
+
+    def add_angle_check(self, card, hardware, beamsets):
+        probe_id = id(hardware)
+        panel = ttk.Frame(card)
+        panel.pack(fill="x", pady=(4, 0))
+        row = ttk.Frame(panel)
+        row.pack(fill="x")
+        ttk.Label(row, text="확인 각도 (°)").pack(side="left")
+        angle_text = tk.StringVar(value="")
+        entry = ttk.Entry(row, textvariable=angle_text, width=6)
+        entry.pack(side="left", padx=4)
+        picker = ttk.Combobox(panel, state="readonly")
+        slider = ttk.Scale(panel, from_=0, to=1)
+        slider.pack(fill="x")
+        readout = ttk.Label(panel, wraplength=240, justify="left")
+        self.angle_readouts[probe_id] = readout
+
+        def angles():
+            index = picker.current()
+            return beamsets[index].angles() if 0 <= index < len(beamsets) else []
+
+        def choose(value):
+            options = angles()
+            if not options:
+                return
+            index = min(len(options) - 1, max(0, round(float(value))))
+            angle = options[index]
+            selection = (picker.current(), angle)
+            angle_text.set(f"{angle:g}")
+            if self.angle_checks.get(probe_id) != selection:
+                self.angle_checks.pop(probe_id, None)
+                self.angle_checks[probe_id] = selection
+                self.draw()
+
+        def reset():
+            self.angle_checks.pop(probe_id, None)
+            angle_text.set("")
+            readout.pack_forget()
+            self.draw()
+
+        def configure_slider():
+            options = angles()
+            selection = self.angle_checks.get(probe_id)
+            slider.configure(command="", to=max(1, len(options) - 1))
+            slider.state(["!disabled"] if len(options) > 1 else ["disabled"])
+            if options:
+                value = selection[1] if selection else options[len(options) // 2]
+                slider.set(min(range(len(options)), key=lambda i: abs(options[i] - value)))
+            slider.configure(command=choose)
+
+        def refresh():
+            selection = self.angle_checks.get(probe_id)
+            previous_index = picker.current()
+            picker.configure(values=tuple(f"빔셋 {i + 1}" for i in range(len(beamsets))))
+            if beamsets:
+                picker.current(min(max(0, previous_index), len(beamsets) - 1))
+            else:
+                picker.set("")
+            if len(beamsets) > 1:
+                picker.pack(fill="x", before=slider)
+            else:
+                picker.pack_forget()
+            if selection and (selection[0] != picker.current() or selection[1] not in angles()):
+                self.angle_checks.pop(probe_id, None)
+                angle_text.set("")
+                readout.pack_forget()
+            entry.configure(state="normal" if beamsets else "disabled")
+            configure_slider()
+
+        def select_set(_event):
+            reset()
+            configure_slider()
+
+        def enter_angle(_event):
+            options = angles()
+            if not options:
+                return
+            try:
+                value = float(angle_text.get())
+                if not isfinite(value):
+                    raise ValueError
+            except ValueError:
+                selected = self.angle_checks.get(probe_id)
+                angle_text.set(f"{selected[1]:g}" if selected else "")
+                return
+            index = min(range(len(options)), key=lambda i: abs(options[i] - value))
+            slider.configure(command="")
+            slider.set(index)
+            slider.configure(command=choose)
+            choose(index)
+
+        ttk.Button(row, text="전체", command=reset).pack(side="right")
+        entry.bind("<Return>", enter_angle)
+        picker.bind("<<ComboboxSelected>>", select_set)
+        refresh()
+        return refresh
 
     def select_ut_entry_distance(self, hardware):
         self.tabs.select(self.canvas)
@@ -2855,6 +3035,12 @@ class Viewer:
         preset_picker = ttk.Combobox(preset_row, state="readonly", width=35,
                                      values=tuple(PROBE_WEDGE_PRESETS))
         preset_picker.pack(fill="x", pady=(3, 0))
+        model_info = ttk.LabelFrame(preset_row, text="웨지 모델 정보", padding=6)
+        model_info.pack(fill="x", pady=(6, 0))
+        model_summary = ttk.Label(model_info, wraplength=525)
+        model_summary.pack(anchor="w")
+        model_source = ttk.Button(model_info)
+        model_source.pack(anchor="w", pady=(4, 0))
         for name, (probe, wedge) in PROBE_WEDGE_PRESETS.items():
             if (hardware["transducer_part"], hardware["wedge_part"]) == (probe, wedge):
                 preset_picker.set(name)
@@ -2921,6 +3107,22 @@ class Viewer:
             unchanged = (wedge, probe) == (hardware["wedge_part"], hardware["transducer_part"])
             wave_picker.set(wave_names[known or (hardware.get("wedge_wave", "") if unchanged else "")])
             wave_picker.configure(state="disabled" if known else "readonly")
+            model = wedge.strip().upper()
+            if model not in WEDGE_DIMENSIONS:
+                model_info.pack_forget()
+                return
+            if not model_info.winfo_manager():
+                model_info.pack(fill="x", pady=(6, 0))
+            # In the listed Olympus wedge models, NxxS/L encodes nominal refraction in steel.
+            nominal = re.fullmatch(r"(SA\d+)-N(\d+)([SL])", model)
+            if nominal:
+                family, angle, wave = nominal.groups()
+                wave_label = "종파" if wave == "L" else "횡파"
+                model_summary.configure(text=f"{model} · {family[1:]} 계열용 · {wave_label} {angle}° (강재 공칭 굴절각)\n"
+                                             "이 품번으로 확인된 사진 없음")
+            source = WEDGE_SPEC_URLS.get(model, WEDGE_CATALOG_URL)
+            model_source.configure(text="Evident 공식 제품 사양" if model in WEDGE_SPEC_URLS else "Evident 웨지 사양표",
+                                   command=lambda: webbrowser.open(source))
 
         for key in ("wedge_part", "transducer_part"):
             fields[key].trace_add("write", refresh_wave)
@@ -3697,16 +3899,24 @@ class Viewer:
         for row, (side, bounds) in enumerate(zip(("좌측 (−)", "우측 (+)"), self.direct_access), 2):
             ttk.Label(scan, text=side).grid(row=row, column=0, sticky="w")
             fields = [ttk.Entry(scan, width=10) for _ in range(2)]
+            blocked = tk.BooleanVar(value=bounds == "blocked")
             for column, entry in enumerate(fields, 1):
                 entry.grid(row=row, column=column, padx=4, pady=2)
-                if bounds:
+                if bounds is not None and not blocked.get():
                     entry.insert(0, f"{bounds[column - 1]:g}")
-            access_fields.append(fields)
-        ttk.Label(scan, text="최소 X / 최대 X 순서. 접근할 수 없는 쪽은 비워 두세요.").grid(
-            row=4, columnspan=3, sticky="w")
+            def update_access_fields(fields=fields, blocked=blocked):
+                for entry in fields:
+                    entry.configure(state="disabled" if blocked.get() else "normal")
+
+            ttk.Checkbutton(scan, text="접근 불가", variable=blocked, command=update_access_fields).grid(
+                row=row, column=3, sticky="w")
+            update_access_fields()
+            access_fields.append((fields, blocked))
+        ttk.Label(scan, text="빈칸은 자동 범위. 현장 제한이 있으면 최소 X, 최대 X 순서로 입력하세요.",
+                  wraplength=350).grid(row=4, columnspan=4, sticky="w")
         wave_option = ttk.Checkbutton(scan, text="직사빔에 종파 음속 사용", variable=longitudinal)
         wave_option.grid(row=5, columnspan=3, sticky="w")
-        sus_wave = ttk.Label(scan, text="SUS 304·316 · 종파 음속 적용 · 종파 굴절각을 입력하세요.", wraplength=350)
+        sus_wave = ttk.Label(scan, text="종파 음속 자동 적용 · 굴절각은 탐촉자·빔셋 설정값 사용", wraplength=350)
         sus_wave.grid(row=5, columnspan=3, sticky="w")
 
         def update_wave(*_args):
@@ -3731,7 +3941,10 @@ class Viewer:
             pipe = shape.get() == PIPE_SHAPE
             access = []
             try:
-                for side, fields in zip((-1, 1), access_fields):
+                for side, (fields, blocked) in zip((-1, 1), access_fields):
+                    if blocked.get():
+                        access.append("blocked")
+                        continue
                     values = [field.get().strip() for field in fields]
                     if not any(values):
                         access.append(None)
@@ -4119,10 +4332,11 @@ class Viewer:
         access = piece.get("direct_access", (None, None))
         require(isinstance(access, (tuple, list)) and len(access) == 2)
         for side, bounds in zip((-1, 1), access):
-            if bounds is not None:
+            if bounds is not None and bounds != "blocked":
                 low, high = point(bounds)
                 require(low <= high and min(side * low, side * high) >= 0)
-        piece["direct_access"] = tuple(tuple(bounds) if bounds is not None else None for bounds in access)
+        piece["direct_access"] = tuple(tuple(bounds) if isinstance(bounds, (list, tuple)) else bounds
+                                       for bounds in access)
         piece["outline"] = outline(piece["outline"])
         outline_id = piece.get("outline_id")
         require(outline_id is None or isinstance(outline_id, str) and bool(outline_id))
@@ -4638,7 +4852,7 @@ class Viewer:
             return f"{', '.join(names)} · {wave}용 탐촉자·웨지 설정 필요"
         return ""
 
-    def direct_weld_reach(self):
+    def direct_weld_reach(self, *, current=False, details=None):
         """Sample nominal axial-section reach over continuous permitted wedge travel."""
         if not self.direct_only:
             return (), None
@@ -4647,7 +4861,7 @@ class Viewer:
                         "Access-range reach is available for flat axial sections.")
         thickness = self.thickness.get()
         edge = self.piece_length.get() / 2
-        _, bevel, root, gap, _, _ = self.weld
+        haz, bevel, root, gap, _, _ = self.weld
         shoulder = max(0, thickness - root)
         slope = tan(radians(bevel))
 
@@ -4655,14 +4869,16 @@ class Viewer:
             return min(edge, gap / 2 + max(0, shoulder - y) * slope)
 
         bands = []
-        for _, enabled, color, direction, kind, _, _, hardware, beamsets in self.visible_probes():
+        for offset, enabled, color, direction, kind, _, _, hardware, beamsets in self.visible_probes():
             bounds = self.direct_access[0 if direction > 0 else 1]
-            if (not bounds or not enabled.get() or not hardware["show_wedge"] or hardware.get("side_mount")
+            if ((not current and bounds == "blocked") or not enabled.get() or not hardware["show_wedge"] or hardware.get("side_mount")
                     or kind == "TOFD" or not matches_probe_wave(hardware, self.uses_longitudinal_wave())):
                 continue
             wedge = wedge_profile(hardware)
-            for start, end in self.top_mount_ranges(direction, wedge.length):
-                low, high = max(start, bounds[0]), min(end, bounds[1])
+            front = offset.get() + direction * WEDGE_FRONT
+            ranges = ((front, front),) if current else self.top_mount_ranges(direction, wedge.length)
+            for start, end in ranges:
+                low, high = (start, end) if current or bounds is None else (max(start, bounds[0]), min(end, bounds[1]))
                 if low > high:
                     continue
                 mid = (low + high) / 2
@@ -4673,7 +4889,50 @@ class Viewer:
                 for _, (_, entry, end_point, *_) in rays:
                     dx, dy = end_point[0] - entry[0], end_point[1] - entry[1]
                     if dy > 1e-9:
-                        bands.append((entry[0] + low - mid, entry[0] + high - mid, dx / dy))
+                        bands.append((entry[0] + low - mid, entry[0] + high - mid, dx / dy,
+                                      end_point[1] if current else thickness))
+        if details is not None:
+            regions = [(name, shoulder * i / 3, shoulder * (i + 1) / 3, 0)
+                       for i, name in enumerate(("용접부 상부", "용접부 중부", "용접부 하부"))]
+            if root > 0:
+                regions.append(("루트", shoulder, thickness, 0))
+            if haz > 0:
+                regions.extend((name, top, bottom, side)
+                               for side, name in ((-1, "좌측 HAZ"), (1, "우측 HAZ"))
+                               for top, bottom in ((0, shoulder), (shoulder, thickness)))
+
+            def edges(y, side):
+                half = half_width(y)
+                if side < 0:
+                    return max(-edge, -half - haz), -half
+                if side > 0:
+                    return half, min(edge, half + haz)
+                return -half, half
+
+            for name, top, bottom, side in regions:
+                if bottom <= top:
+                    continue
+                left_top, right_top = edges(top, side)
+                left_bottom, right_bottom = edges(bottom, side)
+                hits = []
+                for a, b, rate, end_depth in bands:
+                    low, high = 0., min(1., (end_depth - top) / (bottom - top))
+                    # Clip the depth interval against both sloping region edges.
+                    for start, end in ((b + rate * top - left_top, b + rate * bottom - left_bottom),
+                                       (right_top - a - rate * top, right_bottom - a - rate * bottom)):
+                        change = end - start
+                        if abs(change) < 1e-9:
+                            if start < -1e-9:
+                                high = -1.
+                        elif change > 0:
+                            low = max(low, -start / change)
+                        else:
+                            high = min(high, -start / change)
+                    if low <= high:
+                        hits.append((top + low * (bottom - top), top + high * (bottom - top)))
+                polygon = ((left_top, top), (right_top, top), (right_bottom, bottom), (left_bottom, bottom))
+                details.append((name, top, bottom, polygon, hits))
+            return (), None
         if not bands:
             return (), ("계산 가능한 직사빔이 없습니다. 접근 범위와 탐촉자 설정을 확인하세요.",
                         "No direct rays available. Check access ranges and probe settings.")
@@ -4681,7 +4940,7 @@ class Viewer:
         @cache
         def intervals(y):
             merged = []
-            for left, right in sorted((a + rate * y, b + rate * y) for a, b, rate in bands):
+            for left, right in sorted((a + rate * y, b + rate * y) for a, b, rate, _ in bands):
                 if merged and left <= merged[-1][1] + 1e-8:
                     merged[-1] = merged[-1][0], max(merged[-1][1], right)
                 else:
@@ -4723,6 +4982,58 @@ class Viewer:
         labels = [(ko, en, *status(samples)) for ko, en, samples in regions]
         return tiles, (" · ".join(f"{ko} {ko_status}" for ko, _, ko_status, _ in labels),
                        " · ".join(f"{en}: {en_status}" for _, en, _, en_status in labels))
+
+    def show_direct_reach_details(self, canvas, points):
+        current, travel = [], []
+        self.direct_weld_reach(current=True, details=current)
+        self.direct_weld_reach(details=travel)
+        if not travel:
+            messagebox.showinfo("예상 빔 도달 상세", "평탄한 상면 단면에서 직사빔 도달 깊이를 비교할 수 있습니다.",
+                                parent=canvas.winfo_toplevel())
+            return "break"
+        dialog = tk.Toplevel(canvas)
+        dialog.title("예상 빔 도달 상세")
+        dialog.transient(canvas.winfo_toplevel())
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        table = ttk.Treeview(frame, columns=("region", "depth", "current", "travel"),
+                             show="headings", selectmode="browse", height=len(travel))
+        for key, label, width in (("region", "구간", 105), ("depth", "구간 깊이 (mm)", 120),
+                                   ("current", "현재 위치", 155), ("travel", "이동 범위 전체", 155)):
+            table.heading(key, text=label)
+            table.column(key, width=width, anchor="center")
+        table.pack(fill="both", expand=True)
+
+        def describe(hits):
+            if not hits:
+                return "미도달"
+            start, end = min(a for a, _ in hits), max(b for _, b in hits)
+            return f"{start:.2f} ~ {end:.2f} mm"
+
+        for index, ((_, _, _, _, current_hits), (name, top, bottom, _, travel_hits)) in enumerate(zip(current, travel)):
+            table.insert("", "end", iid=str(index),
+                         values=(name, f"{top:.2f} ~ {bottom:.2f}", describe(current_hits), describe(travel_hits)))
+        ttk.Label(frame, text="깊이는 상면 기준입니다. 표시값은 빔이 닿은 가장 얕은·깊은 위치입니다.\n"
+                              "그 사이 전체나 결함 검출을 보장하지 않습니다. 행을 선택하면 단면에서 구간을 표시합니다.",
+                  wraplength=550).pack(anchor="w", pady=(8, 0))
+
+        def highlight(_event):
+            canvas.delete("reach_detail_selection")
+            if table.selection():
+                polygon = travel[int(table.selection()[0])][3]
+                canvas.create_polygon(*points(*polygon), fill="", outline="#2563eb", width=3,
+                                      tags=("reach_detail_selection",))
+
+        def close():
+            canvas.delete("reach_detail_selection")
+            dialog.destroy()
+
+        table.bind("<<TreeviewSelect>>", highlight)
+        dialog.protocol("WM_DELETE_WINDOW", close)
+        dialog.bind("<Escape>", lambda _event: close())
+        ttk.Button(frame, text="닫기", command=close).pack(anchor="e", pady=(8, 0))
+        dialog.grab_set()
+        return "break"
 
     def review_html(self, metadata):
         selection = self.annotation_selection
@@ -5180,6 +5491,223 @@ class Viewer:
         return {id(hardware) for _, _, _, _, kind, _, _, hardware, beamsets in self.visible_probes()
                 if kind == "일반 UT" and hardware["show_wedge"] and not hardware.get("side_mount") and beamsets}
 
+    def edit_measured_echo(self, probe_id, context):
+        key, entry, end, direction, scan_z, specimen = context
+        dialog = tk.Toplevel(self.root)
+        dialog.title("실측 에코 입력")
+        dialog.transient(self.root)
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        dx, dy = end[0] - entry[0], end[1] - entry[1]
+        length = hypot(dx, dy)
+        saved = self.measured_echoes.get(probe_id)
+        existing = saved if saved and saved["key"] == key else None
+        basis = tk.StringVar(value=existing["basis"] if existing else "표시 깊이 (mm)")
+        value = tk.StringVar(value=str(existing["value"]) if existing else "")
+        amplitude = tk.StringVar(value=str(existing["amplitude"]) if existing else "")
+        ttk.Label(frame, text="현재 탐촉자 위치·선택 각도와 같은 장비 지시를 입력하세요.").grid(
+            row=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Label(frame, text="장비 축").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(frame, textvariable=basis, state="readonly",
+                     values=("표시 깊이 (mm)", "편도 음로 (mm)")).grid(row=1, column=1, sticky="ew")
+        for row, (label, variable) in enumerate((("장비 지시값 (mm)", value), ("진폭 (% FSH)", amplitude)), 2):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=3)
+            ttk.Entry(frame, textvariable=variable).grid(row=row, column=1, sticky="ew")
+
+        def save():
+            try:
+                reading, strength = float(value.get()), float(amplitude.get())
+                if not (isfinite(reading) and 0 <= reading <= 10000 and 0 <= strength <= 100):
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("실측값 확인", "지시값은 0~10000 mm, 진폭은 0~100%로 입력하세요.", parent=dialog)
+                return
+            depth = reading if basis.get() == "표시 깊이 (mm)" else reading * dy / length
+            self.measured_echoes[probe_id] = dict(key=key, basis=basis.get(), value=reading, amplitude=strength,
+                                                  depth=depth, x=entry[0] + depth * dx / dy,
+                                                  direction=direction, scan_z=scan_z, specimen=specimen)
+            dialog.destroy()
+            self.draw()
+
+        def clear():
+            self.measured_echoes.pop(probe_id, None)
+            dialog.destroy()
+            self.draw()
+
+        actions = ttk.Frame(frame)
+        actions.grid(row=4, columnspan=2, sticky="e", pady=(8, 0))
+        ttk.Button(actions, text="입력 지우기", command=clear).pack(side="left")
+        ttk.Button(actions, text="취소", command=dialog.destroy).pack(side="left", padx=5)
+        ttk.Button(actions, text="비교", command=save).pack(side="left")
+        dialog.bind("<Return>", lambda _event: save())
+        dialog.grab_set()
+        return "break"
+
+    @staticmethod
+    def draw_measured_echo(canvas, width, height, label, angle, thickness, references, measurement,
+                           edit_measurement, opposite):
+        panel_height = 306 + (38 if opposite else 0)
+        if width < 510 or height < 43 + panel_height:
+            return
+        right, top = width - 16, 43
+        left = right - min(410, max(300, width // 3))
+        bottom = top + panel_height
+        x0, x1, y0, y1 = left + 42, right - 16, top + 70, top + 150
+        depth = measurement["depth"]
+        limit = max(thickness, depth, *(mixed or y for _, y, mixed in references)) * 1.03
+        tags = ("measured_ascan",)
+        canvas.create_rectangle(left, top, right, bottom, fill="#102033", outline="#45617c", tags=tags)
+        canvas.create_text(left + 12, top + 9, anchor="nw", text=f"실측 에코 비교 · {label} {angle:g}°",
+                           fill="#f1f5f9", tags=tags)
+        canvas.create_text(left + 12, top + 31, anchor="nw",
+                           text=f"입력: {measurement['basis']} {measurement['value']:.2f} · {measurement['amplitude']:g}% FSH",
+                           fill="#a7f3d0", tags=tags)
+        for value in (0, 50, 100):
+            py = y1 - (y1 - y0) * value / 100
+            canvas.create_line(x0, py, x1, py, fill="#334b62", tags=tags)
+            canvas.create_text(x0 - 5, py, anchor="e", text=f"{value}%", fill="#b9c9da", tags=tags)
+        for fraction in (0, .25, .5, .75, 1):
+            px = x0 + (x1 - x0) * fraction
+            canvas.create_text(px, y1 + 4, anchor="n", text=f"{limit * fraction:.1f}", fill="#b9c9da", tags=tags)
+        for _, y, mixed in references:
+            for reference, color in ((y, "#cbd5e1"), (mixed, "#67e8f9")):
+                if reference is not None:
+                    px = x0 + (x1 - x0) * reference / limit
+                    canvas.create_line(px, y0, px, y1, fill=color, dash=(2, 4), tags=tags)
+        mx = x0 + (x1 - x0) * depth / limit
+        my = y1 - (y1 - y0) * measurement["amplitude"] / 100
+        canvas.create_line(mx, y1, mx, my, fill="#6ee7b7", width=3, tags=tags)
+        canvas.create_oval(mx - 3, my - 3, mx + 3, my + 3, fill="#6ee7b7", outline="", tags=tags)
+        canvas.create_text(left + 12, y1 + 23, anchor="nw", text=f"표시 깊이 {depth:.2f} mm · 차이 = 실측 − 기준",
+                           fill="#e2e8f0", tags=tags)
+        for i, (number, y, mixed) in enumerate(references):
+            text = f"{number} 깊이 {depth - y:+.2f} mm"
+            if mixed is not None:
+                text += f"    변환 가정 {depth - mixed:+.2f} mm"
+            canvas.create_text(left + 12, y1 + 44 + 17 * i, anchor="nw", text=text, fill="#cbd5e1", tags=tags)
+        canvas.create_text(left + 12, y1 + 97, anchor="nw",
+                           text="회색: 기준 깊이 · 하늘색: 변환 귀환 가정",
+                           fill="#b9c9da", tags=tags)
+        if opposite:
+            canvas.create_text(left + 12, y1 + 116, anchor="nw",
+                               text=f"반대측과 명목 좌표 차이 · ΔX {measurement['x'] - opposite['x']:+.2f} mm"
+                                    f" · ΔY {depth - opposite['depth']:+.2f} mm",
+                               fill="#a7f3d0", tags=tags)
+            canvas.create_text(left + 12, y1 + 134, anchor="nw", text="같은 주사 Z · 직사 경로로 환산",
+                               fill="#b9c9da", tags=tags)
+        canvas.create_text(left + 12, bottom - 31, anchor="sw", text="지시 비교용 · 결함 유무 판정 아님",
+                           fill="#fcd9a3", tags=tags)
+        canvas.create_text(left + 12, bottom - 8, anchor="sw", text="실측값 수정 / 지우기…", fill="#93c5fd",
+                           tags=(*tags, "edit_measured_echo"))
+        canvas.tag_bind("edit_measured_echo", "<Button-1>", lambda _event: edit_measurement())
+
+    @staticmethod
+    def draw_virtual_ascan(canvas, width, height, label, angle, thickness, references, selected, *,
+                           select_reference, noise_example=False, edit_measurement=None, measurement=None,
+                           opposite=None):
+        _, depth, displayed_depth = next(ref for ref in references if ref[0] == selected)
+        if measurement is not None:
+            Viewer.draw_measured_echo(canvas, width, height, label, angle, thickness, references, measurement,
+                                      edit_measurement, opposite)
+            return
+        panel_height = 352 if displayed_depth is not None else 226
+        panel_height += 23 if edit_measurement else 0
+        panel_height += 20 if noise_example else 0
+        if width < 510 or height < 43 + panel_height or thickness <= 0:
+            return
+        panel_width = min(375, max(255, width // 3))
+        right, top = width - 16, 43
+        left = right - panel_width
+        bottom = top + panel_height
+        x0, x1 = left + 45, right - 16
+        y0, y1 = top + 66, top + 179
+        tags = ("virtual_ascan",)
+        canvas.create_rectangle(left, top, right, bottom, fill="#102033", outline="#45617c", tags=tags)
+        canvas.create_text(left + 12, top + 10, anchor="nw", text=f"가상 A스캔 · {label} {angle:g}°",
+                           fill="#f1f5f9", tags=tags)
+        description = "중심부 가정 반사체" if selected == "②" else "융합선 가정 지시"
+        canvas.create_text(left + 12, top + 32, anchor="nw", text=f"{selected} {description} · 실측 아님",
+                           fill="#b9c9da", tags=tags)
+        available = {number for number, _, _ in references}
+        for i, number in enumerate(("①", "②", "③")):
+            bx = right - 72 + 25 * i
+            button_tag = f"ascan_pick_{i}"
+            button_tags = (*tags, button_tag)
+            canvas.create_rectangle(bx - 10, top + 7, bx + 10, top + 27,
+                                    fill="#315a78" if number == selected else "#182d42",
+                                    outline="#45617c", tags=button_tags)
+            canvas.create_text(bx, top + 17, text=number,
+                               fill="#e2e8f0" if number in available else "#718398", tags=button_tags)
+            if number in available:
+                canvas.tag_bind(button_tag, "<Button-1>", lambda _event, n=number: select_reference(n))
+            else:
+                canvas.tag_unbind(button_tag, "<Button-1>")
+        canvas.create_text(x0, y0 - 7, anchor="sw", text="진폭 (%)", fill="#d7e3ee", tags=tags)
+        furthest = max((displayed_depth or 0, *(mixed or y for _, y, mixed in references)))
+        depth_limit = max(thickness, furthest * 1.05)
+        for amplitude in (0, 20, 40, 60, 80, 100):
+            py = y1 - amplitude / 100 * (y1 - y0)
+            canvas.create_line(x0, py, x1, py, fill="#516a82" if amplitude == 80 else "#2b425a",
+                               dash=(3, 3) if amplitude == 80 else (), tags=tags)
+            canvas.create_text(x0 - 5, py, anchor="e", text=str(amplitude), fill="#b9c9da", tags=tags)
+        for fraction in (0, .25, .5, .75, 1):
+            px = x0 + fraction * (x1 - x0)
+            canvas.create_line(px, y0, px, y1, fill="#2b425a", tags=tags)
+            canvas.create_text(px, y1 + 4, anchor="n", text=f"{depth_limit * fraction:.1f}",
+                               fill="#b9c9da", tags=tags)
+        if noise_example:
+            # Fictional echoes at reproducible positions, including outside the two references.
+            echoes = [(fraction * depth_limit, amplitude)
+                      for fraction, amplitude in ((.08, 5), (.17, 10), (.29, 6), (.41, 13),
+                                                  (.61, 7), (.76, 12), (.86, 6), (.94, 9))]
+            if displayed_depth is not None and abs(displayed_depth - depth) > depth_limit * .04:
+                echoes.extend((depth + f * (displayed_depth - depth), amplitude)
+                              for f, amplitude in ((.25, 12), (.48, 8), (.73, 16)))
+            noise_trace = []
+            for i in range(241):
+                station = depth_limit * i / 240
+                amplitude = max(a * max(0, 1 - abs(station - d) / (depth_limit * .016))
+                                for d, a in echoes)
+                noise_trace.extend((x0 + i / 240 * (x1 - x0), y1 - amplitude / 100 * (y1 - y0)))
+            canvas.create_line(*noise_trace, fill="#a6b7d5", width=1, tags=(*tags, "ascan_noise_example"))
+        peak_x = x0 + max(0, min(depth, depth_limit)) / depth_limit * (x1 - x0)
+        peak_y = y1 - .8 * (y1 - y0)
+        shoulder = (x1 - x0) * .025
+        canvas.create_line(x0, y1, max(x0, peak_x - shoulder), y1, peak_x, peak_y,
+                           min(x1, peak_x + shoulder), y1, x1, y1,
+                           fill="#facc55", width=2, tags=tags)
+        canvas.create_oval(peak_x - 3, peak_y - 3, peak_x + 3, peak_y + 3,
+                           fill="#facc55", outline="", tags=tags)
+        canvas.create_text((x0 + x1) / 2, y1 + 24, anchor="n",
+                           text=f"깊이 (mm) · {depth:.2f} mm / 가정 진폭 80%",
+                           fill="#e2e8f0", tags=tags)
+        if displayed_depth is not None:
+            mixed_top, mixed_bottom = y1 + 61, y1 + 128
+            mixed_x = x0 + displayed_depth / depth_limit * (x1 - x0)
+            canvas.create_text(x0, mixed_top - 5, anchor="sw",
+                               text=f"변환 귀환 예시 · 표시 깊이 {displayed_depth:.2f} mm",
+                               fill="#a5f3fc", tags=tags)
+            canvas.create_rectangle(x0, mixed_top, x1, mixed_bottom, outline="#2b425a", tags=tags)
+            for fraction in (.25, .5, .75):
+                px = x0 + fraction * (x1 - x0)
+                canvas.create_line(px, mixed_top, px, mixed_bottom, fill="#2b425a", tags=tags)
+            mixed_peak = mixed_bottom - .8 * (mixed_bottom - mixed_top)
+            canvas.create_text(x0 - 5, mixed_peak, anchor="e", text="80", fill="#b9c9da", tags=tags)
+            canvas.create_line(x0, mixed_bottom, mixed_x - shoulder, mixed_bottom, mixed_x, mixed_peak,
+                               min(x1, mixed_x + shoulder), mixed_bottom, x1, mixed_bottom, fill="#67e8f9",
+                               width=2, dash=(3, 2), tags=tags)
+            canvas.create_text(left + 12, mixed_bottom + 8, anchor="nw",
+                               text="같은 깊이 눈금 · 왕복 거리 동일 가정 · 예시 80%",
+                               fill="#a5f3fc", tags=tags)
+        if noise_example:
+            canvas.create_text(left + 12, bottom - (30 if edit_measurement else 7), anchor="sw",
+                               text="회색 파형: 조직 잡음 예시 · 임의 위치·진폭",
+                               fill="#cbd5e1", tags=tags)
+        if edit_measurement:
+            canvas.create_text(left + 12, bottom - 8, anchor="sw", text="실측 에코 입력…", fill="#93c5fd",
+                               tags=(*tags, "edit_measured_echo"))
+            canvas.tag_bind("edit_measured_echo", "<Button-1>", lambda _event: edit_measurement())
+
     def draw(self, _event=None, *, report=False):
         pipe = self.piece_shape.get() == PIPE_SHAPE
         if not report:
@@ -5230,8 +5758,25 @@ class Viewer:
         row_spacing = 24
         entry_probes = self.ut_entry_probes()
         dimension_rows = len(index_dimensions) + len(entry_probes)
+        show_pa_entries = not report and self.show_pa_entries.get()
+        if show_pa_entries:
+            dimension_rows += sum(kind in ("PA", "듀얼 PA") and enabled.get() and hardware["show_wedge"]
+                                  and not hardware.get("side_mount")
+                                  and matches_probe_wave(hardware, self.uses_longitudinal_wave())
+                                  for _, enabled, _, _, kind, _, _, hardware, _ in self.visible_probes())
         reserve = 22 + dimension_rows * row_spacing if dimension_rows else 0
         entry_dimensions = []
+        pa_entries = []
+        weld_reference_marks = []
+        ascan_indications = {}
+        ascan_measurement_contexts = {}
+
+        def select_ascan_reference(probe_id, number):
+            self.ascan_reference_selection[probe_id] = number
+            self.angle_checks[probe_id] = self.angle_checks.pop(probe_id)
+            self.show_virtual_ascan.set(True)
+            self.draw()
+            return "break"
         skip_labels = []
         scale = min(max(1, width - 32) / max(250, 2 * abs(left_x), 2 * abs(right_x)),
                     max(1, height - 64 - reserve) / (bottom_depth - top)) * (1 if report else self.view_zoom[canvas])
@@ -5294,7 +5839,7 @@ class Viewer:
                 canvas.create_polygon(*points(*polygon), fill="#c3ead9" if reached else "#f9d1b6",
                                       outline="", tags=("direct_reach",))
             for bounds in self.direct_access:
-                if bounds:
+                if isinstance(bounds, tuple):
                     low, high = max(left_x, bounds[0]), min(right_x, bounds[1])
                     if low < high:
                         canvas.create_line(*points((low, surface(low) - 2), (high, surface(high) - 2)),
@@ -5303,7 +5848,17 @@ class Viewer:
                 guide = "직사빔 단면 도달도 · 초록 도달 / 주황 미도달 · 점선 접근 범위" if tiles else "직사빔"
                 canvas.create_text(46, 55, anchor="nw", text=f"{guide}\n{summary[0]}", fill="#334155",
                                    tags=("direct_reach_legend",), justify="left")
-        for offset, enabled, color, direction, kind, label, _scan_z, hardware, beamsets in self.visible_probes():
+                canvas.create_text(46, 90, anchor="nw", text="예상 빔 도달 상세…", fill="#1d4ed8",
+                                   tags=("reach_details_link",))
+                canvas.tag_bind("reach_details_link", "<Button-1>",
+                                lambda _event: self.show_direct_reach_details(canvas, points))
+        if not report:
+            for probe_id, readout in self.angle_readouts.items():
+                if probe_id in self.angle_checks:
+                    readout.configure(text="상면 단면에 표시되는 빔이 없습니다.")
+                    if not readout.winfo_manager():
+                        readout.pack(anchor="w")
+        for offset, enabled, color, direction, kind, label, scan_z, hardware, beamsets in self.visible_probes():
             if hardware.get("side_mount"):
                 continue
             x = offset.get()
@@ -5342,16 +5897,98 @@ class Viewer:
                     u, depth = wedge.transducer_point(fraction, hardware["pitch"], hardware["elements"])
                     canvas.create_text(*points(local(u, depth - 7)), text=str(number), fill="#18283c")
             if enabled.get() and hardware["show_wedge"]:
+                active = self.editing_beamset
+                checked_angle = (self.angle_checks.get(id(hardware))
+                                 if not report and not (active and active[0] is beamsets) else None)
+                focused_ray = None
+                if checked_angle is not None:
+                    index, angle = checked_angle
+                    focused_ray = next((path for _, path in rays if isinstance(path, PaRayPath)
+                                        and path.beamset_index == index and isclose(path.angle, angle)), None)
+                    readout = self.angle_readouts[id(hardware)]
+                    if focused_ray is None:
+                        readout.configure(text=f"{angle:g}° · 시험체에 입사하는 빔 없음")
+                    else:
+                        entry, end = focused_ray[1:3]
+                        end_label = {"bottom": "저면", "top": "상면", "side": "측면"}[focused_ray.first_face]
+                        distance = hypot(end[0] - entry[0], end[1] - entry[1])
+                        fusion_text = "직접 그린 외곽선은 기준점 계산 미지원"
+                        if outline:
+                            reference_rows = []
+                        else:
+                            hits = fusion_line_hits(entry, end, surface, thickness, self.weld)
+                            first_side, first_hit = next(iter(hits.items()), (None, None))
+                            near, far = ("좌측", "우측") if direction > 0 else ("우측", "좌측")
+                            reference_rows = (("①", f"입사측 개선면 ({near})", hits.get(near), first_side == near),
+                                              ("②", "용접부 중심선", weld_center_hit(entry, end, surface, thickness), False),
+                                              ("③", f"반대쪽 개선면 ({far})", hits.get(far), first_side == far))
+                        if reference_rows:
+                            lines = ["직사빔 비교 기준 (mm)"]
+                            ascan_references = []
+                            for number, name, point, first in reference_rows:
+                                if point is None:
+                                    lines.append(f"{number} {name} · 직사 미도달")
+                                    continue
+                                px, py = point
+                                depth = py - surface(px)
+                                mixed_depth = (mixed_return_display_depth(depth, self.compression.get(), self.shear.get())
+                                               if number != "②" and self.uses_longitudinal_wave() else None)
+                                ascan_references.append((number, depth, mixed_depth))
+                                sound_path = hypot(px - entry[0], py - entry[1])
+                                lines.append(f"{number} {name}" + (" ◇" if first else ""))
+                                lines.append(f"   X {px:+.2f} · Y {depth:.2f} · 음로 {sound_path:.2f}")
+                                weld_reference_marks.append((id(hardware), point, number, first))
+                            if first_hit is not None:
+                                lines.append("◇ 첫 융합선 교차 · 모드 변환 가능")
+                            if ascan_references:
+                                ascan_indications[id(hardware)] = (label, angle, thickness, ascan_references)
+                                if not incline and not left_incline and thickness > 0 and end[1] > entry[1]:
+                                    specimen = (thickness, self.material.get(), self.compression.get(),
+                                                self.shear.get(), self.weld)
+                                    key = (specimen, offset.get(), scan_z.get(), direction, index, angle, entry, end,
+                                           repr(beamsets[index]), hardware["wedge_part"], self.uses_longitudinal_wave())
+                                    ascan_measurement_contexts[id(hardware)] = (key, entry, end, direction,
+                                                                                scan_z.get(), specimen)
+                            fusion_text = "\n".join(lines)
+                        readout.configure(text=f"입사 X {entry[0]:+.2f} mm\n{end_label} X {end[0]:+.2f} mm"
+                                               f" · 편도 음로 {distance:.2f} mm\n{fusion_text}")
+                if show_pa_entries and kind in ("PA", "듀얼 PA") and rays:
+                    active = self.editing_beamset
+                    if checked_angle is not None:
+                        entry_color = beamset_color(checked_angle[0], color)
+                        entries = [focused_ray[1]] if focused_ray is not None else []
+                        angles = {checked_angle[1]}
+                    elif active and active[0] is beamsets and active[1] < len(beamsets):
+                        displayed_sets = [beamsets[active[1]]]
+                        entry_color = beamset_color(active[1], color)
+                        entries = [path[1] for _, path in rays if path.beamset_index == active[1]]
+                        angles = set(displayed_sets[0].angles())
+                    else:
+                        entry_color = color
+                        entries = [path[1] for _, path in rays]
+                        angles = {angle for beamset in beamsets for angle in beamset.angles()}
+                    if entries:
+                        left = min(entries, key=lambda point: point[0])
+                        right = max(entries, key=lambda point: point[0])
+                        pa_entries.append((left, right, entry_color, label, angles))
                 for beam_color, path in rays:
                     active = self.editing_beamset
                     tags = ()
                     if active:
-                        selected = active[0] is beamsets and beam_color == beamset_color(active[1], color)
+                        selected = (active[0] is beamsets and
+                                    (path.beamset_index == active[1] if isinstance(path, PaRayPath)
+                                     else beam_color == beamset_color(active[1], color)))
                         if selected:
                             tags = ("active_beam",)
                         else:
                             beam_color = "#aebaca"
-                    canvas.create_line(*points(*path), fill=beam_color, tags=(*tags, "section_beam"))
+                    elif checked_angle is not None:
+                        if path is focused_ray:
+                            tags = ("active_beam",)
+                        else:
+                            beam_color = "#aebaca"
+                    canvas.create_line(*points(*path), fill=beam_color, width=2 if path is focused_ray else 1,
+                                       tags=(*tags, "section_beam"))
                     if conventional:
                         entry_x, entry_y = points(path[1])
                         canvas.create_polygon(entry_x - 4, entry_y - 7, entry_x + 4, entry_y - 7,
@@ -5373,6 +6010,28 @@ class Viewer:
         canvas.tag_raise("active_entry")
         canvas.tag_raise("mwb_entry")
         canvas.tag_raise("ut_skip_mark")
+        ascan_probe = next((key for key in reversed(self.angle_checks) if key in ascan_indications), None)
+        ascan_number = None
+        if ascan_probe is not None:
+            choices = ascan_indications[ascan_probe][-1]
+            saved_number = self.ascan_reference_selection.get(ascan_probe)
+            ascan_number = next((number for number, _, _ in choices if number == saved_number), choices[0][0])
+        for probe_id, point, number, first in weld_reference_marks:
+            x, y = points(point)
+            marker = f"ascan_ref_{probe_id}_{number}"
+            selected = self.show_virtual_ascan.get() and (probe_id, number) == (ascan_probe, ascan_number)
+            if first:
+                canvas.create_polygon(x, y - 5, x + 5, y, x, y + 5, x - 5, y,
+                                      fill="#facc55" if selected else "#fef3c7", outline="#92400e", width=2,
+                                      tags=("fusion_line_hit", marker))
+            else:
+                canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#facc55" if selected else "#fff",
+                                   outline="#4338ca", width=2, tags=("weld_reference_mark", marker))
+            offsets = {"①": (-10, -10, "se"), "②": (0, -12, "s"), "③": (10, -10, "sw")}
+            dx, dy, anchor = offsets[number]
+            canvas.create_text(x + dx, y + dy, text=number, anchor=anchor, fill="#312e81",
+                               tags=("weld_reference_mark", marker))
+            canvas.tag_bind(marker, "<Button-1>", lambda _event, key=probe_id, n=number: select_ascan_reference(key, n))
 
         if not report and self.manual_cap_draft is not None:
             _, vertices = self.manual_cap_draft
@@ -5403,6 +6062,25 @@ class Viewer:
             canvas.create_text((center_x + entry_x) / 2, y - 2, anchor="s", fill=color,
                                text=f"{label} · 입사점 거리 Y {abs(entry[0]):.2f} mm", tags=tags)
 
+        for row, (left, right, color, label, angles) in enumerate(
+                pa_entries, start=len(index_dimensions) + len(entry_dimensions)):
+            single_entry = isclose(left[0], right[0], abs_tol=.005)
+            angle_text = f" {next(iter(angles)):g}°" if len(angles) == 1 else ""
+            value = f"{left[0]:+.2f}" if single_entry else f"{left[0]:+.2f} ~ {right[0]:+.2f}"
+            _, plate_y = points((0, bottom_depth))
+            y = plate_y + 24 + row * row_spacing
+            for entry in (left,) if single_entry else (left, right):
+                px, py = points(entry)
+                canvas.create_line(px, py, px, y, fill=color, dash=(2, 3), tags=("pa_entry",))
+                canvas.create_oval(px - 4, py - 4, px + 4, py + 4, fill="#fff", outline=color,
+                                   width=2, tags=("pa_entry",))
+            left_px, _ = points(left)
+            right_px, _ = points(right)
+            if not single_entry:
+                canvas.create_line(left_px, y, right_px, y, fill=color, tags=("pa_entry",))
+            canvas.create_text((left_px + right_px) / 2, y + 2, anchor="n", fill=color,
+                               text=f"{label}{angle_text} · 입사 X {value} mm", tags=("pa_entry",))
+
         offset = self.index_offset.get()
         if offset:
             bottom = surface(offset) + thickness
@@ -5431,6 +6109,23 @@ class Viewer:
                 canvas.delete(label)
         if not report:
             self.draw_rulers(canvas)
+            if self.show_virtual_ascan.get() and ascan_probe is not None:
+                context = ascan_measurement_contexts.get(ascan_probe)
+                measurement = self.measured_echoes.get(ascan_probe) if context else None
+                if measurement and measurement["key"] != context[0]:
+                    measurement = None
+                opposite = None
+                if measurement and measurement["depth"] <= context[-1][0]:
+                    opposite = next((other for key, other in self.measured_echoes.items()
+                                     if key != ascan_probe and other["direction"] == -measurement["direction"]
+                                     and other["specimen"] == measurement["specimen"]
+                                     and isclose(other["scan_z"], measurement["scan_z"], abs_tol=.01)
+                                     and other["depth"] <= context[-1][0]), None)
+                self.draw_virtual_ascan(canvas, width, height, *ascan_indications[ascan_probe], ascan_number,
+                                        select_reference=lambda number: select_ascan_reference(ascan_probe, number),
+                                        noise_example=self.show_ascan_noise_example.get(),
+                                        edit_measurement=(lambda: self.edit_measured_echo(ascan_probe, context))
+                                        if context else None, measurement=measurement, opposite=opposite)
         return {probe_id: abs(entry[0]) for probe_id, entry, *_ in entry_dimensions}
 
 
