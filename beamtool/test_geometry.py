@@ -1,4 +1,5 @@
 from math import asin, cos, isclose, radians, sin, tan
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -163,6 +164,28 @@ class BeamToolImportTests(unittest.TestCase):
         project.pop("cap_overlaps")
         decoded = Viewer.decode_project(project)
         self.assertEqual(decoded["cap_overlaps"], (2.0, 2.0))
+
+    def test_access_range_migration_preserves_legacy_exclusions(self):
+        xml = """<Workspace Version="8"><Piece Thickness="10" Length="200" Width="100"
+                  MaterialName="Steel 1020" Velocity="5.89" VelocityShear="3.24" /></Workspace>"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "minimal.ebwk"
+            path.write_text(xml, encoding="utf-8")
+            project = beamtool_workspace_project(path)
+
+        self.assertEqual(project["version"], 2)
+        self.assertEqual(Viewer.decode_project(project)["piece"]["direct_access"], (None, None))
+        for version, access, expected in (
+            (1, [None, [10, 20]], ("blocked", (10, 20))),
+            (1, ["blocked", None], ("blocked", "blocked")),
+            (2, [None, "blocked"], (None, "blocked")),
+            (2, [[-40, -10], None], ((-40, -10), None)),
+        ):
+            with self.subTest(version=version, access=access):
+                serialized = dict(project, version=version, piece=dict(project["piece"], direct_access=access))
+                decoded = Viewer.decode_project(json.loads(json.dumps(serialized)))
+                self.assertEqual(decoded["version"], 2)
+                self.assertEqual(decoded["piece"]["direct_access"], expected)
 
 
 if __name__ == "__main__":

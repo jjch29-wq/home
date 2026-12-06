@@ -75,6 +75,7 @@ def austenitic_longitudinal_material(material):
     name = r"(?:stainless(?:\s+steel)?|SUS|STS|SS)"
     return bool(re.search(rf"\b(?:{name}[\s-]*{grade}|{grade}[\s-]+{name})\b", material, re.IGNORECASE))
 PROJECT_FILE_TYPES = (("초음파 작업대 프로젝트", "*.utwork.json"), ("JSON", "*.json"))
+PROJECT_VERSION = 2
 PAUT_INSTRUMENT_PRESETS = (
     "OMNISCAN_X3(64:128PR) PAUT (QC-0093084)",
     "PAUT MX2 (OMNI2-103085)",
@@ -1299,7 +1300,7 @@ def beamtool_workspace_project(path: Path) -> dict:
 
     raw_project = {
         "format": "ultrasonic-workbench",
-        "version": 1,
+        "version": PROJECT_VERSION,
         "piece": {
             "piece_shape": "평판",
             "piece_length": piece_length,
@@ -4225,7 +4226,7 @@ class Viewer:
                      "original_mounts": [asdict(mount) if (mount := original_mounts.get(id(probe[-2]))) else None
                                          for probe in self.probes]}
             section = self.outline_draft[0]
-        return {"format": "ultrasonic-workbench", "version": 1, "piece": piece, "weld": self.weld,
+        return {"format": "ultrasonic-workbench", "version": PROJECT_VERSION, "piece": piece, "weld": self.weld,
                 "cap_overlaps": self.cap_overlaps,
                 "beams_in_caps": self.beams_in_caps, "show_auto_reinforcement": self.show_auto_reinforcement.get(),
                 "reinforcement_sizes": self.reinforcement_sizes, "show_probe_index": self.show_probe_index.get(),
@@ -4309,7 +4310,8 @@ class Viewer:
                 result.append(Drawing((kind, point(a), point(b), content), uid))
             return result
 
-        require(data["format"] == "ultrasonic-workbench" and data["version"] == 1)
+        version = data["version"]
+        require(data["format"] == "ultrasonic-workbench" and type(version) is int and version in (1, PROJECT_VERSION))
         piece = data["piece"].copy()
         require(piece["piece_shape"] in ("평판", PIPE_SHAPE, "경사 단면", "사용자 지정", "직접 그린 외곽선"))
         pipe = piece["piece_shape"] == PIPE_SHAPE
@@ -4331,6 +4333,9 @@ class Viewer:
         piece["direct_longitudinal"] = flag(piece.get("direct_longitudinal", False))
         access = piece.get("direct_access", (None, None))
         require(isinstance(access, (tuple, list)) and len(access) == 2)
+        if version == 1:
+            # Older projects used an empty range to exclude that side from coverage.
+            access = tuple("blocked" if bounds is None else bounds for bounds in access)
         for side, bounds in zip((-1, 1), access):
             if bounds is not None and bounds != "blocked":
                 low, high = point(bounds)
@@ -4409,7 +4414,7 @@ class Viewer:
             draft = {"notes": notes(draft["notes"]), "vertices": list(map(point, draft["vertices"])),
                      "tool": draft["tool"], "start": None if draft["start"] is None else point(draft["start"]),
                      "original_mounts": [mount(value) for value in draft["original_mounts"]]}
-        return dict(data, piece=piece, probes=probes, weld=weld, cap_overlaps=cap_overlaps,
+        return dict(data, version=PROJECT_VERSION, piece=piece, probes=probes, weld=weld, cap_overlaps=cap_overlaps,
                     beams_in_caps=caps, reinforcement_sizes=sizes,
                     next_probe=integer(data["next_probe"], len(probes) + 1, 1000000),
                     show_auto_reinforcement=flag(data["show_auto_reinforcement"]),
