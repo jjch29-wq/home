@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from math import asin, cos, isclose, radians, sin, tan
 import json
 from pathlib import Path
@@ -154,6 +155,19 @@ class BeamToolImportTests(unittest.TestCase):
         self.assertEqual(left["label"], "PA Probe (좌측)")
         self.assertTrue(left["hardware"]["use_element_origin"])
         self.assertEqual(left["beamsets"][0], Beamset(40.0, 70.0, 1.0, first_element=1, aperture=16))
+
+        specimen = ("평판", 100., 10., "Steel 1020", 5.89, 3.24, project["weld"])
+        context = (specimen, -24., 22., 1, 0, 60., (-27., 0.), (-9.7, 10.),
+                   repr(left["beamsets"][0]), "SA10-N55S 5L16", False)
+        verification = dict(rescan="같은 위치에서 재현", related="M2", reference="시험편 비교",
+                            opinion="반대측 재확인 필요")
+        project["measured_echoes"] = [dict(probe=1, context=context, number=1, basis="표시 깊이 (mm)",
+                                          value=8.37, amplitude=50, verification=verification)]
+        decoded = Viewer.decode_project(json.loads(json.dumps(project, default=asdict)))
+        saved_probe, saved_context, record = decoded["measured_echoes"][0]
+        self.assertEqual((saved_probe, saved_context), (1, context))
+        self.assertEqual(record["verification"], verification)
+        self.assertEqual(record["depth"], 8.37)
 
     def test_decode_project_defaults_missing_cap_overlaps(self):
         xml = """<Workspace Version="8"><Piece Thickness="10" Length="200" Width="100" MaterialName="Steel 1020" Velocity="5.89" VelocityShear="3.24" /></Workspace>"""

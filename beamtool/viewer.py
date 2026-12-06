@@ -76,6 +76,8 @@ def austenitic_longitudinal_material(material):
     return bool(re.search(rf"\b(?:{name}[\s-]*{grade}|{grade}[\s-]+{name})\b", material, re.IGNORECASE))
 PROJECT_FILE_TYPES = (("초음파 작업대 프로젝트", "*.utwork.json"), ("JSON", "*.json"))
 PROJECT_VERSION = 2
+ECHO_VERIFICATION_FIELDS = (("rescan", "재주사 결과"), ("related", "비교 지시 번호"),
+                            ("reference", "시험편 비교 결과"), ("opinion", "검사자 의견"))
 PAUT_INSTRUMENT_PRESETS = (
     "OMNISCAN_X3(64:128PR) PAUT (QC-0093084)",
     "PAUT MX2 (OMNI2-103085)",
@@ -902,6 +904,20 @@ def mixed_return_display_depth(depth, longitudinal_speed, shear_speed):
     return depth * (1 + longitudinal_speed / shear_speed) / 2
 
 
+def measured_echo_section(records, specimen, scan_z):
+    return [(key, record) for key, record in records.items()
+            if record["specimen"] == specimen and isclose(record["scan_z"], scan_z, abs_tol=.01)]
+
+
+def measured_echo_record(key, number, basis, reading, amplitude, verification):
+    specimen, _, scan_z, direction, _, angle, entry, end, *_ = key
+    dx, dy = end[0] - entry[0], end[1] - entry[1]
+    depth = reading if basis == "표시 깊이 (mm)" else reading * dy / hypot(dx, dy)
+    return dict(number=number, basis=basis, value=reading, amplitude=amplitude, depth=depth,
+                x=entry[0] + depth * dx / dy, direction=direction, scan_z=scan_z, specimen=specimen,
+                angle=angle, on_first_leg=depth <= end[1], verification=dict(verification))
+
+
 def reflected_vector(vector, slope):
     dx, dy = vector
     normal_projection = (dy - slope * dx) / (1 + slope * slope)
@@ -1361,6 +1377,7 @@ class Viewer:
         self.angle_checks = {}
         self.ascan_reference_selection = {}
         self.measured_echoes = {}
+        self.next_measured_echo = 1
         self.angle_readouts = {}
         self.piece_outline = None
         self.piece_outline_id = None
@@ -1392,6 +1409,8 @@ class Viewer:
         view_menu.add_command(label="화면 맞춤", command=self.fit_view)
         view_menu.add_checkbutton(label="웨지 인덱스 치수", variable=self.show_probe_index, command=self.draw)
         view_menu.add_command(label="3D 측면 보기", command=self.side_view)
+        view_menu.add_command(label="실측 지시·검증 기록…",
+                              command=lambda: self.show_measured_echo_list(list(self.measured_echoes.items())))
         menu.add_cascade(label="보기", menu=view_menu)
         root.configure(menu=menu)
         root.bind("<Control-o>", lambda _event: self.open_workspace())
@@ -2720,6 +2739,7 @@ class Viewer:
         self.angle_checks.clear()
         self.ascan_reference_selection.clear()
         self.measured_echoes.clear()
+        self.next_measured_echo = 1
         self.angle_readouts.clear()
         self.side_placement = None
         self.editing_beamset = None
@@ -2803,13 +2823,19 @@ class Viewer:
             self.selected_ut = id(hardware)
 
         def remove():
+            records = [record_key for record_key in self.measured_echoes if record_key[0] == id(hardware)]
+            if records and not messagebox.askyesno(
+                    "탐촉자 삭제", f"이 탐촉자의 실측 지시와 검증 기록 {len(records)}개도 함께 삭제됩니다. 계속할까요?",
+                    parent=self.root):
+                return
             if self.selected_ut == id(hardware):
                 self.selected_ut = None
             self.probes.remove(probe)
             self.mount_controls.pop(id(hardware), None)
             self.angle_checks.pop(id(hardware), None)
             self.ascan_reference_selection.pop(id(hardware), None)
-            self.measured_echoes.pop(id(hardware), None)
+            for record_key in records:
+                del self.measured_echoes[record_key]
             self.angle_readouts.pop(id(hardware), None)
             card.destroy()
             self.draw()
@@ -4226,13 +4252,19 @@ class Viewer:
                      "original_mounts": [asdict(mount) if (mount := original_mounts.get(id(probe[-2]))) else None
                                          for probe in self.probes]}
             section = self.outline_draft[0]
+        probe_indices = {id(probe[-2]): index for index, probe in enumerate(self.probes)}
+        measured_echoes = [
+            dict(probe=probe_indices[probe_id], context=context,
+                 **{field: record[field] for field in ("number", "basis", "value", "amplitude", "verification")})
+            for (probe_id, context), record in self.measured_echoes.items() if probe_id in probe_indices
+        ]
         return {"format": "ultrasonic-workbench", "version": PROJECT_VERSION, "piece": piece, "weld": self.weld,
                 "cap_overlaps": self.cap_overlaps,
                 "beams_in_caps": self.beams_in_caps, "show_auto_reinforcement": self.show_auto_reinforcement.get(),
                 "reinforcement_sizes": self.reinforcement_sizes, "show_probe_index": self.show_probe_index.get(),
                 "probes": probes, "next_probe": self.next_probe, "section": encode_notes(section),
                 "plan": encode_notes(self.annotations[self.plan]), "draft": draft,
-                "report_metadata": self.report_metadata.copy()}
+                "report_metadata": self.report_metadata.copy(), "measured_echoes": measured_echoes}
 
     @staticmethod
     def decode_project(data):
@@ -4408,6 +4440,40 @@ class Viewer:
         metadata = data.get("report_metadata", {})
         require(isinstance(metadata, dict) and all(isinstance(value, str) and len(value) <= 500
                                                   for value in metadata.values()))
+        measured_echoes = []
+        saved_echoes = data.get("measured_echoes", [])
+        require(isinstance(saved_echoes, list) and len(saved_echoes) <= 10000)
+        echo_ids, echo_contexts = set(), set()
+        for echo in saved_echoes:
+            probe_index = integer(echo["probe"], 0, len(probes) - 1)
+            echo_id = integer(echo["number"], 1, 1000000000)
+            require(echo_id not in echo_ids)
+            echo_ids.add(echo_id)
+            specimen, offset, z, direction, beam_index, angle, entry, end, beamset, wedge, longitudinal = echo["context"]
+            shape, edge, depth, material, compression, shear, weld_values = specimen
+            require(shape in ("평판", PIPE_SHAPE, "경사 단면", "사용자 지정"))
+            require(isinstance(material, str) and bool(material) and len(material) <= 500)
+            require(len(weld_values) == 6 and direction in (-1, 1))
+            specimen = (shape, number(edge, .001, 10000), number(depth, .01, 1000), material,
+                        number(compression, .000001, 20), number(shear, .000001, 20),
+                        tuple(number(v, 0, 60) for v in weld_values))
+            entry, end = point(entry), point(end)
+            require(end[1] > entry[1])
+            require(isinstance(beamset, str) and len(beamset) <= 500 and isinstance(wedge, str) and len(wedge) <= 500)
+            context = (specimen, number(offset), number(z, 0, 100000), integer(direction, -1, 1),
+                       integer(beam_index, 0, 10000), number(angle, 0, 90), entry, end, beamset, wedge,
+                       flag(longitudinal))
+            require((probe_index, context) not in echo_contexts)
+            echo_contexts.add((probe_index, context))
+            basis = echo["basis"]
+            require(basis in ("표시 깊이 (mm)", "편도 음로 (mm)"))
+            verification = echo.get("verification", {})
+            require(isinstance(verification, dict) and
+                    all(key in dict(ECHO_VERIFICATION_FIELDS) and isinstance(value, str) and len(value) <= 1000
+                        for key, value in verification.items()))
+            record = measured_echo_record(context, echo_id, basis, number(echo["value"], 0, 10000),
+                                          number(echo["amplitude"], 0, 100), verification)
+            measured_echoes.append((probe_index, context, record))
         draft = data["draft"]
         if draft is not None:
             require(draft["tool"] in DRAW_TOOLS and len(draft["original_mounts"]) == len(probes))
@@ -4419,7 +4485,7 @@ class Viewer:
                     next_probe=integer(data["next_probe"], len(probes) + 1, 1000000),
                     show_auto_reinforcement=flag(data["show_auto_reinforcement"]),
                     show_probe_index=flag(data["show_probe_index"]), section=notes(data["section"]),
-                    plan=notes(data["plan"]), draft=draft, report_metadata=metadata)
+                    plan=notes(data["plan"]), draft=draft, report_metadata=metadata, measured_echoes=measured_echoes)
 
     def restore_project(self, data):
         self.manual_cap_draft = None
@@ -4450,6 +4516,9 @@ class Viewer:
         self.clear_probes()
         for probe in data["probes"]:
             self.add_probe(probe["kind"], probe["position"], saved=probe)
+        for probe_index, context, record in data.get("measured_echoes", ()):
+            self.measured_echoes[id(self.probes[probe_index][-2]), context] = record
+        self.next_measured_echo = max((record["number"] for record in self.measured_echoes.values()), default=0) + 1
         self.next_probe = data["next_probe"]
         self.annotations[self.canvas] = data["section"][:]
         self.annotations[self.plan] = data["plan"][:]
@@ -5497,16 +5566,14 @@ class Viewer:
                 if kind == "일반 UT" and hardware["show_wedge"] and not hardware.get("side_mount") and beamsets}
 
     def edit_measured_echo(self, probe_id, context):
-        key, entry, end, direction, scan_z, specimen = context
+        key = context[0]
         dialog = tk.Toplevel(self.root)
-        dialog.title("실측 에코 입력")
+        dialog.title("실측 지시 등록")
         dialog.transient(self.root)
         frame = ttk.Frame(dialog, padding=12)
         frame.pack(fill="both", expand=True)
-        dx, dy = end[0] - entry[0], end[1] - entry[1]
-        length = hypot(dx, dy)
-        saved = self.measured_echoes.get(probe_id)
-        existing = saved if saved and saved["key"] == key else None
+        record_key = (probe_id, key)
+        existing = self.measured_echoes.get(record_key)
         basis = tk.StringVar(value=existing["basis"] if existing else "표시 깊이 (mm)")
         value = tk.StringVar(value=str(existing["value"]) if existing else "")
         amplitude = tk.StringVar(value=str(existing["amplitude"]) if existing else "")
@@ -5527,37 +5594,154 @@ class Viewer:
             except ValueError:
                 messagebox.showerror("실측값 확인", "지시값은 0~10000 mm, 진폭은 0~100%로 입력하세요.", parent=dialog)
                 return
-            depth = reading if basis.get() == "표시 깊이 (mm)" else reading * dy / length
-            self.measured_echoes[probe_id] = dict(key=key, basis=basis.get(), value=reading, amplitude=strength,
-                                                  depth=depth, x=entry[0] + depth * dx / dy,
-                                                  direction=direction, scan_z=scan_z, specimen=specimen)
+            number = existing["number"] if existing else self.next_measured_echo
+            if existing is None:
+                if len(self.measured_echoes) >= 10000:
+                    messagebox.showerror("등록 한도", "프로젝트당 실측 지시를 10,000개까지 등록할 수 있습니다.",
+                                         parent=dialog)
+                    return
+                self.next_measured_echo += 1
+            self.measured_echoes[record_key] = measured_echo_record(
+                key, number, basis.get(), reading, strength, existing["verification"] if existing else {})
             dialog.destroy()
             self.draw()
 
         def clear():
-            self.measured_echoes.pop(probe_id, None)
+            self.measured_echoes.pop(record_key, None)
             dialog.destroy()
             self.draw()
 
         actions = ttk.Frame(frame)
         actions.grid(row=4, columnspan=2, sticky="e", pady=(8, 0))
-        ttk.Button(actions, text="입력 지우기", command=clear).pack(side="left")
+        ttk.Button(actions, text="현재 위치·각도 지우기", command=clear).pack(side="left")
         ttk.Button(actions, text="취소", command=dialog.destroy).pack(side="left", padx=5)
-        ttk.Button(actions, text="비교", command=save).pack(side="left")
+        ttk.Button(actions, text="등록", command=save).pack(side="left")
         dialog.bind("<Return>", lambda _event: save())
         dialog.grab_set()
         return "break"
 
+    def show_measured_echo_list(self, records):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("실측 지시·검증 기록")
+        dialog.transient(self.root)
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        table = ttk.Treeview(frame, columns=("direction", "angle", "z", "input", "amp", "x", "y", "verification"),
+                             show="tree headings", height=max(3, min(12, len(records))), selectmode="browse")
+        table.heading("#0", text="번호")
+        table.column("#0", width=55, anchor="center")
+        for column, title, size in (("direction", "입사측", 70), ("angle", "각도", 60), ("z", "주사 Z", 70),
+                                    ("input", "장비 지시 (mm)", 150), ("amp", "% FSH", 65),
+                                    ("x", "환산 X (mm)", 92), ("y", "깊이 Y (mm)", 92),
+                                    ("verification", "검증 메모", 85)):
+            table.heading(column, text=title)
+            table.column(column, width=size, anchor="center")
+        table.pack(fill="both", expand=True)
+        keys = {}
+        for key, record in records:
+            iid = str(record["number"])
+            keys[iid] = key
+            x = f"{record['x']:+.2f}" if record["on_first_leg"] else "직사 범위 밖"
+            side = "좌측" if record["direction"] > 0 else "우측"
+            table.insert("", "end", iid=iid, text=f"M{iid}",
+                         values=(side, f"{record['angle']:g}°", f"{record['scan_z']:.2f}",
+                                 f"{record['basis']} {record['value']:.2f}", f"{record['amplitude']:g}",
+                                 x, f"{record['depth']:.2f}", "기록 있음" if record["verification"] else "—"))
+        ttk.Label(frame, text="환산 X·Y는 각 지시를 직사 경로로 해석한 위치입니다. 결함 유무는 판정하지 않습니다.",
+                  wraplength=590).pack(anchor="w", pady=(8, 0))
+
+        def remove_selected():
+            if table.selection():
+                iid = table.selection()[0]
+                self.measured_echoes.pop(keys[iid], None)
+                table.delete(iid)
+                self.draw()
+
+        def edit_verification(_event=None):
+            if not table.selection():
+                return
+            iid = table.selection()[0]
+            record = self.measured_echoes[keys[iid]]
+            editor = tk.Toplevel(dialog)
+            editor.title(f"M{iid} · 검증 기록")
+            editor.transient(dialog)
+            fields = ttk.Frame(editor, padding=12)
+            fields.pack(fill="both", expand=True)
+            inputs = {}
+            for key, label in ECHO_VERIFICATION_FIELDS:
+                ttk.Label(fields, text=label).pack(anchor="w")
+                field = tk.Text(fields, width=54, height=2, wrap="word")
+                field.pack(fill="x", pady=(2, 7))
+                field.insert("1.0", record["verification"].get(key, ""))
+                inputs[key] = field
+
+            def close():
+                editor.destroy()
+                dialog.grab_set()
+
+            def save():
+                values = {key: field.get("1.0", "end-1c").strip() for key, field in inputs.items()}
+                if any(len(value) > 1000 for value in values.values()):
+                    messagebox.showerror("검증 기록 확인", "각 항목은 1,000자까지 입력할 수 있습니다.", parent=editor)
+                    return
+                record["verification"] = {key: value for key, value in values.items() if value}
+                table.set(iid, "verification", "기록 있음" if record["verification"] else "—")
+                close()
+                self.draw()
+
+            editor.protocol("WM_DELETE_WINDOW", close)
+            actions = ttk.Frame(fields)
+            actions.pack(anchor="e")
+            ttk.Button(actions, text="취소", command=close).pack(side="left", padx=4)
+            ttk.Button(actions, text="기록 반영", command=save).pack(side="left")
+            editor.grab_set()
+            inputs["rescan"].focus_set()
+
+        actions = ttk.Frame(frame)
+        actions.pack(anchor="e", pady=(8, 0))
+        ttk.Button(actions, text="검증 기록…", command=edit_verification).pack(side="left")
+        ttk.Button(actions, text="선택 지시 삭제", command=remove_selected).pack(side="left", padx=5)
+        ttk.Button(actions, text="닫기", command=dialog.destroy).pack(side="left")
+        table.bind("<Double-1>", edit_verification)
+        dialog.grab_set()
+        return "break"
+
+    def draw_measured_echo_locations(self, canvas, points, width, height, records, current):
+        if not records:
+            return
+        tags = ("measured_echo_locations",)
+        for _, record in records:
+            if not record["on_first_leg"]:
+                continue
+            x, y = points((record["x"], record["depth"]))
+            left_side = record["direction"] > 0
+            color = "#0f766e" if left_side else "#1d4ed8"
+            if left_side:
+                canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#fff", outline=color, width=2, tags=tags)
+            else:
+                canvas.create_rectangle(x - 4, y - 4, x + 4, y + 4, fill="#fff", outline=color, width=2, tags=tags)
+            if record is current:
+                canvas.create_oval(x - 7, y - 7, x + 7, y + 7, outline=color, tags=tags)
+            up = (record["number"] % 3) * 12
+            label_y = y - 9 - up if left_side else y + 9 + up
+            anchor = "s" if left_side else "n"
+            canvas.create_text(x, label_y, anchor=anchor, text=f"M{record['number']}", fill=color, tags=tags)
+        list_tag = "measured_echo_list"
+        canvas.create_text(width - 20, height - 12, anchor="se", fill="#1d4ed8",
+                           text=f"같은 주사 Z의 실측 지시 {len(records)}개 · 목록…",
+                           tags=(*tags, list_tag))
+        canvas.tag_bind(list_tag, "<Button-1>", lambda _event: self.show_measured_echo_list(records))
+
     @staticmethod
     def draw_measured_echo(canvas, width, height, label, angle, thickness, references, measurement,
-                           edit_measurement, opposite):
-        panel_height = 306 + (38 if opposite else 0)
+                           edit_measurement, selected, select_reference, converted_selected):
+        panel_height = 351
         if width < 510 or height < 43 + panel_height:
             return
         right, top = width - 16, 43
         left = right - min(410, max(300, width // 3))
         bottom = top + panel_height
-        x0, x1, y0, y1 = left + 42, right - 16, top + 70, top + 150
+        x0, x1, y0, y1 = left + 42, right - 16, top + 94, top + 174
         depth = measurement["depth"]
         limit = max(thickness, depth, *(mixed or y for _, y, mixed in references)) * 1.03
         tags = ("measured_ascan",)
@@ -5565,7 +5749,8 @@ class Viewer:
         canvas.create_text(left + 12, top + 9, anchor="nw", text=f"실측 에코 비교 · {label} {angle:g}°",
                            fill="#f1f5f9", tags=tags)
         canvas.create_text(left + 12, top + 31, anchor="nw",
-                           text=f"입력: {measurement['basis']} {measurement['value']:.2f} · {measurement['amplitude']:g}% FSH",
+                           text=f"M{measurement['number']} · {measurement['basis']} {measurement['value']:.2f}"
+                                f" · {measurement['amplitude']:g}% FSH",
                            fill="#a7f3d0", tags=tags)
         for value in (0, 50, 100):
             py = y1 - (y1 - y0) * value / 100
@@ -5574,15 +5759,31 @@ class Viewer:
         for fraction in (0, .25, .5, .75, 1):
             px = x0 + (x1 - x0) * fraction
             canvas.create_text(px, y1 + 4, anchor="n", text=f"{limit * fraction:.1f}", fill="#b9c9da", tags=tags)
-        for _, y, mixed in references:
-            for reference, color in ((y, "#cbd5e1"), (mixed, "#67e8f9")):
-                if reference is not None:
-                    px = x0 + (x1 - x0) * reference / limit
-                    canvas.create_line(px, y0, px, y1, fill=color, dash=(2, 4), tags=tags)
+        for converted, color, label_y, spacing in ((False, "#cbd5e1", y0 - 9, 26),
+                                                    (True, "#67e8f9", y0 - 27, 66)):
+            lines = sorted((mixed if converted else y, number)
+                           for number, y, mixed in references if not converted or mixed is not None)
+            next_label_x = x0 + spacing / 2
+            for i, (reference, number) in enumerate(lines):
+                px = x0 + (x1 - x0) * reference / limit
+                label_x = max(next_label_x, min(px, x1 - spacing * (len(lines) - i - .5)))
+                next_label_x = label_x + spacing
+                tag = f"measured_reference_{'mixed' if converted else 'direct'}_{number}"
+                mark_tags = (*tags, tag)
+                selected_line = number == selected and converted == converted_selected
+                canvas.create_line(px, y0, px, y1, fill=color, width=2 if selected_line else 1,
+                                   dash=(2, 4), tags=mark_tags)
+                canvas.create_line(px, y0, label_x, label_y + 3, fill=color, tags=mark_tags)
+                canvas.create_text(label_x, label_y, anchor="s", text=f"{number} 변환" if converted else number,
+                                   fill=color, tags=mark_tags)
+                canvas.tag_bind(tag, "<Button-1>",
+                                lambda _event, n=number, mode=converted: select_reference(n, mode))
         mx = x0 + (x1 - x0) * depth / limit
         my = y1 - (y1 - y0) * measurement["amplitude"] / 100
         canvas.create_line(mx, y1, mx, my, fill="#6ee7b7", width=3, tags=tags)
         canvas.create_oval(mx - 3, my - 3, mx + 3, my + 3, fill="#6ee7b7", outline="", tags=tags)
+        canvas.create_text(min(x1 - 15, max(x0 + 15, mx)), max(y0 + 9, my - 7), anchor="s",
+                           text=f"M{measurement['number']}", fill="#6ee7b7", tags=tags)
         canvas.create_text(left + 12, y1 + 23, anchor="nw", text=f"표시 깊이 {depth:.2f} mm · 차이 = 실측 − 기준",
                            fill="#e2e8f0", tags=tags)
         for i, (number, y, mixed) in enumerate(references):
@@ -5593,28 +5794,35 @@ class Viewer:
         canvas.create_text(left + 12, y1 + 97, anchor="nw",
                            text="회색: 기준 깊이 · 하늘색: 변환 귀환 가정",
                            fill="#b9c9da", tags=tags)
-        if opposite:
-            canvas.create_text(left + 12, y1 + 116, anchor="nw",
-                               text=f"반대측과 명목 좌표 차이 · ΔX {measurement['x'] - opposite['x']:+.2f} mm"
-                                    f" · ΔY {depth - opposite['depth']:+.2f} mm",
-                               fill="#a7f3d0", tags=tags)
-            canvas.create_text(left + 12, y1 + 134, anchor="nw", text="같은 주사 Z · 직사 경로로 환산",
-                               fill="#b9c9da", tags=tags)
+        for number, y, mixed in references:
+            if number == selected:
+                detail = (f"{number} 변환 가정 표시 깊이 {mixed:.2f} mm · 실제 기준 깊이 {y:.2f} mm"
+                          if converted_selected and mixed is not None else f"{number} 단면 기준 깊이 {y:.2f} mm")
+                canvas.create_text(left + 12, y1 + 116, anchor="nw", text=detail, width=right - left - 24,
+                                   fill="#a5f3fc" if converted_selected else "#e2e8f0", tags=tags)
+                break
         canvas.create_text(left + 12, bottom - 31, anchor="sw", text="지시 비교용 · 결함 유무 판정 아님",
                            fill="#fcd9a3", tags=tags)
-        canvas.create_text(left + 12, bottom - 8, anchor="sw", text="실측값 수정 / 지우기…", fill="#93c5fd",
+        canvas.create_text(left + 12, bottom - 8, anchor="sw", text="현재 지시 수정 / 지우기…", fill="#93c5fd",
                            tags=(*tags, "edit_measured_echo"))
         canvas.tag_bind("edit_measured_echo", "<Button-1>", lambda _event: edit_measurement())
 
     @staticmethod
     def draw_virtual_ascan(canvas, width, height, label, angle, thickness, references, selected, *,
                            select_reference, noise_example=False, edit_measurement=None, measurement=None,
-                           opposite=None):
-        _, depth, displayed_depth = next(ref for ref in references if ref[0] == selected)
+                           converted_selected=False):
         if measurement is not None:
             Viewer.draw_measured_echo(canvas, width, height, label, angle, thickness, references, measurement,
-                                      edit_measurement, opposite)
+                                      edit_measurement, selected, select_reference, converted_selected)
             return
+        if not references:
+            if edit_measurement and width >= 510:
+                tag = "enter_measured_echo"
+                canvas.create_text(width - 22, 52, anchor="ne", text="현재 위치·각도 지시 등록…",
+                                   fill="#1d4ed8", tags=(tag,))
+                canvas.tag_bind(tag, "<Button-1>", lambda _event: edit_measurement())
+            return
+        _, depth, displayed_depth = next(ref for ref in references if ref[0] == selected)
         panel_height = 352 if displayed_depth is not None else 226
         panel_height += 23 if edit_measurement else 0
         panel_height += 20 if noise_example else 0
@@ -5709,7 +5917,7 @@ class Viewer:
                                text="회색 파형: 조직 잡음 예시 · 임의 위치·진폭",
                                fill="#cbd5e1", tags=tags)
         if edit_measurement:
-            canvas.create_text(left + 12, bottom - 8, anchor="sw", text="실측 에코 입력…", fill="#93c5fd",
+            canvas.create_text(left + 12, bottom - 8, anchor="sw", text="현재 위치·각도 지시 등록…", fill="#93c5fd",
                                tags=(*tags, "edit_measured_echo"))
             canvas.tag_bind("edit_measured_echo", "<Button-1>", lambda _event: edit_measurement())
 
@@ -5776,8 +5984,8 @@ class Viewer:
         ascan_indications = {}
         ascan_measurement_contexts = {}
 
-        def select_ascan_reference(probe_id, number):
-            self.ascan_reference_selection[probe_id] = number
+        def select_ascan_reference(probe_id, number, converted=False):
+            self.ascan_reference_selection[probe_id] = (number, converted)
             self.angle_checks[probe_id] = self.angle_checks.pop(probe_id)
             self.show_virtual_ascan.set(True)
             self.draw()
@@ -5941,19 +6149,19 @@ class Viewer:
                                 ascan_references.append((number, depth, mixed_depth))
                                 sound_path = hypot(px - entry[0], py - entry[1])
                                 lines.append(f"{number} {name}" + (" ◇" if first else ""))
-                                lines.append(f"   X {px:+.2f} · Y {depth:.2f} · 음로 {sound_path:.2f}")
+                                lines.append(f"   X {px:+.2f} · 깊이 Y {depth:.2f}")
+                                lines.append(f"   편도 음로 {sound_path:.2f}")
                                 weld_reference_marks.append((id(hardware), point, number, first))
                             if first_hit is not None:
                                 lines.append("◇ 첫 융합선 교차 · 모드 변환 가능")
-                            if ascan_references:
-                                ascan_indications[id(hardware)] = (label, angle, thickness, ascan_references)
-                                if not incline and not left_incline and thickness > 0 and end[1] > entry[1]:
-                                    specimen = (thickness, self.material.get(), self.compression.get(),
-                                                self.shear.get(), self.weld)
-                                    key = (specimen, offset.get(), scan_z.get(), direction, index, angle, entry, end,
-                                           repr(beamsets[index]), hardware["wedge_part"], self.uses_longitudinal_wave())
-                                    ascan_measurement_contexts[id(hardware)] = (key, entry, end, direction,
-                                                                                scan_z.get(), specimen)
+                            ascan_indications[id(hardware)] = (label, angle, thickness, ascan_references)
+                            if not incline and not left_incline and thickness > 0 and end[1] > entry[1]:
+                                specimen = (self.piece_shape.get(), edge, thickness, self.material.get(),
+                                            self.compression.get(), self.shear.get(), tuple(self.weld))
+                                key = (specimen, offset.get(), scan_z.get(), direction, index, angle, entry, end,
+                                       repr(beamsets[index]), hardware["wedge_part"], self.uses_longitudinal_wave())
+                                ascan_measurement_contexts[id(hardware)] = (key, entry, end, direction,
+                                                                            scan_z.get(), specimen)
                             fusion_text = "\n".join(lines)
                         readout.configure(text=f"입사 X {entry[0]:+.2f} mm\n{end_label} X {end[0]:+.2f} mm"
                                                f" · 편도 음로 {distance:.2f} mm\n{fusion_text}")
@@ -6017,10 +6225,14 @@ class Viewer:
         canvas.tag_raise("ut_skip_mark")
         ascan_probe = next((key for key in reversed(self.angle_checks) if key in ascan_indications), None)
         ascan_number = None
+        ascan_converted = False
         if ascan_probe is not None:
             choices = ascan_indications[ascan_probe][-1]
-            saved_number = self.ascan_reference_selection.get(ascan_probe)
-            ascan_number = next((number for number, _, _ in choices if number == saved_number), choices[0][0])
+            saved_number, saved_converted = self.ascan_reference_selection.get(ascan_probe, (None, False))
+            if choices:
+                ascan_number = next((number for number, _, _ in choices if number == saved_number), choices[0][0])
+                ascan_converted = saved_converted and any(number == ascan_number == saved_number and mixed is not None
+                                                          for number, _, mixed in choices)
         for probe_id, point, number, first in weld_reference_marks:
             x, y = points(point)
             marker = f"ascan_ref_{probe_id}_{number}"
@@ -6116,21 +6328,17 @@ class Viewer:
             self.draw_rulers(canvas)
             if self.show_virtual_ascan.get() and ascan_probe is not None:
                 context = ascan_measurement_contexts.get(ascan_probe)
-                measurement = self.measured_echoes.get(ascan_probe) if context else None
-                if measurement and measurement["key"] != context[0]:
-                    measurement = None
-                opposite = None
-                if measurement and measurement["depth"] <= context[-1][0]:
-                    opposite = next((other for key, other in self.measured_echoes.items()
-                                     if key != ascan_probe and other["direction"] == -measurement["direction"]
-                                     and other["specimen"] == measurement["specimen"]
-                                     and isclose(other["scan_z"], measurement["scan_z"], abs_tol=.01)
-                                     and other["depth"] <= context[-1][0]), None)
+                measurement = self.measured_echoes.get((ascan_probe, context[0])) if context else None
+                if context:
+                    records = measured_echo_section(self.measured_echoes, context[-1], context[-2])
+                    self.draw_measured_echo_locations(canvas, points, width, height, records, measurement)
                 self.draw_virtual_ascan(canvas, width, height, *ascan_indications[ascan_probe], ascan_number,
-                                        select_reference=lambda number: select_ascan_reference(ascan_probe, number),
+                                        select_reference=lambda number, converted=False: select_ascan_reference(
+                                            ascan_probe, number, converted),
                                         noise_example=self.show_ascan_noise_example.get(),
                                         edit_measurement=(lambda: self.edit_measured_echo(ascan_probe, context))
-                                        if context else None, measurement=measurement, opposite=opposite)
+                                        if context else None, measurement=measurement,
+                                        converted_selected=ascan_converted)
         return {probe_id: abs(entry[0]) for probe_id, entry, *_ in entry_dimensions}
 
 
