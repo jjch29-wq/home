@@ -31,6 +31,7 @@ OLYMPUS_PROBES = {
     "5L16-A10": (5.0, 16, .60, 10.0), "10L32-A10": (10.0, 32, .31, 7.0),
     "5CCEV35-A15": (5.0, 16, .50, 10.0), "7.5CCEV35-A15": (7.5, 16, .50, 10.0),
     "10CCEV35-A15": (10.0, 32, .25, 7.0),
+    "5L32-A31": (5.0, 32, .60, 10.0),
 }
 WEDGE_DIMENSIONS = {
     "SA2-N55S": (69.0, 43.0, 30.0), "SA1-N60S": (30.0, 16.0, 30.0),
@@ -40,6 +41,8 @@ WEDGE_DIMENSIONS = {
     "SA5-N45S": (57.0, 37.0, 47.0), "SA5-N60S": (46.0, 25.0, 43.0),
     "SA11-N55S": (41.0, 29.0, 23.0), "SA12-N55S": (73.0, 45.0, 23.0),
     "SA10-N55S": (23.0, 14.0, 23.0), "SA15-N60S": (18.0, 12.0, 22.0),
+    "SA31-N55S": (49.0, 32.0, 30.0), "SA31-N60L": (39.0, 31.0, 30.0),
+    "SA31-0L": (40.0, 20.0, 30.0),
 }
 WEDGE_SPEC_URLS = {
     "SA2-N55S": "https://ims.evidentscientific.com/en/products/u8720096/u8720096",
@@ -299,7 +302,7 @@ HARDWARE_DEFAULTS = {"transducer_part": "", "manufacturer": "", "serial_number":
 def known_wedge_wave(wedge, transducer):
     if transducer.strip().upper() in MWB_PRESETS.values():
         return "shear"
-    match = re.fullmatch(r"SA\d+-N\d+(S|L)(?:-.*)?", wedge.strip().upper())
+    match = re.fullmatch(r"SA\d+-(?:N\d+|0)(S|L)(?:-.*)?", wedge.strip().upper())
     if match:
         return "shear" if match[1] == "S" else "longitudinal"
     return ""
@@ -3140,10 +3143,11 @@ class Viewer:
                 return
             if not model_info.winfo_manager():
                 model_info.pack(fill="x", pady=(6, 0))
-            # In the listed Olympus wedge models, NxxS/L encodes nominal refraction in steel.
-            nominal = re.fullmatch(r"(SA\d+)-N(\d+)([SL])", model)
+            # The wedge model encodes nominal refraction in steel.
+            nominal = re.fullmatch(r"(SA\d+)-(?:N(\d+)|(0))([SL])", model)
             if nominal:
-                family, angle, wave = nominal.groups()
+                family, oblique_angle, straight_angle, wave = nominal.groups()
+                angle = oblique_angle or straight_angle
                 wave_label = "종파" if wave == "L" else "횡파"
                 model_summary.configure(text=f"{model} · {family[1:]} 계열용 · {wave_label} {angle}° (강재 공칭 굴절각)\n"
                                              "이 품번으로 확인된 사진 없음")
@@ -3202,6 +3206,8 @@ class Viewer:
                 values.update(SA2_N60L_5L64)
             elif wedge == "SA2-N60L":
                 values.update(angle="", velocity="")
+            elif wedge.startswith("SA31-"):
+                values.update(angle=0.0 if wedge == "SA31-0L" else "", velocity="")
             for key, value in values.items():
                 fields[key].set(str(value))
             if use_catalog_geometry:
