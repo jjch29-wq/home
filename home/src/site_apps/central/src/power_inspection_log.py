@@ -7,12 +7,14 @@ from decimal import Decimal, DecimalException, InvalidOperation
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_URL, uuid4, uuid5
-from tkinter import BooleanVar, Canvas, StringVar, Toplevel, filedialog, messagebox, ttk
+from tkinter import BooleanVar, Canvas, StringVar, Text, Toplevel, filedialog, messagebox, ttk
 
 from tkcalendar import DateEntry
 
 from site_apps.central.src.inspection_conversion import calculate_rule
-from site_apps.central.src.site_profile import get_profile_data_dir, get_profiles_root
+from site_apps.central.src.method_catalog import classify
+from site_apps.central.src.services.ot_calculator import ot_breakdown
+from site_apps.central.src.site_profile import get_power_report_data_dir, get_profiles_root
 
 
 REPORT_FIELDS = (
@@ -29,6 +31,10 @@ UNITS = ("본", "개소", "개", "m", "㎡")
 STATUSES = ("검사완료", "판독 중", "일부 시행", "미시행", "제외", "재검")
 RESULT_OPTIONS = ("특이 지시 없음", "지시 확인", "합격", "불합격", "판정 보류", "해당 없음")
 FOLLOW_UP_OPTIONS = ("없음", "판독 후 보고", "추가검사 예정", "보수 요청", "보수 후 재검 예정", "재검 완료")
+SUPERVISOR_FIELDS = (
+    ("issues", "특이사항·조치 상태 (담당 / 기한 포함)"),
+    ("plan", "명일 작업계획 (호기 / 설비 / 물량 / 착수 조건)"),
+)
 STATUS_SUGGESTIONS = {
     "판독 중": (("판정 보류",), ("판독 후 보고",)),
     "일부 시행": (("판정 보류",), ("잔여 검사 예정", "추가검사 예정")),
@@ -282,6 +288,28 @@ def read_rows(path):
         return []
 
 
+def saved_report_dates(data_dir, day=None):
+    result = set()
+    for prefix in ("power_inspection", "power_resource_usage", "power_supervision"):
+        paths = (data_dir / f"{prefix}_{day}.json",) if day else data_dir.glob(f"{prefix}_????-??-??.json")
+        for path in paths:
+            try:
+                report_day = calendar_date.fromisoformat(path.stem.rsplit("_", 1)[1])
+                entries = read_rows(path)
+                if not isinstance(entries, list):
+                    continue
+                if prefix == "power_supervision":
+                    recorded = any(isinstance(entry, dict) and any(entry.get(key) for key, _ in SUPERVISOR_FIELDS)
+                                   for entry in entries)
+                else:
+                    recorded = any(isinstance(entry, dict) and entry for entry in entries)
+                if recorded:
+                    result.add(report_day)
+            except (OSError, ValueError):
+                continue
+    return result
+
+
 def read_inspections(path, profile_id):
     rows = read_rows(path)
     for index, row in enumerate(rows):
@@ -343,7 +371,7 @@ def contract_progress(design, data_dir, date, rows):
     return summary, omitted
 
 
-def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource_usage=None):
+def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource_usage=None, supervision=None):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -354,6 +382,8 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
     for index, (name, fields) in enumerate((("감독일보", REPORT_FIELDS), ("정산 근거", REPORT_FIELDS[:5] + SETTLEMENT_FIELDS))):
         if index == 0 and progress:
             fields = fields[:7] + (("converted_quantity", "금일 환산량"),) + fields[7:]
+        if index == 0 and supervision is not None:
+            fields += (("evidence", "증빙번호"),)
         sheet = book.active if index == 0 else book.create_sheet()
         sheet.title = name
         header_row = 2
@@ -379,6 +409,14 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
             sheet["H2"] = f"검사일  {date}"
             completed = sum(row.get("status") == "검사완료" for row in rows)
             sheet["A3"] = f"금일 기록 {len(rows)}건    ·    검사완료 {completed}건"
+            if supervision is not None:
+                exceptions = sum(row.get("status") == "재검" or row.get("result") in ("지시 확인", "불합격")
+                                 for row in rows)
+                pending = sum(row.get("status") in ("판독 중", "일부 시행", "미시행") or
+                              row.get("result") == "판정 보류" or
+                              row.get("follow_up") not in (None, "", "없음", "재검 완료") for row in rows)
+                sheet["A3"].value += f"    ·    이상·재검 {exceptions}건    ·    미결 검사행 {pending}건"
+                sheet["K3"] = " / ".join(filter(None, (supervision.get("reviewer"), supervision.get("review_date"))))
             if progress:
                 sheet.merge_cells(f"A5:{last_col}5")
                 sheet["A5"] = "1. 호기별 계약 설계량 및 누계"
@@ -458,6 +496,8 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
                 widths = (*widths[:7], 17, 16, *widths[8:])
             for col, width in enumerate(widths, 1):
                 sheet.column_dimensions[get_column_letter(col)].width = width
+            if supervision is not None:
+                sheet.column_dimensions[last_col].width = 23
             for cells in sheet.iter_rows(min_row=header_row + 1, max_row=sheet.max_row):
                 for cell in cells:
                     if cell.row % 2 == 1:
@@ -497,6 +537,28 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
                         if row_number == section_row + 1:
                             cell.font = Font(bold=True, color="FFFFFF")
                             cell.fill = PatternFill("solid", fgColor="24466A")
+            if supervision is not None:
+                sections = (
+                    ("금일 환산량 산출 근거", "\n".join(
+                        f"{number}. {row.get('correction') or '미기록'}"
+                        for number, row in enumerate(rows, 1) if row.get("settled")
+                    )),
+                    ("특이사항·미결 조치", supervision.get("issues", "")),
+                    ("명일 작업계획", supervision.get("plan", "")),
+                    ("감독 의견", supervision.get("review_note", "")),
+                )
+                for label, value in sections:
+                    row_number = sheet.max_row + 1
+                    for row_index, contents in ((row_number, label), (row_number + 1, value or "미기록")):
+                        sheet.merge_cells(f"A{row_index}:{last_col}{row_index}")
+                        cell = sheet.cell(row_index, 1, contents)
+                        cell.data_type = "s"
+                        cell.alignment = Alignment(vertical="top", wrap_text=True)
+                        if row_index == row_number:
+                            cell.font = Font(bold=True, color="24466A")
+                        else:
+                            lines = sum(max(1, (len(line) + 79) // 80) for line in contents.splitlines())
+                            sheet.row_dimensions[row_index].height = min(409, max(24, 18 * lines))
             sheet.print_area = f"A1:{last_col}{sheet.max_row}"
             sheet.print_options.horizontalCentered = True
     book.save(path)
@@ -507,13 +569,30 @@ CHEMICAL_CATEGORIES = {
     "MT": ("백색페인트", "흑색자분", "형광자분"),
     "PT": ("세척제", "침투제", "현상제", "형광침투제"),
 }
-EQUIPMENT_CATEGORIES = {
-    "ECT": ("와전류탐상기",),
-    "UT": ("초음파탐상기",),
-    "PAUT": ("PAUT 탐상기", "스캐너"),
-    "MT": ("요크", "자외선등", "자외선 강도계"),
-    "PT": ("자외선등", "자외선 강도계", "조도계"),
+EQUIPMENT_ROLES = {"main": "주 장비", "aux": "보조장비", "": "구분 확인"}
+DEFAULT_RESOURCE_EQUIPMENT = {
+    ("ECT", "main"): ("와전류탐상기",),
+    ("UT", "main"): ("초음파탐상기",),
+    ("PAUT", "main"): ("PAUT 탐상기",),
+    ("PAUT", "aux"): ("스캐너",),
+    ("MT", "main"): ("요크",),
+    ("MT", "aux"): ("자외선등", "자외선 강도계"),
+    ("PT", "aux"): ("자외선등", "자외선 강도계", "조도계"),
 }
+
+
+def resource_equipment_choices(method, role, catalog):
+    registered = catalog(method, role) if catalog is not None else ()
+    return tuple(registered) or DEFAULT_RESOURCE_EQUIPMENT.get((method, role), ())
+
+
+def resource_equipment_role(method, name, item):
+    if item.get("role") in ("main", "aux"):
+        return item["role"]
+    methods, role = classify(name)
+    if method in methods and role in ("main", "aux"):
+        return role
+    return "main" if method == "ECT" and name == "와전류탐상기" else ""
 
 
 def resource_value(entry, key):
@@ -533,12 +612,14 @@ def resource_value(entry, key):
             return ", ".join(filter(None, (f"{len(people)}명 · {total}인시{overtime_note} ({details})", text)))
     if key == "chemicals":
         items = [f"{name} {item['quantity']} {item['unit']}"
+                 + (f" ({item['manufacturer']})" if item.get("manufacturer") else "")
                  for name, item in entry.get("chemical_items", {}).items()]
         return ", ".join(filter(None, (*items, text)))
     if key == "equipment":
         items = []
         for name, item in entry.get("equipment_items", {}).items():
-            usage = f"{name} {item['count']}대"
+            role = resource_equipment_role(entry.get("method", ""), name, item)
+            usage = f"{EQUIPMENT_ROLES[role]} · {name} {item['count']}대"
             if item.get("hours"):
                 usage += f" ({item['hours']}시간)"
             items.append(usage)
@@ -575,7 +656,8 @@ def resource_processes(design, rows, saved):
     return list(groups)
 
 
-def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(), worktimes=(), selected_group=None, on_saved=None):
+def edit_resource_usage(parent, usage_path, rows, *, date, design=None, worker_names=(), worktimes=(),
+                        equipment_choices=None, selected_group=None, on_saved=None):
     try:
         saved = read_rows(usage_path)
     except (OSError, ValueError) as error:
@@ -595,7 +677,9 @@ def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(
     selector.grid(row=0, column=1, sticky="ew")
     ttk.Label(form, text="호기 / 검사공정").grid(row=0, column=0, sticky="w")
     fields = {key: StringVar(dialog) for key in RESOURCE_FIELDS}
-    for index, (key, label) in enumerate(zip(RESOURCE_FIELDS, ("투입인원 메모", "기타 약품 · 사용량 · 단위", "기타 장비 · 대수 또는 사용시간")), 1):
+    for index, (key, label) in enumerate(zip(RESOURCE_FIELDS, (
+        "투입인원 메모", "약품 메모 (LOT·기타·미사용)", "장비 메모 (관리번호·기타·미사용)",
+    )), 1):
         ttk.Label(form, text=label).grid(row=index, column=0, sticky="w", padx=(0, 8), pady=4)
         ttk.Entry(form, textvariable=fields[key], width=48).grid(row=index, column=1, sticky="ew")
     chemical_panel = ttk.LabelFrame(form, text="분류별 약품 사용량", padding=6)
@@ -604,6 +688,62 @@ def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(
     equipment_panel = ttk.LabelFrame(form, text="공정별 장비 사용", padding=6)
     equipment_panel.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     equipment_fields = {}
+    equipment_rows = ttk.Frame(equipment_panel)
+    equipment_rows.grid(row=2, column=0, columnspan=3, sticky="ew")
+
+    def load_equipment(method, items):
+        equipment_fields.clear()
+        for widget in equipment_panel.winfo_children():
+            if widget is not equipment_rows:
+                widget.destroy()
+
+        def render():
+            for widget in equipment_rows.winfo_children():
+                widget.destroy()
+            for column, title in enumerate(("장비", "구분", "대수")):
+                ttk.Label(equipment_rows, text=title).grid(row=0, column=column, sticky="w", padx=4)
+            for row, (name, (item, role, count)) in enumerate(equipment_fields.items(), 1):
+                ttk.Label(equipment_rows, text=name).grid(row=row, column=0, sticky="w", padx=4)
+                if item.get("_needs_role"):
+                    ttk.Combobox(equipment_rows, textvariable=role, values=tuple(EQUIPMENT_ROLES.values()),
+                                 state="readonly", width=10).grid(row=row, column=1, padx=4)
+                else:
+                    ttk.Label(equipment_rows, textvariable=role).grid(row=row, column=1, sticky="w", padx=4)
+                ttk.Entry(equipment_rows, textvariable=count, width=8).grid(row=row, column=2, padx=4, pady=2)
+                ttk.Button(equipment_rows, text="제거", command=lambda name=name: remove_equipment(name)).grid(row=row, column=3)
+
+        def remove_equipment(name):
+            del equipment_fields[name]
+            render()
+
+        def add_equipment(picker, role):
+            name = picker.get()
+            if not name:
+                return
+            if any(name.casefold() == existing.casefold() for existing in equipment_fields):
+                messagebox.showinfo("장비 사용", "이미 추가된 장비입니다. 목록에서 대수를 수정하세요.", parent=dialog)
+                return
+            equipment_fields[name] = ({}, StringVar(dialog, value=EQUIPMENT_ROLES[role]), StringVar(dialog, value="1"))
+            picker.set("")
+            render()
+
+        for row, role in enumerate(("main", "aux")):
+            ttk.Label(equipment_panel, text=EQUIPMENT_ROLES[role]).grid(row=row, column=0, sticky="w", padx=4)
+            choices = resource_equipment_choices(method, role, equipment_choices)
+            picker = ttk.Combobox(equipment_panel, values=choices,
+                                  state="readonly" if choices else "disabled", width=36)
+            if choices:
+                picker.current(0)
+            else:
+                picker.set("등록 장비 없음")
+            picker.grid(row=row, column=1, sticky="ew", padx=4, pady=2)
+            ttk.Button(equipment_panel, text="추가", state="normal" if choices else "disabled",
+                       command=lambda p=picker, r=role: add_equipment(p, r)).grid(row=row, column=2)
+        for name, item in items.items():
+            role = resource_equipment_role(method, name, item)
+            equipment_fields[name] = ({**item, "_needs_role": not role}, StringVar(dialog, value=EQUIPMENT_ROLES[role]),
+                                      StringVar(dialog, value=item["count"]))
+        render()
     personnel_panel = ttk.LabelFrame(form, text="작업자별 투입시간", padding=6)
     personnel_panel.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
     chemical_panel.grid_configure(row=5)
@@ -615,11 +755,30 @@ def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(
         name = StringVar(dialog, value=person.get("name", ""))
         hours = StringVar(dialog, value=person.get("worktime") or person.get("hours", ""))
         overtime = StringVar(dialog, value=person.get("ot_hours", ""))
-        personnel_fields.append((name, hours, overtime))
-        row_number = len(personnel_fields)
+        row_number = len(personnel_fields) + 1
         ttk.Combobox(personnel_panel, textvariable=name, values=("", *worker_names), width=24).grid(row=row_number, column=0, padx=4, pady=2)
-        ttk.Combobox(personnel_panel, textvariable=hours, values=("", *worktimes), width=20).grid(row=row_number, column=1, padx=4, pady=2)
+        worktime_input = ttk.Combobox(personnel_panel, textvariable=hours, values=("", *worktimes), width=20)
+        worktime_input.grid(row=row_number, column=1, padx=4, pady=2)
         ttk.Entry(personnel_panel, textvariable=overtime, width=12).grid(row=row_number, column=2, padx=4, pady=2)
+        previous_worktime = hours.get().strip()
+
+        def update_overtime(_event=None):
+            nonlocal previous_worktime
+            worktime = hours.get().strip()
+            if worktime == previous_worktime:
+                return
+            previous_worktime = worktime
+            try:
+                _, time_range = personnel_work_hours(worktime, Decimal(0))
+            except (InvalidOperation, ValueError):
+                return
+            if time_range:
+                minutes = round(ot_breakdown(time_range, date)["hours"] * 60)
+                overtime.set(format((Decimal(minutes) / 60).normalize(), "f"))
+
+        worktime_input.bind("<<ComboboxSelected>>", update_overtime)
+        worktime_input.bind("<FocusOut>", update_overtime)
+        personnel_fields.append((name, hours, overtime, update_overtime))
 
     def load(_event=None):
         scope, method = groups[selector.current()]
@@ -635,36 +794,45 @@ def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(
         ttk.Button(personnel_panel, text="작업자 추가", command=add_person).grid(row=0, column=3, padx=4)
         for person in entry.get("personnel_items") or [{}]:
             add_person(person)
-        load_items(chemical_panel, chemical_fields, CHEMICAL_CATEGORIES.get(method, ()),
-                   entry.get("chemical_items", {}), ("약품", "사용량", "단위 (예: 캔, L)"), ("quantity", "unit"))
-        load_items(equipment_panel, equipment_fields, EQUIPMENT_CATEGORIES.get(method, ()),
-                   entry.get("equipment_items", {}), ("장비", "대수", "사용시간 (시간)"), ("count", "hours"))
+        load_chemicals(method, entry.get("chemical_items", {}))
+        load_equipment(method, entry.get("equipment_items", {}))
 
-    def load_items(panel, variables, categories, saved_items, headers, keys):
-        for widget in panel.winfo_children():
+    def load_chemicals(method, saved_items):
+        for widget in chemical_panel.winfo_children():
             widget.destroy()
-        variables.clear()
-        names = dict.fromkeys((*categories, *saved_items))
+        chemical_fields.clear()
+        names = dict.fromkeys((*CHEMICAL_CATEGORIES.get(method, ()), *saved_items))
         if not names:
-            panel.grid_remove()
+            chemical_panel.grid_remove()
             return
-        panel.grid()
-        for column, label in enumerate(headers):
-            ttk.Label(panel, text=label).grid(row=0, column=column, sticky="w", padx=4)
+        chemical_panel.grid()
+        for column, label in enumerate(("약품", "사용량", "단위", "제조사")):
+            ttk.Label(chemical_panel, text=label).grid(row=0, column=column, sticky="w", padx=4)
         for index, name in enumerate(names, 1):
             item = saved_items.get(name, {})
-            values = tuple(StringVar(dialog, value=item.get(key, "")) for key in keys)
-            variables[name] = values
-            ttk.Label(panel, text=name).grid(row=index, column=0, sticky="w", padx=4)
-            for column, value in enumerate(values, 1):
-                ttk.Entry(panel, textvariable=value, width=16).grid(row=index, column=column, padx=4, pady=2)
+            quantity = StringVar(dialog, value=item.get("quantity", ""))
+            saved_unit = item.get("unit") or "CAN"
+            unit = StringVar(dialog, value="CAN" if saved_unit == "캔" else saved_unit)
+            manufacturer = StringVar(dialog, value=item.get("manufacturer", ""))
+            chemical_fields[name] = quantity, unit, manufacturer
+            ttk.Label(chemical_panel, text=name).grid(row=index, column=0, sticky="w", padx=4)
+            ttk.Entry(chemical_panel, textvariable=quantity, width=16).grid(row=index, column=1, padx=4, pady=2)
+            choices = tuple(dict.fromkeys(("CAN", "L", "mL", unit.get())))
+            ttk.Combobox(chemical_panel, textvariable=unit, values=choices, state="readonly", width=8).grid(
+                row=index, column=2, sticky="w", padx=4
+            )
+            makers = tuple(dict.fromkeys(("", "NAWOO", "GSCHEM", manufacturer.get())))
+            ttk.Combobox(chemical_panel, textvariable=manufacturer, values=makers, state="readonly", width=12).grid(
+                row=index, column=3, sticky="w", padx=4
+            )
 
     def save():
         scope, method = groups[selector.current()]
         entry = {key: variable.get().strip() for key, variable in fields.items()}
         people = []
         names = set()
-        for name_var, hours_var, overtime_var in personnel_fields:
+        for name_var, hours_var, overtime_var, update_overtime in personnel_fields:
+            update_overtime()
             name, hours, overtime = (var.get().strip() for var in (name_var, hours_var, overtime_var))
             if not name and not hours and not overtime:
                 continue
@@ -690,34 +858,35 @@ def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(
         if people:
             entry["personnel_items"] = people
         chemical_items = {}
-        for name, (quantity_var, unit_var) in chemical_fields.items():
-            quantity, unit = quantity_var.get().strip(), unit_var.get().strip()
-            if not quantity and not unit:
+        for name, (quantity_var, unit_var, manufacturer_var) in chemical_fields.items():
+            quantity, unit = quantity_var.get().strip(), unit_var.get()
+            if not quantity:
                 continue
             try:
                 amount = Decimal(quantity)
-                if not amount.is_finite() or amount <= 0 or not unit:
+                if not amount.is_finite() or amount <= 0:
                     raise ValueError
             except (InvalidOperation, ValueError):
-                messagebox.showwarning("약품 사용량", f"{name}의 사용량은 0보다 큰 숫자로 입력하고 단위를 적어 주세요.", parent=dialog)
+                messagebox.showwarning("약품 사용량", f"{name}의 사용량은 0보다 큰 숫자로 입력해 주세요.", parent=dialog)
                 return
             chemical_items[name] = {"quantity": quantity, "unit": unit}
+            if manufacturer_var.get():
+                chemical_items[name]["manufacturer"] = manufacturer_var.get()
         if chemical_items:
             entry["chemical_items"] = chemical_items
         equipment_items = {}
-        for name, (count_var, hours_var) in equipment_fields.items():
-            count, hours = count_var.get().strip(), hours_var.get().strip()
-            if not count and not hours:
-                continue
+        for name, (item, role_var, count_var) in equipment_fields.items():
             try:
-                count_value = int(count)
-                hours_value = Decimal(hours) if hours else None
-                if count_value <= 0 or (hours_value is not None and (not hours_value.is_finite() or hours_value <= 0)):
+                count_value = int(count_var.get().strip())
+                if count_value <= 0:
                     raise ValueError
-            except (InvalidOperation, ValueError):
-                messagebox.showwarning("장비 사용", f"{name}의 대수는 양의 정수, 사용시간은 양의 숫자로 입력해 주세요.", parent=dialog)
+            except ValueError:
+                messagebox.showwarning("장비 사용", f"{name}의 대수는 1 이상의 정수로 입력해 주세요.", parent=dialog)
                 return
-            equipment_items[name] = {"count": count_value, "hours": hours}
+            role = next(key for key, label in EQUIPMENT_ROLES.items() if label == role_var.get())
+            equipment_items[name] = {"count": count_value, "role": role}
+            if "hours" in item:
+                equipment_items[name]["hours"] = item["hours"]
         if equipment_items:
             entry["equipment_items"] = equipment_items
         updated = [item for item in saved if (item["scope"], item["method"]) != (scope, method)]
@@ -738,7 +907,7 @@ def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(
     selector.current(groups.index(selected_group) if selected_group in groups else 0)
     load()
     ttk.Button(form, text="선택 공정 저장", command=save).grid(row=7, column=1, sticky="e", pady=(8, 0))
-    ttk.Label(form, text="시간대 선택 시 시작~종료 간격으로 집계하며 OT는 그 시간에 포함됩니다.",
+    ttk.Label(form, text="작업 시간대를 바꾸면 OT를 자동 입력합니다. OT는 시작~종료 시간에 포함됩니다.",
               wraplength=450).grid(row=7, column=0, sticky="w", pady=(8, 0))
 
 
@@ -763,9 +932,10 @@ def summarize_rows(data_dir, day, current_rows, scope=None):
 
 
 class PowerInspectionLogTab(ttk.Frame):
-    def __init__(self, parent, profile, *, worker_names=tuple, worktimes=tuple):
+    def __init__(self, parent, profile, *, worker_names=tuple, worktimes=tuple, equipment_choices=None):
         super().__init__(parent)
-        build_power_inspection_log(self, profile, worker_names=worker_names, worktimes=worktimes)
+        build_power_inspection_log(self, profile, worker_names=worker_names, worktimes=worktimes,
+                                   equipment_choices=equipment_choices)
 
 
 class InlineConversion(ttk.LabelFrame):
@@ -931,11 +1101,11 @@ class InlineConversion(ttk.LabelFrame):
         return {key: value.get().strip() for key, value in self.fields.items() if value.get().strip()}
 
 
-def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes=tuple):
+def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes=tuple, equipment_choices=None):
     date = calendar_date.today().isoformat()
     try:
         catalog = json.loads(catalog_path(profile).read_text(encoding="utf-8"))
-        data_dir = Path(get_profile_data_dir(profile))
+        data_dir = get_power_report_data_dir(profile)
         path = data_dir / f"power_inspection_{date}.json"
         rows = read_inspections(path, profile.profile_id)
         profile_root = catalog_path(profile).parent
@@ -959,12 +1129,32 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
     ttk.Label(toolbar, text="검사일자").pack(side="left", padx=(0, 6))
     date_entry = DateEntry(toolbar, date_pattern="yyyy-mm-dd", state="readonly", width=12)
     date_entry.pack(side="left")
+    saved_calendar = date_entry._calendar if profile.profile_id == "sinincheon" else None
+    saved_date_events = {}
+    if saved_calendar is not None:
+        saved_calendar.tag_config("saved_report", background="#C9EBD8", foreground="#164C35")
+        ttk.Label(toolbar, text="■ 저장된 일보", foreground="#24704F").pack(side="left", padx=(8, 0))
+
+        for report_day in sorted(saved_report_dates(data_dir)):
+            saved_date_events[report_day] = saved_calendar.calevent_create(report_day, "저장된 일보", "saved_report")
     panes = ttk.PanedWindow(window, orient="horizontal")
     panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
     left = ttk.LabelFrame(panes, text="작업 물량 및 누계", padding=8)
     panel = ttk.LabelFrame(panes, text="발전소 비파괴검사 내역", padding=8)
     panes.add(left, weight=1)
     panes.add(panel, weight=3)
+    if profile.profile_id == "sinincheon":
+        sidebar = left
+        background = ttk.Style(sidebar).lookup("TFrame", "background") or window.winfo_toplevel().cget("background")
+        viewport = Canvas(sidebar, width=330, height=360, background=background, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(sidebar, orient="vertical", command=viewport.yview)
+        scrollbar.pack(side="right", fill="y")
+        viewport.pack(side="left", fill="both", expand=True)
+        viewport.configure(yscrollcommand=scrollbar.set)
+        left = ttk.Frame(viewport)
+        content = viewport.create_window(0, 0, window=left, anchor="nw")
+        left.bind("<Configure>", lambda _event: viewport.configure(scrollregion=viewport.bbox(content)))
+        viewport.bind("<Configure>", lambda event: viewport.itemconfigure(content, width=max(1, event.width)))
     summary_scope = StringVar(window, value="전체")
     if scopes:
         filter_bar = ttk.Frame(left)
@@ -981,6 +1171,7 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
     summary.pack(fill="both", expand=True)
     ttk.Label(left, text="금일 검사량을 단위별로 집계합니다.").pack(anchor="w", pady=(5, 0))
     resource_preview = None
+    supervision_preview = None
     preview_resource_group = None
     if profile.profile_id == "sinincheon":
         usage_panel = ttk.LabelFrame(left, text="공정별 투입·사용 내역", padding=6)
@@ -990,9 +1181,16 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
         usage_label.pack(fill="x")
         usage_label.bind("<Configure>", lambda event: usage_label.configure(wraplength=max(1, event.width)))
         ttk.Button(usage_panel, text="투입·사용 내역 입력", command=lambda: edit_resource_usage(
-            window, usage_path(), rows, design=design, selected_group=active_resource_group(),
-            worker_names=tuple(worker_names()), worktimes=tuple(worktimes()), on_saved=refresh_resource_preview
+            window, usage_path(), rows, date=date, design=design, selected_group=active_resource_group(),
+            worker_names=tuple(worker_names()), worktimes=tuple(worktimes()), equipment_choices=equipment_choices,
+            on_saved=on_resource_saved
         )).pack(anchor="w", pady=(5, 0))
+        supervision_panel = ttk.LabelFrame(left, text="감독일보 요약", padding=6)
+        supervision_panel.pack(fill="x", pady=(8, 0))
+        supervision_preview = StringVar(window)
+        supervision_label = ttk.Label(supervision_panel, textvariable=supervision_preview, justify="left")
+        supervision_label.pack(fill="x")
+        supervision_label.bind("<Configure>", lambda event: supervision_label.configure(wraplength=max(1, event.width)))
     variables = {key: StringVar(window) for key, _ in FIELDS}
     review_basis, review_factor, review_evidence, review_message = (StringVar(window) for _ in range(4))
     conversion = {}
@@ -1065,11 +1263,11 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
         if method == "ECT" and not variables["unit"].get():
             variables["unit"].set("본")
         scope, item, rule = input_context()
-        equipment_choices = inspection_equipment_choices(item)
-        equipment_box["values"] = equipment_choices
-        if equipment.get() not in equipment_choices:
+        location_equipment_choices = inspection_equipment_choices(item)
+        equipment_box["values"] = location_equipment_choices
+        if equipment.get() not in location_equipment_choices:
             equipment.set("")
-        if equipment_choices:
+        if location_equipment_choices:
             equipment_frame.pack(side="left", padx=12)
         else:
             equipment_frame.pack_forget()
@@ -1116,6 +1314,8 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
     inline.pack(fill="x")
 
     table_fields = REPORT_FIELDS
+    if profile.profile_id == "sinincheon":
+        table_fields += (("evidence", "증빙번호"),)
     tree = ttk.Treeview(panel, columns=[key for key, _ in table_fields], show="headings", selectmode="browse", height=11)
     column_widths = {
         "scope": 75, "method": 80, "item": 300, "location": 280, "quantity": 90, "unit": 65,
@@ -1135,18 +1335,25 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
         panel.columnconfigure(col, weight=1)
     status = StringVar(window)
     ttk.Label(panel, textvariable=status).grid(row=9, column=0, columnspan=6, sticky="w")
+    save_status = None
+    if profile.profile_id == "sinincheon":
+        save_status = StringVar(window)
+        ttk.Label(panel, textvariable=save_status).grid(row=10, column=0, columnspan=6, sticky="w")
 
     def refresh():
         for item in tree.get_children():
             tree.delete(item)
         for index, row in enumerate(rows):
             tree.insert("", "end", iid=str(index), values=[
-                inspection_scope(row) or "미지정" if key == "scope" else row.get(key, "")
+                inspection_scope(row) or "미지정" if key == "scope"
+                else row.get("evidence") or "미기록" if key == "evidence" else row.get(key, "")
                 for key, _ in table_fields
             ])
-        status.set(f"{date} · 저장된 검사 {len(rows)}건")
+        status.set(f"{date} · 저장된 검사 {len(rows)}건" if save_status is None else "")
         refresh_summary()
         refresh_resource_preview()
+        refresh_supervision_preview()
+        refresh_save_status()
 
     def refresh_summary(_event=None):
         for item in summary.get_children():
@@ -1413,8 +1620,9 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
         if tree.selection():
             index = int(tree.selection()[0])
             row["id"] = rows[index]["id"]
-            if "photos" in rows[index]:
-                row["photos"] = rows[index]["photos"]
+            for key in ("photos", "evidence"):
+                if key in rows[index]:
+                    row[key] = rows[index][key]
             next_rows[index] = row
         else:
             row["id"] = uuid4().hex
@@ -1514,6 +1722,129 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
     def usage_path():
         return data_dir / f"power_resource_usage_{date}.json"
 
+    def supervision_path():
+        return data_dir / f"power_supervision_{date}.json"
+
+    def load_supervision():
+        return next(iter(read_rows(supervision_path())), {})
+
+    def refresh_save_status():
+        if save_status is None:
+            return
+        report_day = calendar_date.fromisoformat(date)
+        if saved_calendar is not None:
+            if saved_report_dates(data_dir, date):
+                if report_day not in saved_date_events:
+                    saved_date_events[report_day] = saved_calendar.calevent_create(report_day, "저장된 일보", "saved_report")
+            elif report_day in saved_date_events:
+                saved_calendar.calevent_remove(saved_date_events.pop(report_day))
+        try:
+            processes = len({(entry["scope"], entry["method"]) for entry in read_rows(usage_path())})
+            resources = f"투입 내역 {processes}공정 저장"
+        except (OSError, ValueError, KeyError):
+            resources = "투입 내역 조회 오류"
+        try:
+            saved = load_supervision()
+            recorded = any(saved.get(key) for key, _ in SUPERVISOR_FIELDS)
+            supervision = "감독일보 보완 저장" if recorded else "감독일보 보완 미기록"
+        except (OSError, ValueError):
+            supervision = "감독일보 보완 조회 오류"
+        save_status.set(f"{date} · 검사 {len(rows)}건 저장 · {resources} · {supervision}")
+
+    def on_resource_saved(group):
+        refresh_resource_preview(group)
+        refresh_save_status()
+
+    def supervision_for_edit():
+        saved = load_supervision()
+        if saved:
+            return saved
+        earlier = sorted(p for p in data_dir.glob("power_supervision_????-??-??.json")
+                         if p.name < supervision_path().name)
+        previous = next(iter(read_rows(earlier[-1])), {}) if earlier else {}
+        if previous.get("carry") and previous.get("issues"):
+            return {"issues": previous["issues"], "carry": True, "carried_in": True}
+        return {}
+
+    def refresh_supervision_preview():
+        if supervision_preview is None:
+            return
+        try:
+            saved = supervision_for_edit()
+        except (OSError, ValueError):
+            supervision_preview.set("감독일보를 불러오지 못했습니다.")
+            return
+
+        def excerpt(value):
+            line = " ".join(value.split())
+            return line if len(line) <= 42 else line[:41] + "…"
+
+        issues = excerpt(saved.get("issues", "")) or "미기록"
+        if saved.get("carried_in"):
+            issues = f"[이월 · 미저장] {issues}"
+        plan = excerpt(saved.get("plan", "")) or "미기록"
+        supervision_preview.set(f"특이사항·미결  {issues}\n명일 계획  {plan}")
+
+    def edit_supervision():
+        try:
+            saved = supervision_for_edit()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("감독일보 조회 오류", str(error), parent=window)
+            return
+        dialog = Toplevel(window)
+        dialog.title(f"{date} 감독일보")
+        dialog.transient(window)
+        dialog.grab_set()
+        panel = ttk.Frame(dialog, padding=12)
+        panel.pack(fill="both", expand=True)
+        inputs = {}
+        for key, label in SUPERVISOR_FIELDS:
+            ttk.Label(panel, text=label).pack(anchor="w")
+            field = Text(panel, width=64, height=3, wrap="word")
+            field.insert("1.0", saved.get(key, ""))
+            field.pack(fill="x", pady=(0, 6))
+            inputs[key] = field
+        carry = BooleanVar(dialog, value=saved.get("carry", False))
+        ttk.Checkbutton(panel, text="미결 조치를 다음 작성일에 이월", variable=carry).pack(anchor="w")
+
+        def save_supervision():
+            values = {key: field.get("1.0", "end-1c").strip() for key, field in inputs.items()}
+            try:
+                save_rows(supervision_path(), [{**load_supervision(), **values, "carry": carry.get()}])
+            except (OSError, ValueError) as error:
+                messagebox.showerror("감독일보 저장 오류", str(error), parent=dialog)
+                return
+            status.set("감독일보 보완 내용 저장 완료")
+            refresh_supervision_preview()
+            refresh_save_status()
+            dialog.destroy()
+
+        ttk.Button(panel, text="저장", command=save_supervision).pack(anchor="e")
+
+    def edit_evidence():
+        selected = tree.selection()
+        if not selected:
+            messagebox.showinfo("증빙번호", "검사 행을 먼저 선택해 주세요.", parent=window)
+            return
+        index = int(selected[0])
+        dialog = Toplevel(window)
+        dialog.title("검사 행 증빙번호")
+        dialog.transient(window)
+        dialog.grab_set()
+        ttk.Label(dialog, text="검사기록지·성적서·사진대장 번호").pack(padx=12, pady=6)
+        evidence = StringVar(dialog, value=rows[index].get("evidence", ""))
+        field = ttk.Entry(dialog, textvariable=evidence, width=55)
+        field.pack(padx=12)
+        field.focus_set()
+
+        def save_evidence():
+            next_rows = rows.copy()
+            next_rows[index] = {**rows[index], "evidence": evidence.get().strip()}
+            if commit(next_rows):
+                dialog.destroy()
+
+        ttk.Button(dialog, text="저장", command=save_evidence).pack(pady=8)
+
     def active_resource_group():
         selection = tree.selection()
         if selection:
@@ -1548,7 +1879,7 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
         resource_preview.set("\n".join(lines))
 
     def export():
-        if not rows:
+        if not rows and profile.profile_id != "sinincheon":
             messagebox.showinfo("검사일보", "저장된 검사 내역이 없습니다.", parent=window)
             return
         target = filedialog.asksaveasfilename(
@@ -1559,7 +1890,7 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
             try:
                 resources = read_rows(usage_path()) if profile.profile_id == "sinincheon" else None
                 export_rows(target, profile.display_name, date, rows, design=design, data_dir=data_dir,
-                            resource_usage=resources)
+                            resource_usage=resources, supervision=load_supervision() if resources is not None else None)
             except (ImportError, OSError, ValueError) as error:
                 messagebox.showerror("엑셀 출력 오류", str(error), parent=window)
             else:
@@ -1596,9 +1927,9 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
     date_entry.bind("<<DateEntrySelected>>", change_date)
     commands = ttk.Frame(panel)
     commands.grid(row=8, column=0, columnspan=6, sticky="w", pady=8)
-    buttons = [("새 행", reset), ("행 저장", save)]
+    buttons = [("새 행", reset), ("검사 행 저장" if save_status is not None else "행 저장", save)]
     if profile.profile_id == "sinincheon":
-        buttons.append(("사진 첨부", edit_photos))
+        buttons.extend((("사진 첨부", edit_photos), ("증빙번호", edit_evidence), ("감독일보 보완", edit_supervision)))
     buttons.extend((("선택 행 삭제", remove), ("엑셀 출력", export)))
     for label, action in buttons:
         ttk.Button(commands, text=label, command=action).pack(side="left", padx=(0, 6))

@@ -12,25 +12,30 @@ from tkinter import messagebox
 logger = logging.getLogger(__name__)
 
 POWER_MATERIALS_COLUMN = '소모성자재 사용'
+SUPERVISOR_CHEMICALS_COLUMN = '감독일보 약품'
 
 
 def normalize_inventory_headers(df):
     import re
 
     columns = [re.sub(r'\s+', '', str(column)) for column in df.columns]
-    aliases = [i for i, column in enumerate(columns) if re.fullmatch(r'소모성자재사용(?:\.\d+)?', column)]
-    if len(aliases) > 1:
-        # A previous load could remove the space, leaving a second column after the next save.
-        priority = sorted(aliases, key=lambda i: str(df.columns[i]).strip() != POWER_MATERIALS_COLUMN)
-        values = df.iloc[:, priority[0]].replace(r'^\s*$', pd.NA, regex=True)
-        for index in priority[1:]:
-            values = values.combine_first(df.iloc[:, index].replace(r'^\s*$', pd.NA, regex=True))
-        keep = [i for i in range(len(columns)) if i not in aliases[1:]]
-        df = df.iloc[:, keep].copy()
-        columns = [columns[i] for i in keep]
-        df.isetitem(keep.index(aliases[0]), values)
-    if aliases:
-        columns[aliases[0]] = POWER_MATERIALS_COLUMN
+    for canonical in (POWER_MATERIALS_COLUMN, SUPERVISOR_CHEMICALS_COLUMN):
+        compact = canonical.replace(' ', '')
+        aliases = [i for i, column in enumerate(columns) if re.fullmatch(fr'{compact}(?:\.\d+)?', column)]
+        if not aliases:
+            continue
+        if len(aliases) > 1:
+            # Keep the canonical value first, and recover historical rows from
+            # compact or pandas-suffixed copies left by older saves.
+            priority = sorted(aliases, key=lambda i: str(df.columns[i]).strip() != canonical)
+            values = df.iloc[:, priority[0]].replace(r'^\s*$', pd.NA, regex=True)
+            for index in priority[1:]:
+                values = values.combine_first(df.iloc[:, index].replace(r'^\s*$', pd.NA, regex=True))
+            keep = [i for i in range(len(columns)) if i not in aliases[1:]]
+            df = df.iloc[:, keep].copy()
+            columns = [columns[i] for i in keep]
+            df.isetitem(keep.index(aliases[0]), values)
+        columns[aliases[0]] = canonical
     df.columns = columns
     return df
 

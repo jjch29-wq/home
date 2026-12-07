@@ -403,6 +403,19 @@ def get_profile_data_dir(profile: SiteProfile | None = None) -> str | None:
     return _local_profile_data_dir(active)
 
 
+def get_power_report_data_dir(profile: SiteProfile) -> Path:
+    if profile.profile_id == "sinincheon":
+        configured = os.environ.get("PMI_SININCHEON_REPORT_DATA_DIR", "").strip()
+        if configured:
+            folder = Path(configured)
+            if not folder.is_absolute():
+                raise ValueError("PMI_SININCHEON_REPORT_DATA_DIR에는 신인천 전용 절대 경로를 지정해야 합니다.")
+            if not folder.is_dir():
+                raise FileNotFoundError(f"신인천 감독일보 공유 폴더에 연결할 수 없습니다: {folder}")
+            return folder
+    return Path(get_profile_data_dir(profile))
+
+
 def resolve_inventory_path(profile: SiteProfile, shared_inventory_path: str) -> str:
     """Resolve Material_Inventory.xlsx path according to inventory_mode ('shared' vs 'isolated')."""
     if profile.is_central or profile.inventory_mode == "shared":

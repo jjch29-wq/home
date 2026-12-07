@@ -19,6 +19,14 @@ from site_apps.central.src.services.inspection_quantity import (
 )
 
 
+def format_crew_hours(hours):
+    if not hours:
+        return ""
+    if len(hours) > 1 and all(abs(value - hours[0]) < 1e-8 for value in hours):
+        return f"{len(hours)}명 × {hours[0]:g}시간"
+    return " + ".join(f"{value:g}시간" for value in hours)
+
+
 def sum_work_interval_hours(interval_groups):
     total_minutes = 0
     for intervals in interval_groups:
@@ -1302,12 +1310,18 @@ def setup_daily_usage_tab_impl(self):
     ttk.Button(lbl_frame, text="- 마지막 회사 삭제", command=self.remove_last_ndt_company, width=15).pack(side='left', padx=2)
     self.daily_power_company_consumables = power_inspections_enabled
     if power_inspections_enabled:
+        if getattr(getattr(self, 'site_profile', None), 'profile_id', None) == 'sinincheon':
+            ttk.Button(lbl_frame, text="감독일보 수량 채우기",
+                       command=lambda: self.inspection_batch.fill_supervisor_consumables()).pack(side='left', padx=2)
         ttk.Button(lbl_frame, text="선택 작업에 소모품 반영",
                    command=lambda: self.inspection_batch.apply_company_consumables()).pack(side='left', padx=2)
     
     self.ndt_frame = ttk.LabelFrame(self.daily_method_page, labelwidget=lbl_frame)
     self.ndt_frame.grid(row=0, column=1, padx=5, pady=5, sticky='new')
     self.ndt_frame.grid_remove() # [NEW] Hide NDT frame by default
+    if getattr(getattr(self, 'site_profile', None), 'profile_id', None) == 'sinincheon':
+        self.supervisor_chemical_preview_label = ttk.Label(self.ndt_frame, foreground='#234D70', wraplength=700)
+        self.supervisor_chemical_preview_label.pack(fill='x', padx=5, pady=(3, 0))
     
     # Container for company-specific NDT sections
     self.ndt_company_container = ttk.Frame(self.ndt_frame)
@@ -1666,8 +1680,15 @@ def setup_daily_usage_tab_impl(self):
     
     # Create Treeview for recent entries
     columns = ("id", "date", "site", "loc_type", "method", "inspection_item", "material", "qty", "worker", "insp_type", "joint_count", "rej_count", "pipe_size")
+    display_columns = ("date", "loc_type", "method", "qty", "worker", "pipe_size", "inspection_item", "material", "joint_count", "rej_count")
+    recent_power_equipment = getattr(getattr(self, 'site_profile', None), 'profile_id', None) == 'sinincheon'
+    if recent_power_equipment:
+        columns += ("main_equipment", "aux_equipment")
+        display_columns = (*display_columns[:7], "main_equipment", "aux_equipment", *display_columns[7:])
     self.tv_recent = ttk.Treeview(self.recent_frame, columns=columns, show='headings', height=5)
-    self.tv_recent['displaycolumns'] = ("date", "loc_type", "method", "qty", "worker", "pipe_size", "inspection_item", "material", "joint_count", "rej_count")
+    self.tv_recent['displaycolumns'] = display_columns
+    if recent_power_equipment:
+        self.tv_recent.full_display_columns = display_columns
     
     self.tv_recent.heading("date", text="날짜")
     self.tv_recent.heading("site", text="현장명")
@@ -1694,6 +1715,11 @@ def setup_daily_usage_tab_impl(self):
     self.tv_recent.column("insp_type", width=60, minwidth=60, stretch=False, anchor='center')
     self.tv_recent.column("joint_count", width=60, minwidth=60, stretch=False, anchor='center')
     self.tv_recent.column("rej_count", width=60, minwidth=60, stretch=False, anchor='center')
+    if recent_power_equipment:
+        self.tv_recent.column("inspection_item", width=230)
+        for key, title, width in (("main_equipment", "주 장비", 240), ("aux_equipment", "보조장비", 330)):
+            self.tv_recent.heading(key, text=title)
+            self.tv_recent.column(key, width=width, minwidth=90, stretch=False, anchor='w')
     
     # Selection also changes when opening the context menu. Load only on an
     # explicit action, so a right-click never replaces the current editor.
@@ -2081,6 +2107,9 @@ def update_daily_usage_view_impl(self):
     total_ot_hours = 0.0
     total_ot_amount = 0
     total_work_hours = 0.0 # Added for Total Working Time
+    sinincheon_hours = getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
+    regular_hours_by_day = {}
+    populated_sinincheon_columns = set()
     use_smb_work_intervals = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
     smb_work_intervals = {}
     smb_displayed_work_intervals = set()
@@ -2246,6 +2275,8 @@ def update_daily_usage_view_impl(self):
         # OT hours and amounts calculation
         row_ot_hours = 0.0
         row_ot_amount = 0
+        row_regular_hours = 0.0
+        regular_parts, overtime_parts = [], []
         row_ots = []
         
         # Exact column name matching for each worker slot
@@ -2278,11 +2309,21 @@ def update_daily_usage_view_impl(self):
                         h_p, a_p = result['hours'], result['amount']
 
                         # Activity-based hours: Max of all workers in this row
-                        row_ot_hours = row_ot_hours + h_p if has_job_labor else max(row_ot_hours, h_p)
+                        row_ot_hours = row_ot_hours + h_p if has_job_labor or sinincheon_hours else max(row_ot_hours, h_p)
                         # Cost-based amounts: Always sum across all workers
                         row_ot_amount += a_p
                         
                         if has_job_labor or (not is_duplicate_split and not is_duplicate_labor):
+                            if sinincheon_hours and (interval := work_interval(wts)):
+                                day_key = (n_date, uv)
+                                day_hours = regular_hours_by_day.get(day_key, 0.0)
+                                regular = min(8.0 - day_hours, max(0.0, (interval[1] - interval[0]) / 60 - h_p))
+                                regular_hours_by_day[day_key] = day_hours + regular
+                                row_regular_hours += regular
+                                regular_parts.append(regular)
+                                overtime_parts.append(h_p)
+                            elif sinincheon_hours and h_p:
+                                overtime_parts.append(h_p)
                             # Update global individual totals (primarily for column data presence/amounts)
                             total_ot_amount += a_p
                             total_indiv_ot_hours[i-1] += h_p
@@ -2307,7 +2348,10 @@ def update_daily_usage_view_impl(self):
             total_ot_hours += row_ot_hours
 
         # SMB hours measure elapsed work at the site across the whole crew.
-        if use_smb_work_intervals:
+        if sinincheon_hours:
+            total_work_hours += row_regular_hours
+            display_worktime = format_crew_hours(regular_parts)
+        elif use_smb_work_intervals:
             work_day = n_date if n_date != "Unknown" else ("Unknown", idx)
             company = clean_s(entry.get('업체명', '')) or clean_s(entry.get('Company', ''))
             work_group = (
@@ -2437,6 +2481,9 @@ def update_daily_usage_view_impl(self):
         disp_m = f"{m_val_cost:,.0f}"
         disp_oth = f"{row_ot_hours:.1f}"
         disp_ota = f"{row_ot_amount:,}"
+        if sinincheon_hours:
+            disp_oth = format_crew_hours(overtime_parts)
+            disp_ota = f"{row_ot_amount:,}" if overtime_parts else ""
 
         disp_row_ots = row_ots
         disp_rtk = rtk_vals
@@ -2529,6 +2576,9 @@ def update_daily_usage_view_impl(self):
                     try: val = f"{int(float(val)):,}"
                     except: pass
                 v_list[c_idx] = val
+        if sinincheon_hours:
+            v_list = [value if self.clean_nan(value) else '' for value in v_list]
+            populated_sinincheon_columns.update(key for key, value in zip(tree_cols, v_list) if value != '')
         v_tuple = tuple(v_list)
         self.daily_usage_tree.insert('', tk.END, values=v_tuple, tags=(str(idx),))
         
@@ -2560,7 +2610,7 @@ def update_daily_usage_view_impl(self):
             '', # 검사품명 (5)
             '', # 성적서번호 (6)
             '', # 작업자 (6)
-            f"{total_work_hours:.1f} Hrs" if total_work_hours > 0.001 else "", # 작업시간 (7)
+            f"합계 {total_work_hours:g}시간" if sinincheon_hours else (f"{total_work_hours:.1f} Hrs" if total_work_hours > 0.001 else ""),
             # Individual OT Totals (Simplified: Amount only)
             *[f"{a:,}" if a > 0.001 else "" for a in total_indiv_ot_amounts],
             '', # 장비명
@@ -2572,7 +2622,7 @@ def update_daily_usage_view_impl(self):
             f"{total_travel_cost:,.0f}" if total_travel_cost > 0.001 else "",
             f"{total_meal_cost:,.0f}" if total_meal_cost > 0.001 else "", # Added back missing index
             f"{total_test_fee:,.0f}" if total_test_fee > 0.001 else "",
-            f"{total_ot_hours:.1f}" if total_ot_hours > 0.001 else "", # OT시간 합계
+            (f"합계 {total_ot_hours:g}시간" if sinincheon_hours else f"{total_ot_hours:.1f}") if total_ot_hours > 0.001 else "",
             f"{total_ot_amount:,}" if total_ot_amount > 0.001 else "",  # OT금액 합계
             '', # 품목명
             *total_rtk_ready,
@@ -2706,9 +2756,25 @@ def update_daily_usage_view_impl(self):
             final_visible = [c for c in manual_visible_list if c in all_cols]
         else:
             final_visible = [c for c in preferred_order if c in all_cols]
+        if sinincheon_hours and '작업시간' in final_visible:
+            previous = '작업시간'
+            for column in ('OT시간', 'OT금액'):
+                if column in all_cols:
+                    if column in final_visible:
+                        final_visible.remove(column)
+                    final_visible.insert(final_visible.index(previous) + 1, column)
+                    previous = column
 
         if '메모' in all_cols and '메모' not in final_visible:
             final_visible.insert(final_visible.index('날짜') + 1 if '날짜' in final_visible else 0, '메모')
+        if sinincheon_hours:
+            for column in ('보조장비', *ndt_col_names):
+                if column in all_cols and column not in final_visible and column in populated_sinincheon_columns:
+                    if column == '보조장비' and '장비명' in final_visible:
+                        final_visible.insert(final_visible.index('장비명') + 1, column)
+                    else:
+                        final_visible.append(column)
+            final_visible = [column for column in final_visible if column in populated_sinincheon_columns]
 
         # [STABILITY] Clear the Treeview's displayed columns
         self.daily_usage_tree['displaycolumns'] = final_visible
@@ -2718,6 +2784,8 @@ def update_daily_usage_view_impl(self):
         # Header renames & column alignment
         for col in final_visible:
             disp_title = "자재명" if col == "품목명" else ("검사금액" if col == "검사비" else col)
+            if sinincheon_hours:
+                disp_title = {'작업시간': '기본 작업시간', 'OT금액': 'OT금액(원)'}.get(col, disp_title)
             self.daily_usage_tree.heading(col, text=disp_title)
             anchor = 'e' if col in ('수량', '단가', '검사비', 'OT금액', '출장비', '일식') else 'center'
             self.daily_usage_tree.column(col, stretch=False, minwidth=20, anchor=anchor)

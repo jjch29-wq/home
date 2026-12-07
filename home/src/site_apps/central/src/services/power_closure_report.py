@@ -44,12 +44,12 @@ def _confirmation_path(profile, scope):
 def closure_draft(profile, scope, cutoff, contract):
     from site_apps.central.src.power_billing_view import compare_daily_inspections, design_path, display_contract_lines, load_dated_rows
     from site_apps.central.src.services.power_billing_claims import decimal, won
-    from site_apps.central.src.site_profile import get_profile_data_dir
+    from site_apps.central.src.site_profile import get_power_report_data_dir
 
     if not enabled(profile) or scope not in NEW_SCOPES:
         raise ValueError("신인천 1·3·4CC에서만 일보 누계를 불러올 수 있습니다.")
     design = json.loads(design_path(profile).read_text(encoding="utf-8"))
-    dated = load_dated_rows(Path(get_profile_data_dir(profile)), profile.profile_id, cutoff)
+    dated = load_dated_rows(get_power_report_data_dir(profile), profile.profile_id, cutoff)
     from site_apps.central.src.power_inspection_log import inspection_scope
 
     scoped = [(day, row) for day, row in dated if inspection_scope(row) == scope]

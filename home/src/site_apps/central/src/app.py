@@ -1419,6 +1419,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         state["binding"] = page.bind("<Map>", initialize, add="+")
 
     def setup_daily_work_log_tab(self, page):
+        from site_apps.central.src.aux_equipment import equipment_catalog
         from site_apps.central.src.daily_work_log_tab import DailyWorkLogTab
         from site_apps.central.src.power_inspection_log import PowerInspectionLogTab, catalog_path
 
@@ -1426,6 +1427,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         if profile.site_type == "annual_contract" and catalog_path(profile).is_file():
             self.tab_daily_work_log = PowerInspectionLogTab(
                 page, profile, worker_names=lambda: self.users, worktimes=lambda: self.worktimes,
+                equipment_choices=lambda method, role: equipment_catalog(self, role, method=method)[0],
             )
         else:
             self.tab_daily_work_log = DailyWorkLogTab(page, main_app=self)
@@ -2181,6 +2183,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             
         for item in self.tv_recent.get_children():
             self.tv_recent.delete(item)
+        display_columns = getattr(self.tv_recent, 'full_display_columns', None)
+        populated_columns = set()
+        if display_columns is not None:
+            self.tv_recent['displaycolumns'] = ('date', 'method', 'qty', 'inspection_item')
             
         try:
             # 선택/수정에서 원본 행 번호를 사용하므로 DataFrame 인덱스는 유지한다.
@@ -2245,7 +2251,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 mat_name = self.get_material_display_name(mat_id) if hasattr(self, 'get_material_display_name') else mat_id
                 
                 # [FIX] If Material is empty but Equipment is present, show Equipment in the TreeView
-                if not mat_name or str(mat_name).strip() == '':
+                has_equipment_columns = display_columns is not None
+                if not has_equipment_columns and (not mat_name or str(mat_name).strip() == ''):
                     equip_name = str(row.get('장비명', '')).strip()
                     if equip_name and equip_name.lower() != 'nan':
                         mat_name = f"[장비] {equip_name}"
@@ -2274,7 +2281,13 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     row.get('불량수', ''),
                     row.get('관경(Inch)', '')
                 )
+                if has_equipment_columns:
+                    values += tuple(row.get(key, '') for key in ('장비명', '보조장비'))
+                    values = tuple(value if self.clean_nan(value) else '' for value in values)
+                    populated_columns.update(key for key, value in zip(self.tv_recent['columns'], values) if value != '')
                 self.tv_recent.insert('', 'end', values=values, tags=(str(idx),))
+            if display_columns is not None:
+                self.tv_recent['displaycolumns'] = tuple(key for key in display_columns if key in populated_columns)
                 
             # Keep the newest row visible after refreshing.
             if self.tv_recent.get_children():

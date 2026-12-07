@@ -46,15 +46,26 @@ def collect_chemical_usage(records, company_entries=()):
                 try:
                     materials = json.loads(str(row.get('소모성자재 사용', '')))
                 except ValueError:
-                    continue
+                    materials = []
+                try:
+                    supervisor = json.loads(str(row.get('감독일보 약품', '')))
+                except ValueError:
+                    supervisor = {}
                 if isinstance(materials, list):
                     seen_sources.add(source)
+                    if isinstance(supervisor, dict):
+                        from site_apps.central.src.models.stock_calculation import chemical_key
+                        linked = {chemical_key(item.get('label', '')) for item in materials if isinstance(item, dict)}
+                        materials += [dict(item, label=label) for label, item in supervisor.items()
+                                      if isinstance(item, dict) and chemical_key(label) not in linked]
                     for item in materials:
                         if not isinstance(item, dict):
                             continue
                         name = str(item.get('label', '')).replace(' ', '')
                         qty = numeric(item.get('quantity'))
                         unit = str(item.get('unit') or '미등록')
+                        if unit in ('캔', 'can'):
+                            unit = 'CAN'
                         maker = _clean_co(item.get('manufacturer'))
                         for key, (_, _, names) in CHEMICALS.items():
                             if key == 'PT Penetrant' and '형광침투' in name:

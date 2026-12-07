@@ -14,7 +14,7 @@ from site_apps.central.src.services.power_billing_claims import (
     append_claim, available_rows, build_claim, claim_candidates, contract_lines, decimal, export_claim, history_totals,
     other_claim_source_ids, read_claim_history, won,
 )
-from site_apps.central.src.site_profile import get_profile_data_dir
+from site_apps.central.src.site_profile import get_power_report_data_dir, get_profile_data_dir
 
 
 METHODS = ("ECT", "UT", "MT", "PT")
@@ -130,6 +130,7 @@ class PowerBillingView(ttk.Frame):
         try:
             self.design = json.loads(design_path(profile).read_text(encoding="utf-8"))
             self.folder = Path(get_profile_data_dir(profile))
+            self.report_folder = get_power_report_data_dir(profile)
             from site_apps.central.src.services.power_closure_report import load_closures
             self.closures = load_closures(profile)
         except (OSError, ValueError, TypeError) as error:
@@ -212,7 +213,7 @@ class PowerBillingView(ttk.Frame):
         try:
             from site_apps.central.src.services.power_closure_report import load_closures
             self.closures = load_closures(self.profile)
-            rows = load_dated_rows(self.folder, self.profile.profile_id, end)
+            rows = load_dated_rows(self.report_folder, self.profile.profile_id, end)
             self.totals, self.linked, self.pending = compare_daily_inspections(self.design, rows)
             store = load_client_contract_store(self.profile)
             self.clients = {item["client_id"]: item for item in store["clients"]}
@@ -498,7 +499,7 @@ class PowerBillingView(ttk.Frame):
 
         def preview():
             try:
-                latest_rows = load_dated_rows(self.folder, self.profile.profile_id, cutoff)
+                latest_rows = load_dated_rows(self.report_folder, self.profile.profile_id, cutoff)
                 _, linked, _ = compare_daily_inspections(self.design, latest_rows)
                 linked = [row for row in linked if row["scope"] not in closed_scopes]
                 current_store = load_client_contract_store(self.profile)

@@ -8,7 +8,7 @@ from tkinter import ttk
 
 from site_apps.central.src.aux_equipment import names
 from site_apps.central.src.data_sync import SharedDataUnavailableError, get_history_path, read_daily_work_history
-from site_apps.central.src.inspection_batch import ot_amount, work_interval
+from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX, ot_amount, work_interval
 from site_apps.central.src.services.report_inspection import format_saved_ndt_diameter_memo
 
 
@@ -95,6 +95,36 @@ def build_input_summary(app, ndt_summary=''):
     return dict(blocks=blocks, money=money, status=status, warnings=warnings)
 
 
+def selected_supervisor_summary(app):
+    if getattr(getattr(app, 'site_profile', None), 'profile_id', None) != 'sinincheon':
+        return None
+    batch = getattr(app, 'inspection_batch', None)
+    if batch is None or batch.editing is not None:
+        return None
+    selected = batch.tree.selection()
+    if len(selected) != 1 or int(selected[0]) >= len(batch.plans):
+        return None
+    plan = batch.plans[int(selected[0])]
+    job = plan['common_data']
+    if not str(job.get('ClientRequestID', '')).startswith(POWER_SOURCE_PREFIX):
+        return None
+    resources = plan.get('power_resources', {})
+    blocks = [('검사 정보', '\n'.join((
+        f"{job['검사방법']} · {job['검사품명']}",
+        f"검사량 {job['검사량']} {job['Unit']} · 단가 {job['단가']:,.0f}원",
+    )))]
+    for role, label in (('main', '주 장비'), ('aux', '보조장비')):
+        blocks.append((label, '\n'.join(resources.get(role, ())) or '미기록'))
+    chemicals = resources.get('supervisor_chemicals', {})
+    blocks.append(('약품', '\n'.join(f"{name} {item['quantity']} {item['unit']}"
+                                    for name, item in chemicals.items()) or '미기록'))
+    workers = resources.get('workers', ())
+    blocks.append(('작업자·OT', '\n'.join(f"{name} · {hours} · {ot_amount(ot):,.0f}원"
+                                         for name, hours, ot, _ in workers) or '미기록'))
+    return dict(blocks=blocks, money=f"검사비 {job['검사비']:,.0f}원",
+                status='작업일보 출력에는 같은 날짜·현장의 전체 작업이 반영됩니다.', warnings=[])
+
+
 class DailyInputSummary(ttk.LabelFrame):
     def __init__(self, parent, app, form):
         super().__init__(parent, text='현재 입력 요약', padding=8, width=400, height=250)
@@ -151,7 +181,9 @@ class DailyInputSummary(ttk.LabelFrame):
             self.after_cancel(self._timer)
             self._timer = None
         if self.winfo_ismapped():
-            data = build_input_summary(self.app, self._refresh_saved_ndt_summary())
+            selected = selected_supervisor_summary(self.app)
+            data = selected or build_input_summary(self.app, self._refresh_saved_ndt_summary())
+            self.configure(text='선택 작업 미리보기' if selected else '현재 입력 요약')
             if data != self._snapshot:
                 self.text.configure(state='normal')
                 self.text.delete('1.0', 'end')

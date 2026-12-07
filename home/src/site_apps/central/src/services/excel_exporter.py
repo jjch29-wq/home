@@ -70,9 +70,10 @@ def export_daily_work_report_impl(self):
 
         profile = get_active_profile()
         is_smb = profile.site_type == 'smb_general'
+        is_sinincheon = profile.profile_id == 'sinincheon'
         batch = getattr(self, 'inspection_batch', None)
         site_records = pd.DataFrame()
-        if is_smb and batch is not None and batch.plans:
+        if (is_smb or is_sinincheon) and batch is not None and batch.plans:
             if batch.editing is not None:
                 messagebox.showwarning("작업 수정 중", "수정 내용 반영을 누른 뒤 작업일보를 출력하세요.")
                 return
@@ -80,8 +81,25 @@ def export_daily_work_report_impl(self):
             from site_apps.central.src.inspection_batch import combine_plans
 
             shared = batch.shared()
+            if is_sinincheon:
+                for plan in batch.plans:
+                    job = plan['common_data']
+                    if (pd.to_datetime(job['Date']).date() != date_val
+                            or str(job['Site']).strip().casefold() != str(shared['Site']).strip().casefold()):
+                        raise ValueError("선택한 날짜·현장과 등록할 작업 목록이 다릅니다.")
+                site = shared['Site']
+                data['project_name'] = site
             plans = combine_plans(batch.plans, shared, getattr(self, '_calculate_ot_from_worktime', None))
             site_records = pd.DataFrame(record for plan in plans for record in plan['records_to_save'])
+            if is_sinincheon and {'Date', 'Site'}.issubset(self.daily_usage_df):
+                saved = self.daily_usage_df
+                days = pd.to_datetime(saved['Date'], errors='coerce').dt.date
+                sites = saved['Site'].fillna('').astype(str).str.strip().str.casefold()
+                matching = saved.loc[(days == date_val) & (sites == str(site).strip().casefold())]
+                if 'ClientRequestID' in matching and 'ClientRequestID' in site_records:
+                    staged_ids = set(site_records['ClientRequestID'].dropna().astype(str)) - {''}
+                    matching = matching.loc[~matching['ClientRequestID'].astype(str).isin(staged_ids)]
+                site_records = pd.concat([site_records, matching], ignore_index=True)
             data['equipment'] = ", ".join(report_names(site_records))
             data['inspection_item'] = ", ".join(dict.fromkeys(
                 item for value in site_records['검사품명'] if (item := _clean_str(value))
@@ -91,7 +109,7 @@ def export_daily_work_report_impl(self):
                 df_copy = self.daily_usage_df.copy()
                 
                 # [SMART SELECTION] 리스트에서 선택했는지 확인
-                selection = self.daily_usage_tree.selection()
+                selection = () if is_sinincheon else self.daily_usage_tree.selection()
                 if len(selection) >= 1:
                     # 선택된 항목들 모아서 출력
                     selected_indices = []
@@ -140,7 +158,9 @@ def export_daily_work_report_impl(self):
                     
                     if '검사품명' in site_records.columns:
                         items = [_clean_str(x) for x in site_records['검사품명'].dropna().unique() if _clean_str(x)]
-                        if items and not data['inspection_item']:
+                        if items and is_sinincheon:
+                            data['inspection_item'] = ', '.join(items)
+                        elif items and not data['inspection_item']:
                             data['inspection_item'] = items[0]
             except Exception as e:
                 print(f"[DEBUG] Site Records Collection Error: {e}")
@@ -587,7 +607,7 @@ def export_daily_work_report_impl(self):
         from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX
         chemical_records = site_records
         daily_records = self.daily_usage_df
-        if profile.site_type == 'annual_contract':
+        if profile.site_type == 'annual_contract' and not is_sinincheon:
             day = pd.to_datetime(date_val).date()
             site_key = str(site).strip().casefold()
             prefix = f'{POWER_SOURCE_PREFIX}{profile.profile_id}:'

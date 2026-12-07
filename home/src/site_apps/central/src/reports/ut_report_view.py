@@ -12,7 +12,7 @@ from site_apps.central.src.services.template_library import resolve_template_for
 from site_apps.central.src.services.ut_report_service import (
     UT_COVER_FIELDS, UT_DETAIL_FIELDS, prepare_ut_history_report, validate_ut_template, write_ut_report,
 )
-from site_apps.central.src.site_profile import get_active_profile, get_profile_data_dir
+from site_apps.central.src.site_profile import get_active_profile, get_power_report_data_dir
 
 
 def power_ut_history(profile, day, code):
@@ -21,7 +21,7 @@ def power_ut_history(profile, day, code):
 
     if not enabled(profile):
         return []
-    path = Path(get_profile_data_dir(profile)) / f"power_inspection_{day.isoformat()}.json"
+    path = get_power_report_data_dir(profile) / f"power_inspection_{day.isoformat()}.json"
     incoming = []
     for row in read_inspections(path, profile.profile_id):
         if row.get("method") != "UT" or row.get("status") != "검사완료":

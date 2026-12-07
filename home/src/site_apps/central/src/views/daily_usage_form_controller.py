@@ -799,6 +799,11 @@ def load_daily_usage_to_form_impl(self, record):
                         v_widget.set_data(v_parsed)
 
         # 7. NDT Chemicals (다중 회사코드 형제 행 포함 전체 복원)
+        preview = getattr(self, 'supervisor_chemical_preview_label', None)
+        if preview is not None:
+            from site_apps.central.src.inspection_batch import supervisor_chemical_preview
+            preview.configure(text=supervisor_chemical_preview(self.site_profile, record))
+            self.inspection_batch._supervisor_fill = (None, {})
         if hasattr(self, 'ndt_company_entries') and self.ndt_company_entries:
             while len(self.ndt_company_entries) > 1:
                 self.remove_last_ndt_company()
@@ -880,6 +885,10 @@ def clear_daily_usage_form_all_impl(self, keep_date=False, keep_workers=False):
     """현장별 일일 사용량 입력 폼의 모든 필드를 초기화합니다."""
     # 1. 콤보박스 선택 해제
     self._daily_edit_source = None
+    preview = getattr(self, 'supervisor_chemical_preview_label', None)
+    if preview is not None:
+        preview.configure(text='')
+        self.inspection_batch._supervisor_fill = (None, {})
     self._daily_material_selection = None
     for cb in [self.cb_daily_company, self.cb_daily_site, 
                self.cb_daily_test_method, self.cb_daily_unit]:

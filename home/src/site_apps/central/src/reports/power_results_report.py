@@ -13,7 +13,7 @@ from site_apps.central.src.power_billing_view import compare_daily_inspections, 
 from site_apps.central.src.power_inspection_log import inspection_scope
 from site_apps.central.src.reports.ut_report_view import _make_table
 from site_apps.central.src.services.power_closure_report import METHODS, NEW_SCOPES, enabled
-from site_apps.central.src.site_profile import get_profile_data_dir
+from site_apps.central.src.site_profile import get_power_report_data_dir
 
 
 SUMMARY = ("설비 파트", "검사방법", "항목코드", "검사항목", "단위", "설계량", "일보 환산누계", "설계량 − 누계")
@@ -31,7 +31,7 @@ def collect_results(profile, scope, cutoff):
     source = design_path(profile)
     design = json.loads(source.read_text(encoding="utf-8"))
     rules = json.loads(source.with_name("inspection_conversion.json").read_text(encoding="utf-8")).get(scope, {})
-    dated = load_dated_rows(Path(get_profile_data_dir(profile)), profile.profile_id, cutoff)
+    dated = load_dated_rows(get_power_report_data_dir(profile), profile.profile_id, cutoff)
     scoped, unknown = [], []
     for day, row in dated:
         row_scope = inspection_scope(row)
