@@ -303,21 +303,121 @@ def save_rows(path, rows):
             temp_path.unlink(missing_ok=True)
 
 
-def export_rows(path, title, date, rows):
+def contract_progress(design, data_dir, date, rows):
+    sections = design.get("sections", {})
+    scopes = [scope for scope in sections if any(inspection_scope(row) == scope for row in rows)]
+    units = {"ECT": "본", "UT": "m", "MT": "m", "PT": "m"}
+    groups = {
+        (scope, item["code"]): item["group"]
+        for scope in scopes for item in sections[scope]["items"]
+    }
+    totals = {
+        (scope, group): [round(Decimal(str(quantity)), 10), Decimal(0), Decimal(0)]
+        for scope in scopes for group, quantity in sections[scope]["qty"].items()
+        if group in units
+    }
+    omitted = 0
+
+    def add(entries, index):
+        nonlocal omitted
+        for row in entries:
+            scope = inspection_scope(row)
+            if scope not in scopes or row.get("status") in {"미시행", "제외"}:
+                continue
+            code = (row.get("design_ref") or {}).get("code")
+            group = groups.get((scope, code))
+            if (scope, group) not in totals or row.get("settled_unit") != units[group] or not row.get("settled"):
+                omitted += 1
+                continue
+            totals[scope, group][index] += Decimal(str(row["settled"]))
+
+    for previous in data_dir.glob("power_inspection_????-??-??.json"):
+        if previous.stem.removeprefix("power_inspection_") < date:
+            add(read_rows(previous), 1)
+    add(rows, 2)
+    summary = []
+    for (scope, group), (planned, prior, today) in totals.items():
+        cumulative = prior + today
+        summary.append((scope, group, units[group], planned, prior, today, cumulative,
+                        planned - cumulative, cumulative / planned if planned else None))
+    return summary, omitted
+
+
+def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource_usage=None):
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
+    rows = list(rows)
+    progress, omitted = contract_progress(design, data_dir, date, rows) if design and data_dir is not None else ([], 0)
     book = Workbook()
     for index, (name, fields) in enumerate((("감독일보", REPORT_FIELDS), ("정산 근거", REPORT_FIELDS[:5] + SETTLEMENT_FIELDS))):
+        if index == 0 and progress:
+            fields = fields[:7] + (("converted_quantity", "금일 환산량"),) + fields[7:]
         sheet = book.active if index == 0 else book.create_sheet()
         sheet.title = name
-        sheet.append([title, date])
-        sheet.append(["번호", *(label for _, label in fields)])
+        header_row = 2
+        if index == 0:
+            header_row = 5
+            last_col = get_column_letter(len(fields) + 1)
+            sheet.merge_cells(f"A1:{last_col}1")
+            sheet.merge_cells("A2:G2")
+            sheet.merge_cells("H2:J2")
+            sheet.merge_cells("A3:J3")
+            confirmation_border = Border(**{
+                edge: Side(style="thin", color="24466A")
+                for edge in ("left", "right", "top", "bottom")
+            })
+            for confirmation_row in (2, 3):
+                cell = sheet.cell(confirmation_row, 11)
+                cell.border = confirmation_border
+                if last_col != "K":
+                    sheet.merge_cells(f"K{confirmation_row}:{last_col}{confirmation_row}")
+            sheet["K2"] = "감독 확인"
+            sheet["A1"] = "비파괴검사 감독일보"
+            sheet["A2"] = f"용역명  {title}"
+            sheet["H2"] = f"검사일  {date}"
+            completed = sum(row.get("status") == "검사완료" for row in rows)
+            sheet["A3"] = f"금일 기록 {len(rows)}건    ·    검사완료 {completed}건"
+            if progress:
+                sheet.merge_cells(f"A5:{last_col}5")
+                sheet["A5"] = "1. 호기별 계약 설계량 및 누계"
+                for col, label in enumerate(("CC(호기)", "검사방법", "단위", "계약 설계량", "전일 누계",
+                                             "금일 환산량", "총누계", "잔여량", "진도율"), 1):
+                    cell = sheet.cell(6, col, label)
+                    cell.font = Font(bold=True, color="FFFFFF")
+                    cell.fill = PatternFill("solid", fgColor="24466A")
+                sheet.row_dimensions[6].height = 30
+                for values in progress:
+                    sheet.append(values)
+                    for cell in sheet[sheet.max_row][3:8]:
+                        cell.number_format = "#,##0" if values[2] == "본" else "#,##0.0000"
+                    sheet.cell(sheet.max_row, 9).number_format = "0.00%"
+                if omitted:
+                    note_row = sheet.max_row + 1
+                    sheet.merge_cells(f"A{note_row}:{last_col}{note_row}")
+                    sheet.cell(note_row, 1, f"설계코드 또는 환산량·단위를 확인할 기록 {omitted}건은 계약 누계에서 제외했습니다.")
+                detail_row = sheet.max_row + 2
+                sheet.merge_cells(f"A{detail_row}:{last_col}{detail_row}")
+                sheet.cell(detail_row, 1, "2. 금일 검사 상세")
+                for section_row in (5, detail_row):
+                    sheet.cell(section_row, 1).font = Font(bold=True, color="24466A", size=12)
+                    sheet.row_dimensions[section_row].height = 22
+                header_row = detail_row + 1
+        else:
+            sheet.append([title, date])
+        sheet.cell(header_row, 1, "번호")
+        for col, (_, label) in enumerate(fields, 2):
+            sheet.cell(header_row, col, label)
         for number, row in enumerate(rows, 1):
             values = []
             for key, _ in fields:
-                value = inspection_scope(row) if key == "scope" else row.get(key, "")
+                if key == "scope":
+                    value = inspection_scope(row)
+                elif key == "converted_quantity":
+                    value = f"{row['settled']} {row['settled_unit']}" if row.get("settled") and row.get("settled_unit") else ""
+                else:
+                    value = row.get(key, "")
                 if value and key in {"quantity", "measured", "settled"}:
                     value = Decimal(value)
                 values.append(value)
@@ -327,16 +427,319 @@ def export_rows(path, title, date, rows):
                 if isinstance(cell.value, str):
                     cell.data_type = "s"
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
-        for cell in sheet[2]:
+        for cell in sheet[header_row]:
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="24466A")
         for col, (key, _) in enumerate(fields, 2):
             sheet.column_dimensions[get_column_letter(col)].width = (
                 30 if key in {"part", "item", "location", "result", "follow_up", "correction"} else 15
             )
-        sheet.freeze_panes = "B3"
-        sheet.auto_filter.ref = sheet.dimensions.replace("A1:", "A2:")
+        sheet.freeze_panes = f"B{header_row + 1}"
+        last_col = get_column_letter(len(fields) + 1)
+        sheet.auto_filter.ref = f"A{header_row}:{last_col}{sheet.max_row}"
+        if index == 0:
+            sheet.sheet_view.showGridLines = False
+            if progress:
+                for cell in sheet[6][:9]:
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+            sheet["A1"].font = Font(size=20, bold=True, color="24466A")
+            sheet["A1"].alignment = Alignment(horizontal="center", vertical="center")
+            sheet["A3"].font = Font(bold=True, color="24466A")
+            sheet["A3"].fill = PatternFill("solid", fgColor="E8F0F7")
+            sheet["K2"].alignment = Alignment(horizontal="center", vertical="center")
+            sheet["K2"].font = Font(bold=True, color="24466A")
+            sheet["K2"].fill = PatternFill("solid", fgColor="E8F0F7")
+            for row_number, height in ((1, 34), (2, 28), (3, 32), (4, 8), (header_row, 32)):
+                sheet.row_dimensions[row_number].height = height
+            for cell in sheet[header_row]:
+                cell.alignment = Alignment(vertical="center", wrap_text=False)
+            widths = (12, 14, 18, 16, 32, 34, 16, 11, 14, 16, 21)
+            if progress:
+                widths = (*widths[:7], 17, 16, *widths[8:])
+            for col, width in enumerate(widths, 1):
+                sheet.column_dimensions[get_column_letter(col)].width = width
+            for cells in sheet.iter_rows(min_row=header_row + 1, max_row=sheet.max_row):
+                for cell in cells:
+                    if cell.row % 2 == 1:
+                        cell.fill = PatternFill("solid", fgColor="F1F5F9")
+                    key = fields[cell.column - 2][0] if cell.column > 1 else "number"
+                    if key in {"number", "scope", "method", "quantity", "unit", "converted_quantity", "status", "result"}:
+                        cell.alignment = Alignment(horizontal="center", vertical="top", wrap_text=True)
+                    if key in {"quantity", "converted_quantity", "status", "result"}:
+                        cell.font = Font(bold=True, color="24466A")
+            sheet.page_setup.orientation = sheet.ORIENTATION_LANDSCAPE
+            sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+            sheet.page_setup.fitToWidth = 1
+            sheet.page_setup.fitToHeight = 0
+            sheet.sheet_properties.pageSetUpPr.fitToPage = True
+            sheet.print_title_rows = f"{header_row}:{header_row}"
+            if resource_usage is not None:
+                section_row = sheet.max_row + 2
+                sheet.merge_cells(f"A{section_row}:{last_col}{section_row}")
+                section = sheet.cell(section_row, 1, "3. 공정별 투입인원 · 약품 · 장비 사용 내역" if progress
+                                     else "공정별 투입인원 · 약품 · 장비 사용 내역")
+                section.font = Font(bold=True, color="24466A", size=12)
+                usage = {(row["scope"], row["method"]): row for row in resource_usage}
+                groups = sorted({(inspection_scope(row), row.get("method", "")) for row in rows} | usage.keys())
+                table = [("호기 / 공정", "투입인원", "약품 사용", "장비 사용")]
+                for scope, method in groups:
+                    entry = usage.get((scope, method), {})
+                    table.append((f"{scope} / {method}", *(resource_value(entry, key) or "미기록" for key in RESOURCE_FIELDS)))
+                for row_number, values in enumerate(table, section_row + 1):
+                    sheet.row_dimensions[row_number].height = 26 if row_number == section_row + 1 else 42
+                    for (first, last), value in zip((("A", "B"), ("C", "E"), ("F", "H"), ("I", last_col)), values):
+                        cell = sheet[f"{first}{row_number}"]
+                        cell.border = confirmation_border
+                        sheet.merge_cells(f"{first}{row_number}:{last}{row_number}")
+                        cell.value = value
+                        cell.data_type = "s"
+                        cell.alignment = Alignment(vertical="center", wrap_text=True)
+                        if row_number == section_row + 1:
+                            cell.font = Font(bold=True, color="FFFFFF")
+                            cell.fill = PatternFill("solid", fgColor="24466A")
+            sheet.print_area = f"A1:{last_col}{sheet.max_row}"
+            sheet.print_options.horizontalCentered = True
     book.save(path)
+
+
+RESOURCE_FIELDS = ("personnel", "chemicals", "equipment")
+CHEMICAL_CATEGORIES = {
+    "MT": ("백색페인트", "흑색자분", "형광자분"),
+    "PT": ("세척제", "침투제", "현상제", "형광침투제"),
+}
+EQUIPMENT_CATEGORIES = {
+    "ECT": ("와전류탐상기",),
+    "UT": ("초음파탐상기",),
+    "PAUT": ("PAUT 탐상기", "스캐너"),
+    "MT": ("요크", "자외선등", "자외선 강도계"),
+    "PT": ("자외선등", "자외선 강도계", "조도계"),
+}
+
+
+def resource_value(entry, key):
+    text = entry.get(key, "")
+    if key == "personnel":
+        people = entry.get("personnel_items", ())
+        if people:
+            regular = sum(Decimal(person["hours"]) for person in people)
+            overtime = sum(Decimal(person.get("ot_hours") or "0") for person in people)
+            details = ", ".join(
+                f"{person['name']} {person.get('worktime') or (person['hours'] + '시간')}" +
+                (f" + OT {person['ot_hours']}시간" if person.get("ot_hours") else "")
+                for person in people
+            )
+            total = format(round(regular + overtime, 2).normalize(), "f")
+            overtime_note = f" · OT {format(overtime.normalize(), 'f')}인시 포함" if overtime else ""
+            return ", ".join(filter(None, (f"{len(people)}명 · {total}인시{overtime_note} ({details})", text)))
+    if key == "chemicals":
+        items = [f"{name} {item['quantity']} {item['unit']}"
+                 for name, item in entry.get("chemical_items", {}).items()]
+        return ", ".join(filter(None, (*items, text)))
+    if key == "equipment":
+        items = []
+        for name, item in entry.get("equipment_items", {}).items():
+            usage = f"{name} {item['count']}대"
+            if item.get("hours"):
+                usage += f" ({item['hours']}시간)"
+            items.append(usage)
+        return ", ".join(filter(None, (*items, text)))
+    return text
+
+
+def personnel_work_hours(worktime, overtime):
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})\s*~\s*(익일\s*)?(\d{1,2}):(\d{2})", worktime)
+    if match is None:
+        return Decimal(worktime or "0"), ""
+    start_hour, start_minute, end_hour, end_minute = (int(match[index]) for index in (1, 2, 4, 5))
+    if start_hour > 23 or end_hour > 24 or max(start_minute, end_minute) > 59 or (end_hour == 24 and end_minute):
+        raise ValueError("잘못된 작업시간 범위입니다.")
+    start = 60 * start_hour + start_minute
+    end = 60 * end_hour + end_minute
+    if match[3] or end < start:
+        end += 24 * 60
+    if not 0 < end - start <= 24 * 60:
+        raise ValueError("잘못된 작업시간 범위입니다.")
+    return Decimal(end - start) / 60 - overtime, worktime
+
+
+def resource_processes(design, rows, saved):
+    groups = dict.fromkeys(
+        (scope, item["method"])
+        for scope, section in (design or {}).get("sections", {}).items()
+        for item in section.get("items", ()) if item.get("method")
+    )
+    for row in (*rows, *saved):
+        scope, method = inspection_scope(row), row.get("method")
+        if scope and method:
+            groups.setdefault((scope, method))
+    return list(groups)
+
+
+def edit_resource_usage(parent, usage_path, rows, *, design=None, worker_names=(), worktimes=(), selected_group=None, on_saved=None):
+    try:
+        saved = read_rows(usage_path)
+    except (OSError, ValueError) as error:
+        messagebox.showerror("투입·사용 내역", str(error), parent=parent)
+        return
+    groups = resource_processes(design, rows, saved)
+    if not groups:
+        messagebox.showinfo("투입·사용 내역", "선택할 설계 공정이나 저장된 검사 내역이 없습니다.", parent=parent)
+        return
+    dialog = Toplevel(parent)
+    dialog.title("공정별 투입·사용 내역")
+    dialog.transient(parent)
+    dialog.grab_set()
+    form = ttk.Frame(dialog, padding=12)
+    form.pack(fill="both", expand=True)
+    selector = ttk.Combobox(form, state="readonly", values=[f"{scope} / {method}" for scope, method in groups])
+    selector.grid(row=0, column=1, sticky="ew")
+    ttk.Label(form, text="호기 / 검사공정").grid(row=0, column=0, sticky="w")
+    fields = {key: StringVar(dialog) for key in RESOURCE_FIELDS}
+    for index, (key, label) in enumerate(zip(RESOURCE_FIELDS, ("투입인원 메모", "기타 약품 · 사용량 · 단위", "기타 장비 · 대수 또는 사용시간")), 1):
+        ttk.Label(form, text=label).grid(row=index, column=0, sticky="w", padx=(0, 8), pady=4)
+        ttk.Entry(form, textvariable=fields[key], width=48).grid(row=index, column=1, sticky="ew")
+    chemical_panel = ttk.LabelFrame(form, text="분류별 약품 사용량", padding=6)
+    chemical_panel.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    chemical_fields = {}
+    equipment_panel = ttk.LabelFrame(form, text="공정별 장비 사용", padding=6)
+    equipment_panel.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    equipment_fields = {}
+    personnel_panel = ttk.LabelFrame(form, text="작업자별 투입시간", padding=6)
+    personnel_panel.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+    chemical_panel.grid_configure(row=5)
+    equipment_panel.grid_configure(row=6)
+    personnel_fields = []
+
+    def add_person(person=None):
+        person = person or {}
+        name = StringVar(dialog, value=person.get("name", ""))
+        hours = StringVar(dialog, value=person.get("worktime") or person.get("hours", ""))
+        overtime = StringVar(dialog, value=person.get("ot_hours", ""))
+        personnel_fields.append((name, hours, overtime))
+        row_number = len(personnel_fields)
+        ttk.Combobox(personnel_panel, textvariable=name, values=("", *worker_names), width=24).grid(row=row_number, column=0, padx=4, pady=2)
+        ttk.Combobox(personnel_panel, textvariable=hours, values=("", *worktimes), width=20).grid(row=row_number, column=1, padx=4, pady=2)
+        ttk.Entry(personnel_panel, textvariable=overtime, width=12).grid(row=row_number, column=2, padx=4, pady=2)
+
+    def load(_event=None):
+        scope, method = groups[selector.current()]
+        entry = next((item for item in saved if (item["scope"], item["method"]) == (scope, method)), {})
+        for key, variable in fields.items():
+            variable.set(entry.get(key, ""))
+        for widget in personnel_panel.winfo_children():
+            widget.destroy()
+        personnel_fields.clear()
+        ttk.Label(personnel_panel, text="작업자").grid(row=0, column=0, sticky="w", padx=4)
+        ttk.Label(personnel_panel, text="작업시간").grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Label(personnel_panel, text="OT (시간)").grid(row=0, column=2, sticky="w", padx=4)
+        ttk.Button(personnel_panel, text="작업자 추가", command=add_person).grid(row=0, column=3, padx=4)
+        for person in entry.get("personnel_items") or [{}]:
+            add_person(person)
+        load_items(chemical_panel, chemical_fields, CHEMICAL_CATEGORIES.get(method, ()),
+                   entry.get("chemical_items", {}), ("약품", "사용량", "단위 (예: 캔, L)"), ("quantity", "unit"))
+        load_items(equipment_panel, equipment_fields, EQUIPMENT_CATEGORIES.get(method, ()),
+                   entry.get("equipment_items", {}), ("장비", "대수", "사용시간 (시간)"), ("count", "hours"))
+
+    def load_items(panel, variables, categories, saved_items, headers, keys):
+        for widget in panel.winfo_children():
+            widget.destroy()
+        variables.clear()
+        names = dict.fromkeys((*categories, *saved_items))
+        if not names:
+            panel.grid_remove()
+            return
+        panel.grid()
+        for column, label in enumerate(headers):
+            ttk.Label(panel, text=label).grid(row=0, column=column, sticky="w", padx=4)
+        for index, name in enumerate(names, 1):
+            item = saved_items.get(name, {})
+            values = tuple(StringVar(dialog, value=item.get(key, "")) for key in keys)
+            variables[name] = values
+            ttk.Label(panel, text=name).grid(row=index, column=0, sticky="w", padx=4)
+            for column, value in enumerate(values, 1):
+                ttk.Entry(panel, textvariable=value, width=16).grid(row=index, column=column, padx=4, pady=2)
+
+    def save():
+        scope, method = groups[selector.current()]
+        entry = {key: variable.get().strip() for key, variable in fields.items()}
+        people = []
+        names = set()
+        for name_var, hours_var, overtime_var in personnel_fields:
+            name, hours, overtime = (var.get().strip() for var in (name_var, hours_var, overtime_var))
+            if not name and not hours and not overtime:
+                continue
+            try:
+                overtime_amount = Decimal(overtime or "0")
+                regular_amount, worktime = personnel_work_hours(hours, overtime_amount)
+                amounts = (regular_amount, overtime_amount)
+                if not name or any(not amount.is_finite() or amount < 0 for amount in amounts) or not sum(amounts):
+                    raise ValueError
+            except (InvalidOperation, ValueError):
+                messagebox.showwarning("작업자별 투입시간", "작업자 이름과 시간대 또는 시간 수를 입력해 주세요. 시간대를 선택한 경우 OT는 그 시간대 안의 시간만 입력해 주세요.", parent=dialog)
+                return
+            if name in names:
+                messagebox.showwarning("작업자별 투입시간", f"{name}의 작업시간을 한 줄로 합쳐 주세요.", parent=dialog)
+                return
+            names.add(name)
+            person = {"name": name, "hours": format(regular_amount.normalize(), "f")}
+            if worktime:
+                person["worktime"] = worktime
+            if amounts[1]:
+                person["ot_hours"] = overtime
+            people.append(person)
+        if people:
+            entry["personnel_items"] = people
+        chemical_items = {}
+        for name, (quantity_var, unit_var) in chemical_fields.items():
+            quantity, unit = quantity_var.get().strip(), unit_var.get().strip()
+            if not quantity and not unit:
+                continue
+            try:
+                amount = Decimal(quantity)
+                if not amount.is_finite() or amount <= 0 or not unit:
+                    raise ValueError
+            except (InvalidOperation, ValueError):
+                messagebox.showwarning("약품 사용량", f"{name}의 사용량은 0보다 큰 숫자로 입력하고 단위를 적어 주세요.", parent=dialog)
+                return
+            chemical_items[name] = {"quantity": quantity, "unit": unit}
+        if chemical_items:
+            entry["chemical_items"] = chemical_items
+        equipment_items = {}
+        for name, (count_var, hours_var) in equipment_fields.items():
+            count, hours = count_var.get().strip(), hours_var.get().strip()
+            if not count and not hours:
+                continue
+            try:
+                count_value = int(count)
+                hours_value = Decimal(hours) if hours else None
+                if count_value <= 0 or (hours_value is not None and (not hours_value.is_finite() or hours_value <= 0)):
+                    raise ValueError
+            except (InvalidOperation, ValueError):
+                messagebox.showwarning("장비 사용", f"{name}의 대수는 양의 정수, 사용시간은 양의 숫자로 입력해 주세요.", parent=dialog)
+                return
+            equipment_items[name] = {"count": count_value, "hours": hours}
+        if equipment_items:
+            entry["equipment_items"] = equipment_items
+        updated = [item for item in saved if (item["scope"], item["method"]) != (scope, method)]
+        if any(entry.values()):
+            updated.append({"scope": scope, "method": method, **entry})
+        try:
+            if read_rows(usage_path) != saved:
+                raise ValueError("다른 창에서 사용 내역을 변경했습니다. 창을 다시 열어 주세요.")
+            save_rows(usage_path, updated)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("투입·사용 내역 저장", str(error), parent=dialog)
+            return
+        dialog.destroy()
+        if on_saved is not None:
+            on_saved((scope, method))
+
+    selector.bind("<<ComboboxSelected>>", load)
+    selector.current(groups.index(selected_group) if selected_group in groups else 0)
+    load()
+    ttk.Button(form, text="선택 공정 저장", command=save).grid(row=7, column=1, sticky="e", pady=(8, 0))
+    ttk.Label(form, text="시간대 선택 시 시작~종료 간격으로 집계하며 OT는 그 시간에 포함됩니다.",
+              wraplength=450).grid(row=7, column=0, sticky="w", pady=(8, 0))
 
 
 def summarize_rows(data_dir, day, current_rows, scope=None):
@@ -360,9 +763,9 @@ def summarize_rows(data_dir, day, current_rows, scope=None):
 
 
 class PowerInspectionLogTab(ttk.Frame):
-    def __init__(self, parent, profile):
+    def __init__(self, parent, profile, *, worker_names=tuple, worktimes=tuple):
         super().__init__(parent)
-        build_power_inspection_log(self, profile)
+        build_power_inspection_log(self, profile, worker_names=worker_names, worktimes=worktimes)
 
 
 class InlineConversion(ttk.LabelFrame):
@@ -528,7 +931,7 @@ class InlineConversion(ttk.LabelFrame):
         return {key: value.get().strip() for key, value in self.fields.items() if value.get().strip()}
 
 
-def build_power_inspection_log(window, profile):
+def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes=tuple):
     date = calendar_date.today().isoformat()
     try:
         catalog = json.loads(catalog_path(profile).read_text(encoding="utf-8"))
@@ -577,6 +980,19 @@ def build_power_inspection_log(window, profile):
         summary.column(key, width=66, minwidth=45, anchor="center")
     summary.pack(fill="both", expand=True)
     ttk.Label(left, text="금일 검사량을 단위별로 집계합니다.").pack(anchor="w", pady=(5, 0))
+    resource_preview = None
+    preview_resource_group = None
+    if profile.profile_id == "sinincheon":
+        usage_panel = ttk.LabelFrame(left, text="공정별 투입·사용 내역", padding=6)
+        usage_panel.pack(fill="x", pady=(8, 0))
+        resource_preview = StringVar(window)
+        usage_label = ttk.Label(usage_panel, textvariable=resource_preview, justify="left")
+        usage_label.pack(fill="x")
+        usage_label.bind("<Configure>", lambda event: usage_label.configure(wraplength=max(1, event.width)))
+        ttk.Button(usage_panel, text="투입·사용 내역 입력", command=lambda: edit_resource_usage(
+            window, usage_path(), rows, design=design, selected_group=active_resource_group(),
+            worker_names=tuple(worker_names()), worktimes=tuple(worktimes()), on_saved=refresh_resource_preview
+        )).pack(anchor="w", pady=(5, 0))
     variables = {key: StringVar(window) for key, _ in FIELDS}
     review_basis, review_factor, review_evidence, review_message = (StringVar(window) for _ in range(4))
     conversion = {}
@@ -730,6 +1146,7 @@ def build_power_inspection_log(window, profile):
             ])
         status.set(f"{date} · 저장된 검사 {len(rows)}건")
         refresh_summary()
+        refresh_resource_preview()
 
     def refresh_summary(_event=None):
         for item in summary.get_children():
@@ -766,6 +1183,7 @@ def build_power_inspection_log(window, profile):
 
     def load_selection(_event):
         nonlocal updating_fields, inline_error, suggested_location
+        refresh_resource_preview()
         if tree.selection():
             row = rows[int(tree.selection()[0])]
             updating_fields = True
@@ -1093,6 +1511,42 @@ def build_power_inspection_log(window, profile):
             del next_rows[int(tree.selection()[0])]
             commit(next_rows)
 
+    def usage_path():
+        return data_dir / f"power_resource_usage_{date}.json"
+
+    def active_resource_group():
+        selection = tree.selection()
+        if selection:
+            row = rows[int(selection[0])]
+            return inspection_scope(row), row.get("method", "")
+        if preview_resource_group is not None:
+            return preview_resource_group
+        if not rows:
+            return None
+        row = rows[0]
+        return inspection_scope(row), row.get("method", "")
+
+    def refresh_resource_preview(saved_group=None):
+        nonlocal preview_resource_group
+        if resource_preview is None:
+            return
+        if saved_group is not None:
+            preview_resource_group = saved_group
+        group = saved_group or active_resource_group()
+        if group is None:
+            resource_preview.set("투입·사용 내역 입력에서 설계 공정을 선택할 수 있습니다.")
+            return
+        try:
+            usage = read_rows(usage_path())
+        except (OSError, ValueError) as error:
+            resource_preview.set(f"사용 내역 조회 오류: {error}")
+            return
+        entry = next((row for row in usage if (row["scope"], row["method"]) == group), {})
+        lines = [" / ".join(group)]
+        for key, label in zip(RESOURCE_FIELDS, ("투입인원", "약품 사용", "장비 사용")):
+            lines.append(f"{label}  {resource_value(entry, key) or '미기록'}")
+        resource_preview.set("\n".join(lines))
+
     def export():
         if not rows:
             messagebox.showinfo("검사일보", "저장된 검사 내역이 없습니다.", parent=window)
@@ -1103,7 +1557,9 @@ def build_power_inspection_log(window, profile):
         )
         if target:
             try:
-                export_rows(target, profile.display_name, date, rows)
+                resources = read_rows(usage_path()) if profile.profile_id == "sinincheon" else None
+                export_rows(target, profile.display_name, date, rows, design=design, data_dir=data_dir,
+                            resource_usage=resources)
             except (ImportError, OSError, ValueError) as error:
                 messagebox.showerror("엑셀 출력 오류", str(error), parent=window)
             else:
@@ -1112,7 +1568,7 @@ def build_power_inspection_log(window, profile):
     tree.bind("<<TreeviewSelect>>", load_selection)
 
     def change_date(_event=None):
-        nonlocal date, path
+        nonlocal date, path, preview_resource_group
         next_date = date_entry.get_date().isoformat()
         if next_date == date:
             return
@@ -1132,6 +1588,7 @@ def build_power_inspection_log(window, profile):
             messagebox.showerror("검사일보 조회 오류", str(error), parent=window)
             return
         date, path = next_date, next_path
+        preview_resource_group = None
         rows[:] = next_rows
         refresh()
         reset()

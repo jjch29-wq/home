@@ -1424,7 +1424,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         profile = self.site_profile
         if profile.site_type == "annual_contract" and catalog_path(profile).is_file():
-            self.tab_daily_work_log = PowerInspectionLogTab(page, profile)
+            self.tab_daily_work_log = PowerInspectionLogTab(
+                page, profile, worker_names=lambda: self.users, worktimes=lambda: self.worktimes,
+            )
         else:
             self.tab_daily_work_log = DailyWorkLogTab(page, main_app=self)
         self.tab_daily_work_log.main_app = self
