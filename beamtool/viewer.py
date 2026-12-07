@@ -33,6 +33,8 @@ OLYMPUS_PROBES = {
     "10CCEV35-A15": (10.0, 32, .25, 7.0),
     "5L32-A31": (5.0, 32, .60, 10.0),
 }
+# Element width used by the BeamTool 8 probe configuration.
+BEAMTOOL_ELEMENT_WIDTHS = {"5L32-A31": 0.60}
 WEDGE_DIMENSIONS = {
     "SA2-N55S": (69.0, 43.0, 30.0), "SA1-N60S": (30.0, 16.0, 30.0),
     "SA2-N60L": (79.0, 50.0, 30.0),
@@ -42,7 +44,7 @@ WEDGE_DIMENSIONS = {
     "SA11-N55S": (41.0, 29.0, 23.0), "SA12-N55S": (73.0, 45.0, 23.0),
     "SA10-N55S": (23.0, 14.0, 23.0), "SA15-N60S": (18.0, 12.0, 22.0),
     "SA31-N55S": (49.0, 32.0, 30.0), "SA31-N60L": (39.0, 31.0, 30.0),
-    "SA31-0L": (40.0, 20.0, 30.0),
+    "SA31-0L": (40.0, 20.0, 30.0), "SA31-N55S-IHC": (48.58, 32.26, 40.0),
 }
 WEDGE_SPEC_URLS = {
     "SA2-N55S": "https://ims.evidentscientific.com/en/products/u8720096/u8720096",
@@ -53,6 +55,11 @@ WEDGE_CATALOG_URL = "https://ims.evidentscientific.com/en/probes/wedges"
 SA2_N60L_5L64 = {
     "velocity": 2.33, "angle": 20.0, "wedge_length": 78.14, "wedge_height": 50.0,
     "wedge_width": 35.0, "wedge_x": 64.49, "wedge_xt": 13.65, "wedge_z": 31.4,
+}
+# BeamTool 8 wedge export, SA31-N55S-IHC.
+SA31_N55S_IHC = {
+    "velocity": 2.33, "angle": 36.1,
+    "wedge_x": 42.6, "wedge_xt": 5.98, "wedge_z": 16.0,
 }
 PROBE_WEDGE_PRESETS = {
     f"Olympus {probe} + {wedge}": (probe, wedge)
@@ -431,8 +438,29 @@ class Beamset:
     use_refraction: bool = True
     reverse_elements: bool | None = None
     ut_skip: float = 1.0
+    beam_count: int | None = None
+    zone_name: str = ""
+    focus_length: float = 0.0
+    gate_start: float = 0.0
+    gate_length: float = 0.0
+    gate2_length: float = 0.0
+    pa_display_skip: float = 1.0
+    pa_crop_mode: str = "skip"
+    pa_crop_limit: float = 50.0
+    spread_drop_db: float = -6.0
+    focus_mode: str = "half_path"
+
+    def angle_interval(self):
+        if self.beam_count is not None and self.beam_count > 1:
+            return (self.stop - self.start) / (self.beam_count - 1)
+        return self.step
 
     def angles(self):
+        if self.beam_count is not None:
+            if self.beam_count == 1:
+                return [self.start]
+            interval = self.angle_interval()
+            return [self.start + index * interval for index in range(self.beam_count - 1)] + [self.stop]
         count = floor((self.stop - self.start) / self.step + 1e-9) + 1
         return [self.start + index * self.step for index in range(count)]
 
@@ -443,6 +471,141 @@ class PaRayPath(list):
         self.beamset_index = beamset_index
         self.angle = angle
         self.first_face = first_face
+
+
+def pa_unfocused_estimate(active, passive, frequency, velocity, drop_db):
+    """Homogeneous-medium rectangular aperture estimate, without wedge or steering."""
+    wavelength = velocity / frequency
+    short, long = sorted((active, passive))
+    factors = (0.99, 0.99, 0.99, 0.99, 1.00, 1.01, 1.04, 1.09, 1.15, 1.25, 1.37)
+    position = min(10.0, 10 * short / long)
+    index = min(9, int(position))
+    factor = factors[index] + (position - index) * (factors[index + 1] - factors[index])
+    near_field = factor * long ** 2 / (4 * wavelength)
+    target = 10 ** (drop_db / 20)
+    lo, hi = 0.0, pi
+    for _ in range(32):
+        middle = (lo + hi) / 2
+        if sin(middle) / middle > target:
+            lo = middle
+        else:
+            hi = middle
+    ratio = (lo + hi) * wavelength / (2 * pi * active)
+    return near_field, degrees(asin(ratio)) if ratio <= 1 else None
+
+
+def pa_refracted_aperture(active, wedge_angle, refracted_angle, wedge_speed, part_speed):
+    """Project a parallel incident bundle across a flat refracting interface."""
+    theta = radians(refracted_angle)
+    sine = wedge_speed / part_speed * sin(theta)
+    if abs(sine) >= 1:
+        return None
+    alpha = asin(sine)
+    projected = active * cos(alpha - radians(wedge_angle)) * cos(theta) / cos(alpha)
+    return projected if projected > 0 else None
+
+
+def pa_display_path(path, beamset, velocity):
+    if beamset.pa_crop_mode == "skip":
+        return path[:3] if beamset.pa_display_skip == 0.5 else path
+    remaining = beamset.pa_crop_limit
+    if beamset.pa_crop_mode == "time":
+        remaining *= velocity
+    points = path[:2]
+    for start, end in zip(path[1:], path[2:]):
+        length = hypot(end[0] - start[0], end[1] - start[1])
+        if length > remaining:
+            fraction = remaining / length
+            points.append(tuple(a + fraction * (b - a) for a, b in zip(start, end)))
+            break
+        points.append(end)
+        remaining -= length
+    return points
+
+
+def pa_gate_ranges(beamset):
+    first_end = beamset.gate_start + beamset.gate_length
+    return [(start, end, color) for start, end, color in (
+        (beamset.gate_start, first_end, "#00836b"),
+        (first_end, first_end + beamset.gate2_length, "#e38a28"),
+    ) if end > start]
+
+
+def pa_flat_focus_law(sources, target, interface_y, contact, wedge_speed, part_speed):
+    """Find refracted paths and relative transmit delays for a flat interface."""
+    if target[1] <= interface_y or not sources or any(y >= interface_y for _, y in sources):
+        return []
+    paths = []
+    for sx, sy in sources:
+        tx, ty = target
+        wedge_depth, part_depth = interface_y - sy, ty - interface_y
+        lo, hi = sorted((sx, tx))
+        for _ in range(40):
+            x = (lo + hi) / 2
+            derivative = ((x - sx) / (wedge_speed * hypot(x - sx, wedge_depth))
+                          + (x - tx) / (part_speed * hypot(x - tx, part_depth)))
+            if derivative < 0:
+                lo = x
+            else:
+                hi = x
+        x = (lo + hi) / 2
+        if not contact[0] <= x <= contact[1]:
+            return []
+        travel = hypot(x - sx, wedge_depth) / wedge_speed + hypot(x - tx, part_depth) / part_speed
+        paths.append(((sx, sy), (x, interface_y), target, travel))
+    latest = max(travel for *_, travel in paths)
+    return [(source, crossing, target, latest - travel) for source, crossing, target, travel in paths]
+
+
+def pa_focus_distance(path, beamset, flat_top):
+    if beamset.focus_length <= 0:
+        return None
+    if beamset.focus_mode == "half_path":
+        return beamset.focus_length
+    if not flat_top or len(path) < 3:
+        return None
+    entry, end = path[1:3]
+    depth = end[1] - entry[1]
+    if depth <= 0:
+        return None
+    first_length = hypot(end[0] - entry[0], depth)
+    target = beamset.focus_length
+    if beamset.focus_mode == "reflected_depth":
+        if not 0 < target < depth:
+            return None
+        target = 2 * depth - target
+    if target < depth:
+        return target / depth * first_length
+    if (beamset.focus_mode == "true_depth" or len(path) < 4
+            or path.first_face != "bottom"):
+        return None
+    reflected_end = path[3]
+    rise = end[1] - reflected_end[1]
+    if not 0 <= target - depth <= rise or rise <= 0:
+        return None
+    return first_length + (target - depth) / rise * hypot(reflected_end[0] - end[0], rise)
+
+
+def pa_sound_path_interval(path, start_distance, end_distance):
+    """Return the portion of the specimen path inside the requested interval."""
+    points = []
+    distance = 0.0
+    for start, end in zip(path[1:], path[2:]):
+        length = hypot(end[0] - start[0], end[1] - start[1])
+        if not length:
+            continue
+        low = max(distance, start_distance)
+        high = min(distance + length, end_distance)
+        if low <= high:
+            for position in (low, high):
+                fraction = (position - distance) / length
+                point = tuple(a + fraction * (b - a) for a, b in zip(start, end))
+                if not points or point != points[-1]:
+                    points.append(point)
+        distance += length
+        if distance >= end_distance:
+            break
+    return points
 
 
 class UtRayPath(list):
@@ -1287,7 +1450,14 @@ def beamtool_workspace_project(path: Path) -> dict:
             aperture = clamp(read_int(bs_elem, "ApertureElements", hardware["elements"]),
                              1, hardware["elements"] - first_el + 1)
             beamsets.append(asdict(Beamset(start=start, stop=stop, step=step,
-                                           first_element=first_el, aperture=aperture)))
+                                           first_element=first_el, aperture=aperture,
+                                           beam_count=clamp(num_beams, 1, 801)
+                                           if stop > start and (bs_elem.get("NumBeams") or beam_angles) else None,
+                                           zone_name=bs_elem.get("ZoneName", "")[:120],
+                                           focus_length=clamp(read_float(bs_elem, "FocusLength", 0.0), 0.0, 1000000.0),
+                                           gate_start=clamp(read_float(bs_elem, "GateStart", 0.0), 0.0, 1000000.0),
+                                           gate_length=clamp(read_float(bs_elem, "GateLength", 0.0), 0.0, 1000000.0),
+                                           gate2_length=clamp(read_float(bs_elem, "Gate2Length", 0.0), 0.0, 1000000.0))))
             if not focus_note:
                 fl = read_float(bs_elem, "FocusLength", 0.0)
                 gs = read_float(bs_elem, "GateStart", 0.0)
@@ -1382,6 +1552,7 @@ class Viewer:
         self.measured_echoes = {}
         self.next_measured_echo = 1
         self.angle_readouts = {}
+        self.focus_law_previews = {}
         self.piece_outline = None
         self.piece_outline_id = None
         self.manual_cap_draft = None
@@ -1430,8 +1601,17 @@ class Viewer:
         probe_button = ttk.Menubutton(header, text="탐촉자 추가")
         probe_menu = tk.Menu(probe_button, tearoff=False)
         for label in PROBE_KINDS:
-            command = self.choose_ut_probe if label == "일반 UT" else lambda kind=label: self.add_probe_type(kind)
-            probe_menu.add_command(label=label, command=command)
+            if label in ("PA", "듀얼 PA"):
+                side_menu = tk.Menu(probe_menu, tearoff=False)
+                for side_label, side in (("좌측 상면", -1), ("우측 상면", 1)):
+                    side_menu.add_command(
+                        label=side_label,
+                        command=lambda kind=label, placement=side: self.add_probe_type(kind, placement_side=placement),
+                    )
+                probe_menu.add_cascade(label=label, menu=side_menu)
+            else:
+                command = self.choose_ut_probe if label == "일반 UT" else lambda kind=label: self.add_probe_type(kind)
+                probe_menu.add_command(label=label, command=command)
         probe_button.configure(menu=probe_menu)
         probe_button.pack(side="left", padx=(4, 0))
         ttk.Checkbutton(header, text="탐촉자 표시", variable=self.show_probes, command=self.draw).pack(side="left", padx=4)
@@ -1528,7 +1708,8 @@ class Viewer:
         self.editing_beamset = None
         self.transducer_catalog = {
             f"Olympus / Evident · {name}": dict(zip(TRANSDUCER_COLUMNS,
-                map(str, ("Olympus / Evident", name, frequency, elements, pitch, "", passive_width))))
+                map(str, ("Olympus / Evident", name, frequency, elements, pitch,
+                          BEAMTOOL_ELEMENT_WIDTHS.get(name, ""), passive_width))))
             for name, (frequency, elements, pitch, passive_width) in OLYMPUS_PROBES.items()
         }
         for model in ZETEC_PRESETS:
@@ -2744,12 +2925,15 @@ class Viewer:
         self.measured_echoes.clear()
         self.next_measured_echo = 1
         self.angle_readouts.clear()
+        self.focus_law_previews.clear()
         self.side_placement = None
         self.editing_beamset = None
         self.next_probe = 1
 
     def add_probe(self, kind, position, role="", saved=None, *, mwb_angle=None, tks=False,
                   catalog_probe=None, serial_number="", placement_side=None):
+        if not self.probes and saved is None:
+            self.next_probe = 1
         index = self.next_probe
         self.next_probe += 1
         label = saved["label"] if saved else f"{kind} {role or index}"
@@ -2840,6 +3024,7 @@ class Viewer:
             for record_key in records:
                 del self.measured_echoes[record_key]
             self.angle_readouts.pop(id(hardware), None)
+            self.focus_law_previews.pop(id(hardware), None)
             card.destroy()
             self.draw()
 
@@ -2927,6 +3112,8 @@ class Viewer:
                     ttk.Label(beam_panel, text=f"S/N {hardware['serial_number']}").pack(anchor="w")
                 for index, beamset in enumerate(beamsets):
                     caption = f"빔셋 {index + 1} · {beamset.start:g}°–{beamset.stop:g}° · 소자 {beamset.first_element}"
+                    if beamset.zone_name:
+                        caption += f" · {beamset.zone_name}"
                     if kind == "일반 UT":
                         path_label = "직사빔" if self.direct_only else f"{beamset.ut_skip:g}스킵"
                         caption = f"굴절각 {beamset.start:g}° · {path_label}"
@@ -2940,6 +3127,28 @@ class Viewer:
                                command=lambda: self.configure_beamset(beamsets, len(beamsets), refresh, hardware)).pack(fill="x")
 
             refresh()
+
+    def export_focus_law_preview(self, probe_id):
+        self.draw()
+        rows = self.focus_law_previews.get(probe_id)
+        if not rows:
+            messagebox.showinfo("집속 지연 CSV", "집속 지연을 산출할 수 있는 확인 빔을 먼저 선택하세요.",
+                                parent=self.root)
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title="검토용 집속 지연 저장", initialfile="focus-delay-review.csv",
+            defaultextension=".csv", filetypes=(("CSV", "*.csv"),),
+        )
+        if not filename:
+            return
+        try:
+            with open(filename, "w", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("beamset", "angle_deg", "element", "source_x_mm", "source_y_mm",
+                                 "entry_x_mm", "entry_y_mm", "focus_x_mm", "focus_y_mm", "tx_delay_us"))
+                writer.writerows(rows)
+        except OSError as error:
+            messagebox.showerror("집속 지연 저장", str(error), parent=self.root)
 
     def add_angle_check(self, card, hardware, beamsets):
         probe_id = id(hardware)
@@ -2956,6 +3165,8 @@ class Viewer:
         slider.pack(fill="x")
         readout = ttk.Label(panel, wraplength=240, justify="left")
         self.angle_readouts[probe_id] = readout
+        ttk.Button(panel, text="집속 지연 CSV…",
+                   command=lambda: self.export_focus_law_preview(probe_id)).pack(anchor="w", pady=(3, 0))
 
         def angles():
             index = picker.current()
@@ -2995,7 +3206,8 @@ class Viewer:
             previous_index = picker.current()
             picker.configure(values=tuple(f"빔셋 {i + 1}" for i in range(len(beamsets))))
             if beamsets:
-                picker.current(min(max(0, previous_index), len(beamsets) - 1))
+                desired_index = selection[0] if selection else previous_index
+                picker.current(min(max(0, desired_index), len(beamsets) - 1))
             else:
                 picker.set("")
             if len(beamsets) > 1:
@@ -3006,6 +3218,8 @@ class Viewer:
                 self.angle_checks.pop(probe_id, None)
                 angle_text.set("")
                 readout.pack_forget()
+            elif selection:
+                angle_text.set(f"{selection[1]:g}")
             entry.configure(state="normal" if beamsets else "disabled")
             configure_slider()
 
@@ -3201,16 +3415,19 @@ class Viewer:
             coordinate_mode.set(False)
             values = {"wedge_part": wedge, "wedge_width": width,
                       "wedge_length": length, "wedge_height": height}
-            use_catalog_geometry = selection == ("5L64-A2", "SA2-N60L")
-            if use_catalog_geometry:
-                values.update(SA2_N60L_5L64)
+            catalog_geometry = {
+                ("5L64-A2", "SA2-N60L"): SA2_N60L_5L64,
+                ("5L32-A31", "SA31-N55S-IHC"): SA31_N55S_IHC,
+            }.get(selection)
+            if catalog_geometry:
+                values.update(catalog_geometry)
             elif wedge == "SA2-N60L":
                 values.update(angle="", velocity="")
             elif wedge.startswith("SA31-"):
                 values.update(angle=0.0 if wedge == "SA31-0L" else "", velocity="")
             for key, value in values.items():
                 fields[key].set(str(value))
-            if use_catalog_geometry:
+            if catalog_geometry:
                 coordinate_mode.set(True)
 
         def choose_preset(_event):
@@ -3443,9 +3660,35 @@ class Viewer:
         if not single:
             preview.grid(row=8, columnspan=2, sticky="ew", pady=(4, 0))
 
+        count_mode = tk.BooleanVar(value=not single and current.beam_count is not None)
+        count_value = tk.StringVar(value=str(current.beam_count or len(current.angles())))
+        count_box = ttk.Checkbutton(form, text="빔 개수 직접 지정", variable=count_mode,
+                                   command=lambda: change_mode())
+        count_entry = ttk.Entry(form, textvariable=count_value, width=9)
+        count_entry.bind("<KeyRelease>", lambda event: redraw(event))
+        zone = tk.StringVar(value=current.zone_name)
+        pa_display_skip = tk.StringVar(value=f"{current.pa_display_skip:g}")
+        crop_modes = {"스킵": "skip", "음로 거리 (mm)": "distance", "음로 시간 (µs)": "time"}
+        crop_mode = tk.StringVar(value=next(label for label, key in crop_modes.items() if key == current.pa_crop_mode))
+        crop_limit = tk.StringVar(value=f"{current.pa_crop_limit:g}")
+        highlight = tk.StringVar(value="")
+        recorded_fields = {
+            key: tk.StringVar(value=f"{getattr(current, key):g}")
+            for key in ("focus_length", "gate_start", "gate_length", "gate2_length")
+        }
+        spread_drop = tk.StringVar(value=f"{current.spread_drop_db:g}")
+        focus_modes = {"빔 음로 (Half Path)": "half_path", "수직 깊이 (True Depth)": "true_depth",
+                       "펼친 깊이 (저면 반사 포함)": "unfolded_depth", "저면 반사 후 실제 깊이": "reflected_depth"}
+        focus_mode = tk.StringVar(value=next(label for label, key in focus_modes.items() if key == current.focus_mode))
+        acoustic_summary = ttk.Label(form, wraplength=330)
+
         def read_values():
-            start, stop, step = (float(field.get()) for field in fields[:3])
+            start, stop = (float(field.get()) for field in fields[:2])
+            step = current.step if count_mode.get() else float(fields[2].get())
             first, aperture = (int(field.get()) for field in fields[3:5])
+            beam_count = int(count_value.get()) if count_mode.get() else None
+            if beam_count is not None and not (1 <= beam_count <= 801 and (beam_count == 1 or start < stop)):
+                raise ValueError
             if single:
                 stop, step, first, aperture = start, 1.0, 1, 1
             entry_offset = float(fields[5].get())
@@ -3453,8 +3696,39 @@ class Viewer:
                     and first >= 1 and aperture >= 1 and first + aperture - 1 <= count
                     and -22 <= entry_offset <= 0):
                 raise ValueError
+            recorded = {key: float(value.get()) for key, value in recorded_fields.items()}
+            if len(zone.get().strip()) > 120 or any(not 0 <= value <= 1000000 for value in recorded.values()):
+                raise ValueError
+            limit = current.pa_crop_limit if crop_modes[crop_mode.get()] == "skip" else float(crop_limit.get())
+            drop_db = float(spread_drop.get())
+            if not (0 < limit <= 1000000 and -60 <= drop_db <= -0.1):
+                raise ValueError
             return Beamset(start, stop, step, first, aperture, entry_offset, automatic.get(), order_choices[order.get()],
-                           float(skip.get()) if single else current.ut_skip)
+                           float(skip.get()) if single else current.ut_skip, beam_count, zone.get().strip(),
+                           pa_display_skip=float(pa_display_skip.get()), pa_crop_mode=crop_modes[crop_mode.get()],
+                           pa_crop_limit=limit, spread_drop_db=drop_db, focus_mode=focus_modes[focus_mode.get()],
+                           **recorded)
+
+        def beam_estimate_text(beamset, active):
+            speed = self.beam_speed()
+            wedge_angle = wedge_profile(hardware).angle
+            projected = [pa_refracted_aperture(active, wedge_angle, angle, hardware["velocity"], speed)
+                         for angle in beamset.angles()]
+            estimates = [pa_unfocused_estimate(width, hardware["passive_width"], hardware["frequency"],
+                                               speed, beamset.spread_drop_db)
+                         for width in projected if width is not None]
+            if not estimates:
+                return "비집속 근사 · 굴절 유효 개구 산출 불가"
+            near = [length for length, _ in estimates]
+            spread = [angle for _, angle in estimates if angle is not None]
+            if spread:
+                spread_text = f"{min(spread):.2f}~{max(spread):.2f}°"
+                if len(spread) < len(estimates):
+                    spread_text += " (일부 90° 이내 미도달)"
+            else:
+                spread_text = "90° 이내 미도달"
+            return (f"근거리장 {min(near):.2f}~{max(near):.2f} mm · 확산 반각 {spread_text}\n"
+                    "평면 계면·비집속 유효 개구 근사 (웨지 내 전파거리 미반영)")
 
         def redraw(_event=None):
             preview.delete("all")
@@ -3462,6 +3736,7 @@ class Viewer:
                 beamset = read_values()
             except ValueError:
                 summary.configure(text=f"각도와 소자 범위를 확인하세요. 전체 소자 {count}개")
+                acoustic_summary.configure(text="")
                 return
             beamsets[index:index + 1] = [beamset]
             self.draw()
@@ -3469,7 +3744,11 @@ class Viewer:
             first, aperture = beamset.first_element, beamset.aperture
             last = first + aperture - 1
             used = (aperture - 1) * hardware["pitch"] + hardware["element_width"]
-            summary.configure(text=f"빔 {len(beamset.angles())}개 · 사용 개구 {used:.2f} mm")
+            if not single:
+                acoustic_summary.configure(text=beam_estimate_text(beamset, used))
+            angles = beamset.angles()
+            interval = f" · 간격 {beamset.angle_interval():.4g}°" if count_mode.get() and len(angles) > 1 else ""
+            summary.configure(text=f"빔 {len(angles)}개{interval} · 사용 개구 {used:.2f} mm")
             incline = self.piece_incline()
             left_incline = self.piece_left_incline()
             matching_wave = matches_probe_wave(hardware, self.uses_longitudinal_wave())
@@ -3480,6 +3759,38 @@ class Viewer:
                                    outline=self.filled_butt_outline() or self.piece_outline, left_incline=left_incline,
                                    direct_only=self.direct_only)) if matching_wave else []
             entry_x = [path[1][0] for _, path in rays]
+            if not single and beamset.focus_length > 0:
+                flat_top = not self.piece_outline and not incline and not left_incline
+                velocity = self.beam_speed()
+                visible_foci = 0
+                weld_foci = 0
+                _, groove_angle, root, gap, _, _ = self.weld
+                for _, path in rays:
+                    focus_distance = pa_focus_distance(path, beamset, flat_top)
+                    if focus_distance is not None:
+                        displayed = pa_display_path(path, beamset, velocity)
+                        focus = pa_sound_path_interval(displayed, focus_distance, focus_distance)
+                        if focus:
+                            visible_foci += 1
+                            if flat_top:
+                                x, y = focus[0]
+                                depth = y - path[1][1]
+                                half_width = gap / 2 + max(0, self.thickness.get() - root - depth) * tan(radians(groove_angle))
+                                weld_foci += abs(x) <= half_width and 0 <= depth <= self.thickness.get()
+                status = f"초점 표시 {visible_foci}/{len(angles)}개 빔"
+                if flat_top:
+                    status += f" · 용접부 내부 {weld_foci}개 (공칭)"
+                if beamset.focus_mode == "true_depth":
+                    if not flat_top:
+                        status += " · 평판 직사 구간에서 지원"
+                    elif rays:
+                        max_depth = max(path[2][1] - path[1][1] for _, path in rays)
+                        status += f" · 첫 경계 최대 깊이 {max_depth:.2f} mm"
+                        if beamset.focus_length >= max_depth:
+                            status += " · 목표 깊이 미도달"
+                elif beamset.focus_mode in ("unfolded_depth", "reflected_depth") and not visible_foci:
+                    status += " · 평판, 목표 깊이 및 1스킵 표시 확인"
+                summary.configure(text=summary.cget("text") + "\n" + status)
             if entry_x:
                 position_label.configure(text=f"■ 입사 X {min(entry_x):.2f} ~ {max(entry_x):.2f} mm")
             elif matching_wave:
@@ -3551,6 +3862,9 @@ class Viewer:
                 row=9, columnspan=2, sticky="w")
         def change_mode():
             fields[5].configure(state="disabled" if automatic.get() else "normal")
+            if not single:
+                fields[2].configure(state="disabled" if count_mode.get() else "normal")
+                count_entry.configure(state="normal" if count_mode.get() else "disabled")
             redraw()
 
         ttk.Checkbutton(form, text="음속으로 입사각·입사점 계산", variable=automatic, command=change_mode).grid(
@@ -3567,6 +3881,52 @@ class Viewer:
             ttk.Label(form, text="이 빔셋의 소자 순서").grid(row=11, column=0, sticky="w", pady=(5, 0))
             order_picker.grid(row=11, column=1, sticky="e", pady=(5, 0))
         order_picker.bind("<<ComboboxSelected>>", redraw)
+        if not single:
+            count_box.grid(row=12, column=0, sticky="w", pady=(5, 0))
+            count_entry.grid(row=12, column=1, sticky="e", pady=(5, 0))
+            ttk.Label(form, text="구역명").grid(row=13, column=0, sticky="w")
+            ttk.Entry(form, textvariable=zone, width=16).grid(row=13, column=1, sticky="e")
+            records = ttk.LabelFrame(form, text="초점·게이트 · 확인 빔 단면 표시", padding=6)
+            records.grid(row=14, columnspan=2, sticky="ew", pady=(5, 0))
+            ttk.Label(records, text="초점 기준").grid(row=0, column=0, sticky="w")
+            focus_picker = ttk.Combobox(records, textvariable=focus_mode, values=tuple(focus_modes),
+                                        state="readonly", width=20)
+            focus_picker.grid(row=0, column=1, sticky="e")
+            focus_picker.bind("<<ComboboxSelected>>", redraw)
+            for row, (key, title) in enumerate(zip(recorded_fields, (
+                    "초점값 (mm)", "게이트 시작 (mm)", "게이트 길이 (mm)", "게이트 2 길이 (게이트 1 직후, mm)")), start=1):
+                ttk.Label(records, text=title).grid(row=row, column=0, sticky="w")
+                record_entry = ttk.Entry(records, textvariable=recorded_fields[key], width=9)
+                record_entry.grid(row=row, column=1, padx=6)
+                record_entry.bind("<KeyRelease>", redraw)
+            if kind in ("PA", "듀얼 PA"):
+                ttk.Label(form, text="강조할 빔 번호 (선택)").grid(row=15, column=0, sticky="w")
+                ttk.Entry(form, textvariable=highlight, width=9).grid(row=15, column=1, sticky="e")
+                mode_picker = ttk.Combobox(form, textvariable=crop_mode, values=tuple(crop_modes),
+                                           state="readonly", width=16)
+                mode_picker.grid(row=16, column=0, sticky="w")
+                display_picker = ttk.Combobox(form, textvariable=pa_display_skip, values=("0.5", "1"),
+                                              state="readonly", width=8)
+                limit_entry = ttk.Entry(form, textvariable=crop_limit, width=9)
+                display_picker.bind("<<ComboboxSelected>>", redraw)
+                limit_entry.bind("<KeyRelease>", redraw)
+
+                def change_crop(_event=None):
+                    if crop_modes[crop_mode.get()] == "skip":
+                        limit_entry.grid_remove()
+                        display_picker.grid(row=16, column=1, sticky="e")
+                    else:
+                        display_picker.grid_remove()
+                        limit_entry.grid(row=16, column=1, sticky="e")
+                    redraw()
+
+                mode_picker.bind("<<ComboboxSelected>>", change_crop)
+                change_crop()
+                ttk.Label(form, text="진폭 저하 기준 (dB)").grid(row=17, column=0, sticky="w")
+                drop_entry = ttk.Entry(form, textvariable=spread_drop, width=9)
+                drop_entry.grid(row=17, column=1, sticky="e")
+                drop_entry.bind("<KeyRelease>", redraw)
+                acoustic_summary.grid(row=18, columnspan=2, sticky="w")
         for entry in fields:
             entry.bind("<KeyRelease>", redraw)
         change_mode()
@@ -3581,8 +3941,20 @@ class Viewer:
             try:
                 beamset = read_values()
             except ValueError:
-                messagebox.showerror("입력 확인", f"각도 0~80°, 간격 0.1~80°, 소자 1~{count}번, 입사 위치 오프셋 -22~0 mm 범위로 입력하세요.", parent=dialog)
+                messagebox.showerror("입력 확인", f"각도 0~80°, 간격 0.1~80° 또는 빔 개수 1~801개, 소자 1~{count}번, 입사 위치 오프셋 -22~0 mm 범위로 입력하세요. 빔을 여러 개 지정할 때는 종료각이 시작각보다 커야 합니다. 구역명은 120자까지, 초점·게이트 기록값은 0~1,000,000 mm 범위입니다.", parent=dialog)
                 return
+            if highlight.get().strip():
+                angles = beamset.angles()
+                try:
+                    beam_number = int(highlight.get())
+                    if not 1 <= beam_number <= len(angles):
+                        raise ValueError
+                except ValueError:
+                    messagebox.showerror("빔 번호", f"1~{len(angles)} 사이의 빔 번호를 입력하세요.", parent=dialog)
+                    return
+                probe_id = id(hardware)
+                self.angle_checks.pop(probe_id, None)
+                self.angle_checks[probe_id] = (index, angles[beam_number - 1])
             beamsets[index:index + 1] = [beamset]
             close_with_changes()
 
@@ -3596,10 +3968,10 @@ class Viewer:
             self.draw()
             dialog.destroy()
 
-        ttk.Button(form, text="적용", command=apply).grid(row=12, column=1, pady=(8, 0))
+        ttk.Button(form, text="적용", command=apply).grid(row=19, column=1, pady=(8, 0))
         if existing and not single:
-            ttk.Button(form, text="삭제", command=remove).grid(row=12, column=0, pady=(8, 0))
-        ttk.Button(form, text="취소", command=cancel).grid(row=13, column=1, pady=(4, 0))
+            ttk.Button(form, text="삭제", command=remove).grid(row=19, column=0, pady=(8, 0))
+        ttk.Button(form, text="취소", command=cancel).grid(row=20, column=1, pady=(4, 0))
         dialog.bind("<Return>", lambda _event: apply())
         dialog.bind("<Escape>", lambda _event: cancel())
         dialog.protocol("WM_DELETE_WINDOW", cancel)
@@ -4425,6 +4797,17 @@ class Viewer:
                 number(beam.start, 0, 80)
                 number(beam.stop, beam.start, 80)
                 number(beam.step, .1, 80)
+                require(isinstance(beam.zone_name, str) and len(beam.zone_name) <= 120)
+                for value in (beam.focus_length, beam.gate_start, beam.gate_length, beam.gate2_length):
+                    number(value, 0, 1000000)
+                require(number(beam.pa_display_skip, 0.5, 1.0) in (0.5, 1.0))
+                require(beam.pa_crop_mode in ("skip", "distance", "time"))
+                require(number(beam.pa_crop_limit, 0, 1000000) > 0)
+                number(beam.spread_drop_db, -60, -0.1)
+                require(beam.focus_mode in ("half_path", "true_depth", "unfolded_depth", "reflected_depth"))
+                if beam.beam_count is not None:
+                    integer(beam.beam_count, 1, 801)
+                    require(beam.beam_count == 1 or beam.stop > beam.start)
                 integer(beam.first_element, 1, hardware["elements"])
                 integer(beam.aperture, 1, hardware["elements"] - beam.first_element + 1)
                 number(beam.entry_offset, -22, 0)
@@ -5398,7 +5781,7 @@ class Viewer:
                         def describe(angles):
                             if not angles:
                                 return "통과 없음"
-                            if len(angles) > 1 and isclose(angles[-1] - angles[0], beamset.step * (len(angles) - 1)):
+                            if len(angles) > 1 and isclose(angles[-1] - angles[0], beamset.angle_interval() * (len(angles) - 1)):
                                 return f"{angles[0]:g}°~{angles[-1]:g}°"
                             return ", ".join(f"{angle:g}°" for angle in angles)
 
@@ -5816,7 +6199,7 @@ class Viewer:
     @staticmethod
     def draw_virtual_ascan(canvas, width, height, label, angle, thickness, references, selected, *,
                            select_reference, noise_example=False, edit_measurement=None, measurement=None,
-                           converted_selected=False):
+                           converted_selected=False, gate_depths=()):
         if measurement is not None:
             Viewer.draw_measured_echo(canvas, width, height, label, angle, thickness, references, measurement,
                                       edit_measurement, selected, select_reference, converted_selected)
@@ -5864,6 +6247,11 @@ class Viewer:
         canvas.create_text(x0, y0 - 7, anchor="sw", text="진폭 (%)", fill="#d7e3ee", tags=tags)
         furthest = max((displayed_depth or 0, *(mixed or y for _, y, mixed in references)))
         depth_limit = max(thickness, furthest * 1.05)
+        for start_depth, end_depth, color in gate_depths:
+            start_x = x0 + clamp(start_depth / depth_limit, 0, 1) * (x1 - x0)
+            end_x = x0 + clamp(end_depth / depth_limit, 0, 1) * (x1 - x0)
+            if end_x > start_x:
+                canvas.create_rectangle(start_x, y0, end_x, y1, fill=color, stipple="gray25", width=0, tags=tags)
         for amplitude in (0, 20, 40, 60, 80, 100):
             py = y1 - amplitude / 100 * (y1 - y0)
             canvas.create_line(x0, py, x1, py, fill="#516a82" if amplitude == 80 else "#2b425a",
@@ -5988,6 +6376,9 @@ class Viewer:
         pa_entries = []
         weld_reference_marks = []
         ascan_indications = {}
+        if not report:
+            self.focus_law_previews.clear()
+        ascan_gate_depths = {}
         ascan_measurement_contexts = {}
 
         def select_ascan_reference(probe_id, number, converted=False):
@@ -6161,6 +6552,12 @@ class Viewer:
                             if first_hit is not None:
                                 lines.append("◇ 첫 융합선 교차 · 모드 변환 가능")
                             ascan_indications[id(hardware)] = (label, angle, thickness, ascan_references)
+                            if not incline and not left_incline and end[1] > entry[1]:
+                                depth_per_mm = (end[1] - entry[1]) / distance
+                                ascan_gate_depths[id(hardware)] = [
+                                    (start * depth_per_mm, min(stop, distance) * depth_per_mm, color)
+                                    for start, stop, color in pa_gate_ranges(beamsets[index]) if start < distance
+                                ]
                             if not incline and not left_incline and thickness > 0 and end[1] > entry[1]:
                                 specimen = (self.piece_shape.get(), edge, thickness, self.material.get(),
                                             self.compression.get(), self.shear.get(), tuple(self.weld))
@@ -6171,6 +6568,42 @@ class Viewer:
                             fusion_text = "\n".join(lines)
                         readout.configure(text=f"입사 X {entry[0]:+.2f} mm\n{end_label} X {end[0]:+.2f} mm"
                                                f" · 편도 음로 {distance:.2f} mm\n{fusion_text}")
+                        beamset = beamsets[index]
+                        if beamset.focus_length > 0:
+                            law = []
+                            flat_top = not outline and not incline and not left_incline
+                            focus_distance = pa_focus_distance(focused_ray, beamset, flat_top)
+                            if (flat_top and beamset.use_refraction and wedge.first_element_x is not None
+                                    and focus_distance is not None and focus_distance < distance):
+                                focus = pa_sound_path_interval(focused_ray[:3], focus_distance, focus_distance)
+                                count = hardware["elements"]
+                                reverse = element_order(beamset, hardware["reverse_elements"])
+                                sources = []
+                                for number in range(beamset.first_element, beamset.first_element + beamset.aperture):
+                                    element = count - number if reverse else number - 1
+                                    u, y = wedge.element_point(element, hardware["pitch"])
+                                    sources.append((offset.get() + direction * u, entry[1] + y))
+                                contact = sorted(offset.get() + direction * u for u in (wedge.rear, WEDGE_FRONT))
+                                contact = (max(-edge, contact[0]), min(edge, contact[1]))
+                                if focus:
+                                    law = pa_flat_focus_law(sources, focus[0], entry[1], contact,
+                                                            hardware["velocity"], self.beam_speed())
+                            if law:
+                                max_delay = max(delay for *_, delay in law)
+                                focus_info = f"집속 송신 지연 0~{max_delay:.3f} µs · {len(law)}소자"
+                                self.focus_law_previews[id(hardware)] = [
+                                    (index + 1, f"{angle:.6f}", number,
+                                     *(f"{value:.6f}" for value in (*source, *crossing, *target, delay)))
+                                    for number, (source, crossing, target, delay) in
+                                    enumerate(law, beamset.first_element)
+                                ]
+                            elif focus_distance is None:
+                                focus_info = "초점 미도달 · 평판과 선택한 초점 기준의 깊이를 확인하세요."
+                            elif focus_distance >= distance:
+                                focus_info = "반사 구간 초점 표시 · 송신 지연 산출은 직사 구간에서 지원"
+                            else:
+                                focus_info = "집속 지연 산출 불가 · 평판, 소자 좌표 및 직사 음로 확인"
+                            readout.configure(text=readout.cget("text") + "\n" + focus_info)
                 if show_pa_entries and kind in ("PA", "듀얼 PA") and rays:
                     active = self.editing_beamset
                     if checked_angle is not None:
@@ -6206,8 +6639,28 @@ class Viewer:
                             tags = ("active_beam",)
                         else:
                             beam_color = "#aebaca"
-                    canvas.create_line(*points(*path), fill=beam_color, width=2 if path is focused_ray else 1,
+                    displayed_path = path
+                    if isinstance(path, PaRayPath):
+                        displayed_path = pa_display_path(path, beamsets[path.beamset_index], self.beam_speed())
+                    canvas.create_line(*points(*displayed_path), fill=beam_color, width=2 if path is focused_ray else 1,
                                        tags=(*tags, "section_beam"))
+                    preview_focus = (active and active[0] is beamsets and isinstance(path, PaRayPath)
+                                     and path.beamset_index == active[1])
+                    if path is focused_ray or preview_focus:
+                        beamset = beamsets[path.beamset_index]
+                        if path is focused_ray:
+                            for start, stop, gate_color in pa_gate_ranges(beamset):
+                                gate = pa_sound_path_interval(displayed_path, start, stop)
+                                if len(gate) > 1:
+                                    canvas.create_line(*points(*gate), fill=gate_color, width=4,
+                                                       tags=(*tags, "section_beam"))
+                        focus_distance = pa_focus_distance(path, beamset, not outline and not incline and not left_incline)
+                        if focus_distance is not None:
+                            focus = pa_sound_path_interval(displayed_path, focus_distance, focus_distance)
+                            if focus:
+                                fx, fy = points(focus[0])
+                                canvas.create_oval(fx - 4, fy - 4, fx + 4, fy + 4, fill="#ffe270",
+                                                   outline="#674500", tags=(*tags, "section_beam", "focus_point"))
                     if conventional:
                         entry_x, entry_y = points(path[1])
                         canvas.create_polygon(entry_x - 4, entry_y - 7, entry_x + 4, entry_y - 7,
@@ -6229,6 +6682,7 @@ class Viewer:
         canvas.tag_raise("active_entry")
         canvas.tag_raise("mwb_entry")
         canvas.tag_raise("ut_skip_mark")
+        canvas.tag_raise("focus_point")
         ascan_probe = next((key for key in reversed(self.angle_checks) if key in ascan_indications), None)
         ascan_number = None
         ascan_converted = False
@@ -6344,7 +6798,8 @@ class Viewer:
                                         noise_example=self.show_ascan_noise_example.get(),
                                         edit_measurement=(lambda: self.edit_measured_echo(ascan_probe, context))
                                         if context else None, measurement=measurement,
-                                        converted_selected=ascan_converted)
+                                        converted_selected=ascan_converted,
+                                        gate_depths=ascan_gate_depths.get(ascan_probe, ()))
         return {probe_id: abs(entry[0]) for probe_id, entry, *_ in entry_dimensions}
 
 

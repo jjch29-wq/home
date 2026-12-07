@@ -154,7 +154,8 @@ class BeamToolImportTests(unittest.TestCase):
         self.assertEqual(right["label"], "PA Probe (우측)")
         self.assertEqual(left["label"], "PA Probe (좌측)")
         self.assertTrue(left["hardware"]["use_element_origin"])
-        self.assertEqual(left["beamsets"][0], Beamset(40.0, 70.0, 1.0, first_element=1, aperture=16))
+        self.assertEqual(left["beamsets"][0], Beamset(40.0, 70.0, 1.0, first_element=1, aperture=16,
+                                                    beam_count=31, focus_length=5, gate_start=5, gate_length=5))
 
         specimen = ("평판", 100., 10., "Steel 1020", 5.89, 3.24, project["weld"])
         context = (specimen, -24., 22., 1, 0, 60., (-27., 0.), (-9.7, 10.),
