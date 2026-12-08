@@ -1036,7 +1036,7 @@ class DailyWorkReportManager:
         if c401:
             # The two O/T blocks each span nine columns with matching merge boundaries.
             # Give the company name room for eight Hangul characters at 7.5 pt.
-            for left, right, width in zip('BCDEFGHIJ', 'KLMNOPQRS', (6, 7, 2, 3, 5, 3, 5, 4, 6)):
+            for left, right, width in zip('BCDEFGHIJ', 'KLMNOPQRS', (6, 7, 3.5, 1.5, 5, 3, 5, 4, 6)):
                 slim_widths[left] = slim_widths[right] = width
         body_pixels = 190 / 25.4 * 96
         original_pixels = sum(width * 7 + 5 for width in slim_widths.values())
