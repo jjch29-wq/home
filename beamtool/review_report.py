@@ -165,6 +165,10 @@ def render_review_sheet(data, metadata, diagram, *, ut_entries=None, ut_scan=Non
         visible = hardware["show_wedge"] and probe["enabled"]
         beam_status = (tr("웨지 파형 확인 필요", "Check wedge wave mode") if probe_index in wave_mismatches else
                        tr("표시", "Shown") if visible else tr("숨김", "Hidden"))
+        element_layout = f'{hardware["elements"]} / {fmt(hardware["pitch"])}'
+        if hardware["transducer_part"] == "4DM16X2SM-16X6-A27":
+            element_layout += " · Tx/Rx 16×2"
+            beam_status += " · " + tr("종파 단면 근사", "Approximate longitudinal section")
         probe_name = probe["label"]
         for ko, en in (("듀얼 PA", "Dual PA"), ("일반 UT", "Conventional UT"), ("송신", "Tx"), ("수신", "Rx")):
             probe_name = probe_name.replace(ko, tr(ko, en))
@@ -200,7 +204,7 @@ def render_review_sheet(data, metadata, diagram, *, ut_entries=None, ut_scan=Non
                 aperture, detail, name = "-", tr("스윕 미설정", "Sweep not set"), probe_name
             rows.append((name, hardware["transducer_part"] or tr("미지정", "Not set"),
                          hardware["wedge_part"] or tr("미지정", "Not set"),
-                         fmt(hardware["frequency"]), f'{hardware["elements"]} / {fmt(hardware["pitch"])}',
+                         fmt(hardware["frequency"]), element_layout,
                          aperture, detail, f'{position} · Z {fmt(probe["scan_z"])}',
                          beam_status))
     sweep = f"{fmt(min(a for a, _ in ranges))}-{fmt(max(b for _, b in ranges))}°" if ranges else "-"
@@ -217,7 +221,7 @@ def render_review_sheet(data, metadata, diagram, *, ut_entries=None, ut_scan=Non
                       f'{tr("벽 두께", "Wall thickness")} {fmt(wall)} mm · '
                       f'{tr("축 방향 길이", "Axial length")} {fmt(piece["piece_length"])} mm')
     shape_name = tr(shape, {"평판": "Flat plate", "경사 단면": "Sloped section", "사용자 지정": "Custom",
-                          "파이프": "Pipe",
+                          "파이프": "Pipe", "T형": "T-joint",
                             "직접 그린 외곽선": "Drawn outline"}.get(shape, shape))
     velocity_label = (tr("재질 / 종파 음속", "Material / longitudinal velocity") if longitudinal_wave else
                       tr("재질 / 횡파 음속", "Material / shear velocity"))
@@ -233,6 +237,24 @@ def render_review_sheet(data, metadata, diagram, *, ut_entries=None, ut_scan=Non
     weld_detail = f'{tr("베벨", "Bevel")} {fmt(data["weld"][1])}° · {tr("루트 간격", "Root gap")} {fmt(data["weld"][3])} mm'
     if shape == "파이프":
         weld_detail = f'{tr("원주 맞대기 · 축 방향 단면", "Circumferential butt weld · axial section")} · {weld_detail}'
+    elif shape == "T형":
+        upright, height, center, gap, lh, la, lc, rh, ra, rc = piece["t_dimensions"]
+        basic_rows.append((tr("수직판", "Upright plate"),
+                           f'{fmt(upright)} × {fmt(height)} mm · X {fmt(center)} mm · 90°'))
+        details = [f'{tr("루트 간격", "Root gap")} {fmt(gap)} mm']
+        if piece.get("t_full_penetration", False):
+            details.insert(0, tr("완전용입 형상", "Full penetration (schematic)"))
+        if lh > 0 and la > 0 and rh > 0 and ra > 0:
+            details.insert(0, tr("V 개선 · 양측", "Double bevel"))
+        elif (lh > 0 and la > 0) or (rh > 0 and ra > 0):
+            details.insert(0, tr("일면 개선", "Single bevel"))
+        for label, h, angle, cap in ((tr("왼쪽", "Left"), lh, la, lc), (tr("오른쪽", "Right"), rh, ra, rc)):
+            if h or angle:
+                details.append(f'{label} {fmt(h)} mm / {fmt(90 - angle)}° '
+                               f'{tr("(수평 기준)", "(from horizontal)")}')
+            elif cap:
+                details.append(f'{tr("백 덧살", "Back reinforcement")} · {label} {fmt(cap)} mm')
+        weld_detail = " · ".join(details)
     basic_rows.append((tr("용접부", "Weld"), tr("외곽선 참조", "See drawn outline") if outline else weld_detail))
     basic = pairs(basic_rows)
     def instrument_value(key):

@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from viewer import Beamset, PlateOutline, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays
+from viewer import Beamset, PlateOutline, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays, t_section
+from viewer import A27_DNCR_WEDGE, A27_FD15_WEDGE, A27_FLAT_PRESETS, a27_transverse_axes, valid_element_origin
 
 
 class PlateOutlineTests(unittest.TestCase):
@@ -179,6 +180,66 @@ class BeamToolImportTests(unittest.TestCase):
         project.pop("cap_overlaps")
         decoded = Viewer.decode_project(project)
         self.assertEqual(decoded["cap_overlaps"], (2.0, 2.0))
+
+    def test_a27_transverse_projection_is_symmetric_and_angle_dependent(self):
+        left, right, crossing = a27_transverse_axes(55, 10, 25, 2.33, 5.72, A27_DNCR_WEDGE)
+        self.assertEqual(right, tuple((-x, y) for x, y in left))
+        self.assertLess(left[0][0], left[1][0])
+        self.assertAlmostEqual(left[1][0] + (left[2][0] - left[1][0]) * crossing / 25, 0)
+        self.assertLess(a27_transverse_axes(79, 10, 25, 2.33, 5.72, A27_DNCR_WEDGE)[2], crossing)
+        self.assertIsNone(a27_transverse_axes(0, 10, 25, 2.33, 5.72, A27_DNCR_WEDGE))
+        self.assertLess(a27_transverse_axes(55, 10, 25, 2.33, 5.72, A27_FD15_WEDGE)[2], crossing)
+        for preset in A27_FLAT_PRESETS.values():
+            self.assertTrue(valid_element_origin(preset))
+
+    def test_t_section_round_trips_asymmetric_geometry_and_mount(self):
+        xml = """<Workspace Version="8"><Piece Thickness="20" Length="200" Width="100" /></Workspace>"""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "minimal.ebwk"
+            path.write_text(xml, encoding="utf-8")
+            project = beamtool_workspace_project(path)
+        dimensions = (20, 65, 8, 1, 8, 25, 2, 10, 30, 3)
+        project["piece"].update(piece_shape="T형", t_dimensions=dimensions)
+        decoded = Viewer.decode_project(json.loads(json.dumps(project)))
+        self.assertEqual(decoded["piece"]["t_dimensions"], dimensions)
+        self.assertFalse(decoded["piece"]["t_full_penetration"])
+        project["piece"]["t_full_penetration"] = True
+        self.assertTrue(Viewer.decode_project(json.loads(json.dumps(project)))["piece"]["t_full_penetration"])
+        plate, upright, weld = t_section(200, 20, decoded["piece"]["t_dimensions"])
+        self.assertEqual(plate[0], (-100, 0))
+        self.assertEqual(upright[0], (-2, -66))
+        self.assertEqual(weld[0], (-2, 0))
+        self.assertEqual(weld[-1], (18, 0))
+        mount = SideMount.attach(upright, -2, -15, 1, 1, -66, -9, "t-section-upright")
+        self.assertEqual(mount.source_id, "t-section-upright")
+        project["piece"]["t_dimensions"] = (*dimensions[:2], 99, *dimensions[3:])
+        with self.assertRaises(ValueError):
+            Viewer.decode_project(project)
+
+    def test_t_section_full_penetration_extends_bevels_across_thickness(self):
+        for left_height, left_angle, right_height, right_angle, root_x in (
+            (10, 45, 0, 0, 10), (0, 0, 10, 45, -10), (8, 45, 12, 45, -2),
+        ):
+            with self.subTest(root_x=root_x):
+                dimensions = (20, 50, 0, 0, left_height, left_angle, 0, right_height, right_angle, 0)
+                _, upright, weld = t_section(200, 20, dimensions, full_penetration=True)
+                roots = [(x, y) for x, y in upright if y == 0]
+                self.assertEqual(len(roots), 1)
+                self.assertAlmostEqual(roots[0][0], root_x)
+                self.assertIn(roots[0], weld)
+
+    def test_t_section_back_reinforcement_preserves_straight_upright_face(self):
+        dimensions = (20, 50, 0, 0, 10, 45, 2, 0, 0, 4)
+        _, upright, weld = t_section(200, 20, dimensions, full_penetration=True)
+        self.assertEqual([p for p in upright if p[0] == 10], [(10, -50), (10, 0)])
+        self.assertIn((10, -4), weld)
+        self.assertEqual(weld[0][0], -10)
+        self.assertEqual(weld[0][1], 0)
+        self.assertAlmostEqual(min(x for x, _ in weld), -11)
+        self.assertEqual(weld[16], upright[-1])
+        self.assertEqual(weld[-1], (14, 0))
+        _, _, bare = t_section(200, 20, (*dimensions[:-1], 0), full_penetration=True)
+        self.assertEqual(bare[-1], (10, 0))
 
     def test_access_range_migration_preserves_legacy_exclusions(self):
         xml = """<Workspace Version="8"><Piece Thickness="10" Length="200" Width="100"

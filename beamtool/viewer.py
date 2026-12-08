@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, replace
 from functools import cache, cached_property
 import json
 import re
-from math import asin, atan2, ceil, cos, degrees, floor, hypot, isclose, isfinite, log10, pi, radians, sin, tan
+from math import asin, atan2, ceil, cos, degrees, floor, hypot, isclose, isfinite, log10, pi, radians, sin, sqrt, tan
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import tkinter as tk
@@ -51,6 +51,27 @@ WEDGE_SPEC_URLS = {
     "SA2-N60L": "https://ims.evidentscientific.com/en/products/phased-array-wedges/u8720135",
 }
 WEDGE_CATALOG_URL = "https://ims.evidentscientific.com/en/probes/wedges"
+A27_DMA_PROBE = "4DM16X2SM-16X6-A27"
+A27_DNCR_WEDGE = "SA27-DNCR-IHC DMA"
+A27_FD15_WEDGE = "SA27-DN55L-FD15-IHC DMA"
+A27_TRANSVERSE_GEOMETRY = {A27_DNCR_WEDGE: (4.0, 17.99), A27_FD15_WEDGE: (3.74, 13.10)}
+# Eclipse Dual PA catalog for the flat DNCR wedge. Transverse values are
+# reference metadata until the section model traces separate Tx/Rx arrays.
+A27_DNCR_SETUP = {
+    "manufacturer": "Olympus", "transducer_part": A27_DMA_PROBE,
+    "frequency": 4.0, "elements": 16, "pitch": 1.0, "element_width": 1.0,
+    "passive_width": 6.0,
+    "wedge_part": A27_DNCR_WEDGE, "wedge_wave": "longitudinal",
+    "velocity": 2.330, "angle": 23.0, "wedge_length": 26.75, "wedge_height": 15.11694,
+    "wedge_width": 40.0, "use_element_origin": True, "wedge_x": 19.75, "wedge_xt": 7.0, "wedge_z": 7.4,
+}
+A27_FLAT_PRESETS = {
+    A27_DNCR_WEDGE: A27_DNCR_SETUP,
+    A27_FD15_WEDGE: {
+        **A27_DNCR_SETUP, "wedge_part": A27_FD15_WEDGE, "angle": 18.68,
+        "wedge_length": 28.0, "wedge_height": 14.18038, "wedge_x": 21.17, "wedge_xt": 6.83,
+    },
+}
 # Installed BeamTool 8 PAWedges catalog, "SA2-N60L 5L64" (standard mounting).
 SA2_N60L_5L64 = {
     "velocity": 2.33, "angle": 20.0, "wedge_length": 78.14, "wedge_height": 50.0,
@@ -68,15 +89,49 @@ PROBE_WEDGE_PRESETS = {
 }
 WEDGE_FRONT = 9.0
 PIPE_SHAPE = "파이프"
+T_SHAPE = "T형"
+DEFAULT_PA_WEDGE_LENGTH = 68.6
+T_DIMENSIONS = (
+    ("수직판 두께", 20), ("수직판 높이", 50), ("수직판 중심 X", 0), ("루트 간격", 0),
+    ("왼쪽 개선 높이", 10), ("왼쪽 개선각 (°)", 35), ("왼쪽 덧살", 2),
+    ("오른쪽 개선 높이", 10), ("오른쪽 개선각 (°)", 35), ("오른쪽 덧살", 2),
+)
 DEFAULT_PIPE_OD = 323.9
 # Longitudinal and shear reference velocities in mm/µs.
 # Evident Ultrasonic Transducers Technical Notes, table 2 (Steel 1020 and aluminum).
 # Tek-Trol 1200A instruction manual, sound speed table (304 and 316).
 MATERIAL_VELOCITIES = {
+    # Nominal L/S values in mm/µs from Evident's Harisonic and Boston Piezo-Optics tables.
+    # None requires both velocities to be supplied for the selected material.
+    "Aluminum": (6.32, 3.13),
+    "AL 1100-0": (6.35, 3.10),
+    "AL 2014": None,
+    "AL 2024": None,
+    "AL 2117": None,
+    "Brass": (4.43, 2.12),
+    "Copper": (4.66, 2.26),
+    "Gold": (3.24, 1.20),
+    "Inconel": (5.82, 3.02),
+    "Iron": None,
+    "Iron Cast": (4.80, 2.40),
+    "Iron Cast - Slow": None,
+    "Iron Cast - Fast": None,
+    "Lead": (2.16, 0.70),
+    "Monel": (6.02, 2.72),
+    "Nickel": (5.63, 2.96),
+    "Silver": (3.60, 1.59),
+    "Silver Nickel": None,
+    "Steel 410": None,
     "Steel 1020": (5.89, 3.24),
+    "Steel 1095": (5.90, 3.19),
+    "Steel - Austenitic": None,
+    "Titanium": (6.10, 3.12),
+    "Tungsten": (5.18, 2.87),
+    "Zircaloy": None,
+    "Zirconium": (4.65, 2.25),
+    "Ref Steel": None,
     "Stainless Steel 304": (5.92, 3.141),
     "Stainless Steel 316": (5.72, 3.272),
-    "Aluminum": (6.32, 3.13),
 }
 
 
@@ -332,6 +387,7 @@ class WedgeProfile:
     first_element_x: float | None = None
     first_element_z: float | None = None
     centered_entry: bool = False
+    direct_preview: bool = False
 
     @property
     def rear(self):
@@ -399,8 +455,31 @@ def wedge_profile(hardware):
                             centered_entry=True)
     if hardware["use_element_origin"]:
         return WedgeProfile(hardware["wedge_x"] + hardware["wedge_xt"], hardware["wedge_height"],
-                            hardware["angle"], hardware["wedge_x"], hardware["wedge_z"])
+                            hardware["angle"], hardware["wedge_x"], hardware["wedge_z"],
+                            direct_preview=hardware["transducer_part"] == A27_DMA_PROBE)
     return WedgeProfile(hardware["wedge_length"], hardware["wedge_height"], hardware["angle"])
+
+
+def a27_transverse_axes(angle, source_height, thickness, wedge_speed, part_speed, wedge_part):
+    """Projected central axes on a flat interface under symmetric roof steering."""
+    if not (0 <= angle < 90 and source_height > 0 and thickness > 0 and wedge_speed > 0 and part_speed > 0):
+        return None
+    roof, separation = A27_TRANSVERSE_GEOMETRY[wedge_part]
+    roof_component = sin(radians(roof))
+    polar_component = sin(radians(angle))
+    wedge_tangent = polar_component * wedge_speed / part_speed
+    refracted_component = roof_component * part_speed / wedge_speed
+    if refracted_component > polar_component or wedge_tangent >= 1:
+        return None
+    wedge_normal = sqrt(1 - wedge_tangent ** 2)
+    part_normal = cos(radians(angle))
+    half_separation = separation / 2
+    entry = half_separation - source_height * roof_component / wedge_normal
+    slope = refracted_component / part_normal
+    crossing = entry / slope
+    left = ((-half_separation, -source_height), (-entry, 0), (-entry + thickness * slope, thickness))
+    right = tuple((-x, depth) for x, depth in left)
+    return left, right, crossing
 
 
 def valid_element_origin(hardware):
@@ -687,6 +766,67 @@ def polygon_contains(polygon, x, y):
         if (ay > y) != (by > y) and x < ax + (bx - ax) * (y - ay) / (by - ay):
             inside = not inside
     return inside
+
+
+def t_section(length, thickness, dimensions, full_penetration=False):
+    width, height, center, gap, lh, la, lc, rh, ra, rc = dimensions
+    if (not all(isfinite(value) for value in dimensions)
+            or not (0 < width <= 1000 and 0 < height <= 1000 and 0 <= gap <= 20)
+            or not all(0 <= h < height and 0 <= a <= 80 and 0 <= c <= 30
+                       for h, a, c in ((lh, la, lc), (rh, ra, rc)))):
+        raise ValueError("수직판 치수, 루트 간격 및 좌우 개선·덧살 범위를 확인하세요.")
+    left, right = center - width / 2, center + width / 2
+    left_run, right_run = lh * tan(radians(la)), rh * tan(radians(ra))
+    if full_penetration:
+        total_run = left_run + right_run
+        if total_run <= 0:
+            raise ValueError("완전용입 개선에는 양수인 개선 높이와 각도가 필요합니다.")
+        scale = width / total_run
+        lh, rh = lh * scale, rh * scale
+        if max(lh, rh) >= height:
+            raise ValueError("현재 개선각으로는 두께 끝까지 개선할 수 없습니다. 개선각 또는 수직판 높이를 늘리세요.")
+        root_left = root_right = left + width * left_run / total_run
+    else:
+        root_left, root_right = left + left_run, right - right_run
+    left_toe = left if lh else left - lc
+    right_toe = right if rh else right + rc
+    edge = length / 2
+    if not full_penetration and root_left >= root_right:
+        raise ValueError("부분용입의 루트 폭은 양수여야 합니다.")
+    if (not lh and lc >= height) or (not rh and rc >= height):
+        raise ValueError("백 덧살 높이는 수직판 높이보다 작아야 합니다.")
+    if not -edge <= left_toe < right_toe <= edge:
+        raise ValueError("수직판과 덧살이 수평판 안에 있어야 합니다.")
+    top = -gap - height
+    member = ((left, top), (right, top), (right, -gap - rh),
+              (root_right, -gap), (root_left, -gap), (left, -gap - lh))
+    member = tuple(dict.fromkeys(member))
+    plate = ((-edge, 0), (edge, 0), (edge, thickness), (-edge, thickness))
+
+    def side_cap(edge, toe, bevel_height, crown):
+        shoulder = (edge, -gap - bevel_height)
+        run = toe - edge
+        if bevel_height:
+            outward = -1 if edge == left else 1
+            bulge = min(1.0, bevel_height * .1, length / 2 - abs(edge))
+            interior = tuple((edge + outward * bulge * sin(pi * t), shoulder[1] * (1 - t))
+                             for t in (i / 16 for i in range(1, 16)))
+            return (shoulder, *interior, (toe, 0))
+        if not crown:
+            return (shoulder, (toe, 0))
+        return tuple((edge + run * t, -(gap + crown) * sqrt(1 - t * t))
+                     for t in (i / 16 for i in range(17)))
+
+    weld = (*reversed(side_cap(left, left_toe, lh, lc)),
+            (root_left, -gap), (root_right, -gap),
+            *side_cap(right, right_toe, rh, rc))
+    return plate, member, tuple(dict.fromkeys(weld))
+
+
+def draw_t_section(canvas, points, geometry):
+    plate, member, weld = geometry
+    for polygon, fill in ((plate, "#fff"), (member, "#f1f5f9"), (weld, "#dbeafe")):
+        canvas.create_polygon(*points(*polygon), fill=fill, outline="#475569")
 
 
 def joined_beam_path(entry, next_point, members, plate_bottom):
@@ -1138,6 +1278,7 @@ def probe_rays(position, direction, kind, color, thickness, incline, edge, repre
                beamsets=None, pitch=0.6, element_count=64, wedge_speed=2.4, part_speed=3.24,
                reverse_elements=False, wedge=WedgeProfile(), caps=(None, None), outline=None,
                *, include_sweep_edges=False, left_incline=0, direct_only=False):
+    direct_only = direct_only or wedge.direct_preview
     if outline and outline.butt_gap is not None:
         if kind == "TOFD":
             return
@@ -1530,6 +1671,7 @@ class Viewer:
         self.show_probe_index = tk.BooleanVar(value=True)
         self.show_probes = tk.BooleanVar(value=True)
         self.show_pa_entries = tk.BooleanVar(value=True)
+        self.show_pa_focus = tk.BooleanVar(value=True)
         self.show_virtual_ascan = tk.BooleanVar(value=True)
         self.show_ascan_noise_example = tk.BooleanVar(value=False)
         self.show_auto_reinforcement = tk.BooleanVar(value=False)
@@ -1554,6 +1696,8 @@ class Viewer:
         self.angle_readouts = {}
         self.focus_law_previews = {}
         self.piece_outline = None
+        self.t_dimensions = tuple(value for _, value in T_DIMENSIONS)
+        self.t_full_penetration = False
         self.piece_outline_id = None
         self.manual_cap_draft = None
         self.annotation_selection = None
@@ -1582,6 +1726,7 @@ class Viewer:
         view_menu.add_separator()
         view_menu.add_command(label="화면 맞춤", command=self.fit_view)
         view_menu.add_checkbutton(label="웨지 인덱스 치수", variable=self.show_probe_index, command=self.draw)
+        view_menu.add_checkbutton(label="PA 초점 표시", variable=self.show_pa_focus, command=self.draw)
         view_menu.add_command(label="3D 측면 보기", command=self.side_view)
         view_menu.add_command(label="실측 지시·검증 기록…",
                               command=lambda: self.show_measured_echo_list(list(self.measured_echoes.items())))
@@ -1612,6 +1757,18 @@ class Viewer:
             else:
                 command = self.choose_ut_probe if label == "일반 UT" else lambda kind=label: self.add_probe_type(kind)
                 probe_menu.add_command(label=label, command=command)
+        a27_menu = tk.Menu(probe_menu, tearoff=False)
+        for name, wedge in (("평면 DNCR", A27_DNCR_WEDGE), ("평면 FD15", A27_FD15_WEDGE)):
+            side_menu = tk.Menu(a27_menu, tearoff=False)
+            for label, side in (("좌측 상면", -1), ("우측 상면", 1)):
+                side_menu.add_command(label=label, command=lambda side=side, wedge=wedge: self.add_a27_flat(side, wedge))
+            a27_menu.add_cascade(label=name, menu=side_menu)
+        probe_menu.add_cascade(label="A27 DMA", menu=a27_menu)
+        probe_menu.add_separator()
+        t_probe_menu = tk.Menu(probe_menu, tearoff=False)
+        for label, side in (("좌측 수직면", 1), ("우측 수직면", -1), ("좌우 수직면", None)):
+            t_probe_menu.add_command(label=label, command=lambda side=side: self.place_t_probes(side))
+        probe_menu.add_cascade(label="T형 · 수직면 PA 배치", menu=t_probe_menu)
         probe_button.configure(menu=probe_menu)
         probe_button.pack(side="left", padx=(4, 0))
         ttk.Checkbutton(header, text="탐촉자 표시", variable=self.show_probes, command=self.draw).pack(side="left", padx=4)
@@ -1798,7 +1955,7 @@ class Viewer:
         if canvas is self.plan:
             center_y = (canvas.winfo_height() + 18) / 2
         else:
-            index_count = len(self.weld_index_dimensions()) + len(self.ut_entry_probes())
+            index_count = len(self.ut_entry_probes())
             reserve = 22 + index_count * 24 if index_count else 0
             center_y = (canvas.winfo_height() - reserve) / 2
         self.view_pan[canvas] = (px + (event.x - center_x - px) * (1 - ratio),
@@ -2378,6 +2535,9 @@ class Viewer:
             if upper > 0:
                 toe = gap / 2 + (self.thickness.get() - root) * tan(radians(angle)) + self.cap_overlaps[0]
                 blocked = (-toe, toe)
+            if self.piece_shape.get() == T_SHAPE:
+                _, _, weld = self.current_t_section()
+                blocked = (min(x for x, _ in weld), max(x for x, _ in weld))
         spans = []
         start = top[0][0]
         previous_slope = None
@@ -2458,7 +2618,7 @@ class Viewer:
         for index, annotation in enumerate(self.annotations[canvas]):
             color = "#d97706" if self.annotation_selection == (canvas, index) else "#0f4c81"
             self.paint_annotation(canvas, annotation, color, ("annotation", f"annotation_index_{index}"))
-        if canvas is self.canvas and self.show_auto_reinforcement.get():
+        if canvas is self.canvas and self.show_auto_reinforcement.get() and self.piece_shape.get() != T_SHAPE:
             self.draw_reinforcement(canvas)
         if canvas is self.canvas:
             canvas.delete("side_probe")
@@ -2467,6 +2627,10 @@ class Viewer:
                                                             for pixel in (ox + x * scale, oy + y * scale)])
 
     def section_face_records(self):
+        if self.piece_shape.get() == T_SHAPE:
+            plate, member, _ = self.current_t_section()
+            yield "t-section-base", plate
+            yield "t-section-upright", member
         notes = self.annotations[self.canvas]
         for index, note in enumerate(notes):
             if not isinstance(note, Drawing):
@@ -2914,6 +3078,16 @@ class Viewer:
                            serial_number=serial_number, placement_side=placement_side)
         self.draw()
 
+    def add_a27_flat(self, side, wedge):
+        probe = self.add_probe("듀얼 PA", 40 * side, placement_side=side, a27_wedge=wedge)
+        if probe is None:
+            return
+        self.show_probes.set(True)
+        self.tabs.select(self.canvas)
+        self.draw()
+        if not self.uses_longitudinal_wave():
+            self.drawing_status.configure(text="A27은 종파용입니다. 시험체 설정에서 종파 직사빔을 적용하세요.")
+
     def clear_probes(self):
         for card in self.probe_controls.winfo_children():
             card.destroy()
@@ -2931,7 +3105,7 @@ class Viewer:
         self.next_probe = 1
 
     def add_probe(self, kind, position, role="", saved=None, *, mwb_angle=None, tks=False,
-                  catalog_probe=None, serial_number="", placement_side=None):
+                  catalog_probe=None, serial_number="", placement_side=None, a27_wedge=None):
         if not self.probes and saved is None:
             self.next_probe = 1
         index = self.next_probe
@@ -2977,11 +3151,14 @@ class Viewer:
                             wedge_length=length, wedge_height=height)
             if saved is None:
                 # Match the 15.88 scan plan profile and the reference beamset preview.
-                hardware.update(wedge_length=68.6, wedge_height=43.0, angle=36.0,
+                hardware.update(wedge_length=DEFAULT_PA_WEDGE_LENGTH, wedge_height=43.0, angle=36.0,
                                 use_element_origin=True, wedge_x=58.6, wedge_xt=10.0,
                                 wedge_z=11.0, reverse_elements=True)
                 beamsets = [Beamset(start=40, stop=70, step=1.0,
                                     first_element=11, aperture=32)]
+        if a27_wedge is not None:
+            hardware.update(A27_FLAT_PRESETS[a27_wedge])
+            beamsets = [Beamset(start=40, stop=79, step=1, first_element=1, aperture=16)]
         if saved:
             hardware = saved["hardware"].copy()
             beamsets = saved["beamsets"][:]
@@ -3006,6 +3183,9 @@ class Viewer:
                                    key=lambda x: abs(x - current)))
         probe = (offset, enabled, color, direction, kind, label, scan_z, hardware, beamsets)
         self.probes.append(probe)
+        if hardware["transducer_part"] == A27_DMA_PROBE and hardware["wedge_part"] in A27_FLAT_PRESETS:
+            ttk.Button(card, text="A27 웨지 비교 · 송·수신 축…",
+                       command=lambda: self.show_a27_transverse_axes(probe)).pack(anchor="w", pady=(0, 4))
         if kind == "일반 UT" and saved is None:
             self.selected_ut = id(hardware)
 
@@ -3061,6 +3241,7 @@ class Viewer:
         position_panel.pack(fill="x")
 
         def refresh_mount_controls():
+            show_wedge.set(hardware["show_wedge"])
             for child in position_panel.winfo_children():
                 child.destroy()
             mount = hardware.get("side_mount")
@@ -3128,7 +3309,123 @@ class Viewer:
 
             refresh()
 
+        return probe
+
+    def show_a27_transverse_axes(self, probe):
+        offset, _, color, direction, _, label, _, hardware, beamsets = probe
+        if (self.piece_shape.get() != "평판" or self.piece_outline or hardware.get("side_mount")
+                or hardware["transducer_part"] != A27_DMA_PROBE or hardware["wedge_part"] not in A27_FLAT_PRESETS
+                or not hardware["use_element_origin"] or not beamsets):
+            messagebox.showinfo("A27 송·수신 축", "평판 상면의 A27 DMA · 평면 DNCR 또는 FD15 빔셋에서 사용할 수 있습니다.",
+                                parent=self.root)
+            return
+        checked = self.angle_checks.get(id(hardware))
+        index = checked[0] if checked and checked[0] < len(beamsets) else 0
+        beamset = beamsets[index]
+        angles = beamset.angles()
+        initial = checked[1] if checked and checked[1] in angles else min(angles, key=lambda angle: abs(angle - 55))
+        reversed_order = element_order(beamset, hardware["reverse_elements"])
+        center = aperture_center(beamset, hardware["elements"], reversed_order) / max(1, hardware["elements"] - 1)
+        thickness = self.thickness.get()
+        part_speed = self.compression.get()
+        edge = self.piece_length.get() / 2
+        front = offset.get() + direction * WEDGE_FRONT
+        comparisons = {}
+        for wedge_part, preset in A27_FLAT_PRESETS.items():
+            settings = hardware if wedge_part == hardware["wedge_part"] else {
+                **hardware, **{key: value for key, value in preset.items()
+                               if key.startswith("wedge_") or key in ("velocity", "angle", "use_element_origin")},
+            }
+            profile = wedge_profile(settings)
+            _, source_depth = profile.transducer_point(center, settings["pitch"], settings["elements"])
+            fits = any(low - 1e-8 <= front <= high + 1e-8 for low, high in self.top_mount_ranges(direction, profile.length))
+            rays = {ray.angle: ray for _, ray in probe_rays(
+                offset.get(), direction, "듀얼 PA", color, thickness, 0, edge,
+                beamsets=[beamset], pitch=settings["pitch"], element_count=settings["elements"],
+                wedge_speed=settings["velocity"], part_speed=part_speed, reverse_elements=settings["reverse_elements"],
+                wedge=profile, direct_only=True,
+            )} if fits else {}
+            comparisons[wedge_part] = (settings["velocity"], source_depth, fits, rays)
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"{label} · A27 송·수신 축")
+        dialog.transient(self.root)
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=f"빔셋 {index + 1} · 굴절각 선택").pack(anchor="w")
+        angle_picker = ttk.Combobox(frame, state="readonly", values=tuple(f"{angle:.8g}" for angle in angles))
+        angle_picker.current(angles.index(initial))
+        angle_picker.pack(anchor="w", pady=(3, 6))
+        wedge_picker = ttk.Combobox(frame, state="readonly", values=tuple(comparisons), width=34)
+        wedge_picker.set(hardware["wedge_part"])
+        wedge_picker.pack(anchor="w", pady=(0, 6))
+        plot = tk.Canvas(frame, width=500, height=300, background="#fff", highlightthickness=0)
+        plot.pack()
+        summary = ttk.Label(frame, wraplength=500)
+        summary.pack(anchor="w", pady=(6, 0))
+        columns = ("wedge", "sweep", "entry", "bottom", "crossing")
+        table = ttk.Treeview(frame, columns=columns, show="headings", height=2)
+        for column, header, width in zip(columns, ("웨지", "스윕 입사 X", "선택각 입사 X", "저면 X", "축 교차 깊이"),
+                                         (72, 126, 102, 86, 106)):
+            table.heading(column, text=header)
+            table.column(column, width=width, anchor="center", stretch=False)
+        table.pack(pady=(6, 0))
+        ttk.Label(frame, text=f"동일 웨지 앞 X {front:+.2f} mm · 표의 거리 단위 mm\n"
+                             "스윕·저면은 단면 근사, 축 교차는 공칭 간격을 배열 중심 간격으로 가정한 보조축 투영입니다. "
+                             "실제 초점·빔 폭·검출 감도는 계산하지 않습니다.",
+                  wraplength=500).pack(anchor="w", pady=(6, 0))
+
+        def draw_axes(_event=None):
+            plot.delete("all")
+            angle = angles[angle_picker.current()]
+            table.delete(*table.get_children())
+            for wedge_part, (velocity, source_depth, fits, rays) in comparisons.items():
+                name = "DNCR" if wedge_part == A27_DNCR_WEDGE else "FD15"
+                entries = [ray[1][0] for ray in rays.values()]
+                span = f"{min(entries):+.2f} ~ {max(entries):+.2f}" if entries else ("—" if fits else "장착 범위 밖")
+                ray = rays.get(angle)
+                entry = f"{ray[1][0]:+.2f}" if ray else "—"
+                bottom = f"{ray[2][0]:+.2f}" if ray and ray.first_face == "bottom" else "—"
+                axes = a27_transverse_axes(angle, -source_depth, thickness, velocity, part_speed, wedge_part) if fits else None
+                crossing = f"{axes[2]:.2f}" if axes else "—"
+                table.insert("", "end", values=(name, span, entry, bottom, crossing))
+            selected_wedge = wedge_picker.get()
+            velocity, source_depth, fits, _ = comparisons[selected_wedge]
+            if not fits:
+                summary.configure(text="선택한 웨지는 현재 웨지 앞 X 위치에 장착할 수 없습니다.")
+                return
+            result = a27_transverse_axes(angle, -source_depth, thickness, velocity, part_speed, selected_wedge)
+            if result is None:
+                summary.configure(text="이 각도에서는 공칭 종파 축을 계산할 수 없습니다.")
+                return
+            tx, rx, crossing = result
+            limit = max(abs(x) for x, _ in (*tx, *rx)) + 4
+            factor = min(220 / limit, 220 / (thickness - source_depth))
+
+            def coords(path):
+                return [pixel for x, depth in path for pixel in (250 + x * factor, 42 + (depth - source_depth) * factor)]
+
+            _, top, _, bottom = coords(((0, 0), (0, thickness)))
+            plot.create_rectangle(25, top, 475, bottom, fill="#eef4fa", outline="#94a3b8")
+            plot.create_line(250, 30, 250, bottom, fill="#94a3b8", dash=(3, 3))
+            for path, color, text in ((tx, "#a1258b", "Tx"), (rx, "#087f8c", "Rx")):
+                plot.create_line(*coords(path), fill=color, width=2, arrow="last")
+                x, y = coords(path[:1])
+                plot.create_text(x, y - 12, text=text, fill=color)
+            if 0 <= crossing <= thickness:
+                x, y = coords(((0, crossing),))
+                plot.create_oval(x - 4, y - 4, x + 4, y + 4, fill="#ffe270", outline="#674500")
+            location = "판 내부" if 0 <= crossing <= thickness else "판 밖"
+            summary.configure(text=f"{angle:g}° 종파 · 공칭 축 교차 깊이 {crossing:.2f} mm ({location}) · 판 두께 {thickness:g} mm")
+
+        angle_picker.bind("<<ComboboxSelected>>", draw_axes)
+        wedge_picker.bind("<<ComboboxSelected>>", draw_axes)
+        ttk.Button(frame, text="닫기", command=dialog.destroy).pack(anchor="e", pady=(8, 0))
+        draw_axes()
+
     def export_focus_law_preview(self, probe_id):
+        if any(id(probe[-2]) == probe_id and probe[-2]["transducer_part"] == A27_DMA_PROBE for probe in self.probes):
+            messagebox.showinfo("집속 지연 CSV", "A27 DMA의 송·수신 배열 지연 산출은 지원하지 않습니다.", parent=self.root)
+            return
         self.draw()
         rows = self.focus_law_previews.get(probe_id)
         if not rows:
@@ -3268,6 +3565,11 @@ class Viewer:
         form = ttk.Frame(dialog, padding=12)
         form.pack(fill="both", expand=True)
         fields = {}
+        if hardware["transducer_part"] == A27_DMA_PROBE and hardware["wedge_part"] in A27_TRANSVERSE_GEOMETRY:
+            roof, separation = A27_TRANSVERSE_GEOMETRY[hardware["wedge_part"]]
+            ttk.Label(form, text=f"Tx/Rx 각 16×2 · 보조축 피치 3.00 mm · Roof {roof:.2f}° · Separation {separation:.2f} mm"
+                                 "\n종파 단면 근사 · 송수신 축은 카드의 미리보기에서 확인",
+                      wraplength=525).pack(anchor="w", pady=(0, 6))
         preset_row = ttk.Frame(form)
         preset_row.pack(fill="x", pady=(0, 8))
         ttk.Label(preset_row, text="탐촉자 계열").pack(anchor="w")
@@ -3977,6 +4279,54 @@ class Viewer:
         dialog.protocol("WM_DELETE_WINDOW", cancel)
         dialog.grab_set()
 
+    def place_t_probes(self, side=None):
+        if self.piece_shape.get() != T_SHAPE:
+            messagebox.showinfo("T형 탐촉자 배치", "시험체 설정에서 T형을 적용하세요.", parent=self.root)
+            return
+        _, member, _ = self.current_t_section()
+        placements = []
+        source_id = "t-section-upright"
+        for inward, edge_x in ((1, min(x for x, _ in member)), (-1, max(x for x, _ in member))):
+            if side is not None and inward != side:
+                continue
+            candidates = [probe for probe in self.probes if probe[3] == inward and probe[4] == "PA"]
+            mounted = next((probe for probe in candidates if (mount := probe[-2].get("side_mount"))
+                            and mount.source_id == source_id and mount.inward == inward), None)
+            probe = mounted or next((probe for probe in candidates if not probe[-2].get("side_mount")), None)
+            length = probe[-2]["wedge_length"] if probe else DEFAULT_PA_WEDGE_LENGTH
+            depths = [y for x, y in member if x == edge_x]
+            top, bottom = min(depths), max(depths)
+            if bottom - top < length:
+                face_name = "왼쪽" if inward > 0 else "오른쪽"
+                messagebox.showinfo("T형 탐촉자 배치",
+                                    f"{face_name} 수직면 {bottom - top:g} mm에 웨지 {length:g} mm를 놓을 수 없습니다.",
+                                    parent=self.root)
+                return
+            depth = (top + length + bottom) / 2
+            existing = probe[-2].get("side_mount") if probe else None
+            if existing:
+                depth = max(top + length, min(bottom, existing.depth))
+            try:
+                mount = SideMount.attach(member, edge_x, depth, inward, inward, top, bottom, source_id)
+            except ValueError as error:
+                messagebox.showerror("T형 탐촉자 배치", str(error), parent=self.root)
+                return
+            placements.append((probe, mount))
+        for probe, mount in placements:
+            if probe is None:
+                probe = self.add_probe("PA", -40 * mount.inward)
+            hardware = probe[-2]
+            hardware["side_mount"] = mount
+            hardware["show_wedge"] = True
+            probe[1].set(True)
+            self.mount_controls[id(hardware)]()
+        self.side_placement = None
+        self.show_probes.set(True)
+        self.tabs.select(self.canvas)
+        self.fit_view()
+        face_name = {1: "좌측", -1: "우측", None: "좌우"}[side]
+        self.drawing_status.configure(text=f"T형 수직판 {face_name} PA 배치 완료 · 웨지 앞 Y로 높이를 조정하세요.")
+
     def start_side_probe(self, probe):
         if self.piece_shape.get() == PIPE_SHAPE:
             self.drawing_status.configure(text="파이프는 외면 배치를 사용합니다.")
@@ -4000,7 +4350,7 @@ class Viewer:
         candidates = []
         for source_id, face in self.section_face_records():
             xs, ys = zip(*face)
-            if max(ys) - min(ys) <= max(xs) - min(xs):
+            if source_id != "t-section-upright" and max(ys) - min(ys) <= max(xs) - min(xs):
                 continue
             for (edge_x, a), (other_x, b) in zip(face, (*face[1:], face[0])):
                 if not isclose(edge_x, other_x, abs_tol=1e-7):
@@ -4052,6 +4402,26 @@ class Viewer:
         body = wedge.transducer_outline(hardware["pitch"], hardware["elements"])
         canvas.create_polygon(*points(*(local(*point) for point in body)),
                               fill="#645fa8", outline="#343454", tags=(*tags, "transducer_body"))
+        model_tags = (*tags, "hardware_model_label")
+        transducer_part = hardware["transducer_part"].strip()
+        if transducer_part:
+            x0, y0, x1, y1 = points(local(*body[1]), local(*body[2]))
+            contact_x, contact_y = points(local(*body[0]))
+            normal_x, normal_y = x0 - contact_x, y0 - contact_y
+            normal_length = hypot(normal_x, normal_y)
+            angle = (degrees(atan2(y0 - y1, x1 - x0)) + 90) % 180 - 90
+            if normal_length:
+                canvas.create_text((x0 + x1) / 2 + 8 * normal_x / normal_length,
+                                   (y0 + y1) / 2 + 8 * normal_y / normal_length,
+                                   text=transducer_part, angle=angle, font=("TkDefaultFont", 8),
+                                   fill="#18283c", tags=model_tags)
+        wedge_part = hardware["wedge_part"].strip()
+        if wedge_part:
+            x0, y0, x1, y1 = points(local(WEDGE_FRONT - 2, 0),
+                                    local(WEDGE_FRONT - 2, -wedge.height))
+            angle = (degrees(atan2(y0 - y1, x1 - x0)) + 90) % 180 - 90
+            canvas.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=wedge_part,
+                               angle=angle, font=("TkDefaultFont", 8), fill="#18283c", tags=model_tags)
         if hardware["transducer_part"] == "5L64-A2" and hardware["wedge_part"].startswith("SA2-N55S"):
             reversed_mount = hardware["reverse_elements"]
             inner, outer = (body[3], body[2]) if reversed_mount else (body[0], body[1])
@@ -4100,7 +4470,12 @@ class Viewer:
             joint = None
             joint_level = None
             show_index = kind != "일반 UT" and self.show_probe_index.get()
-            if show_index or (self.show_auto_reinforcement.get() and kind != "TOFD"):
+            if mount.source_id == "t-section-upright" and self.piece_shape.get() == T_SHAPE:
+                plate, upright, weld = self.current_t_section()
+                joint_level = 0
+                if kind != "TOFD":
+                    joint = (upright, weld, plate), self.thickness.get()
+            elif show_index or (self.show_auto_reinforcement.get() and kind != "TOFD"):
                 for plate in faces:
                     if (weld := t_joint_caps([member, plate], *self.reinforcement_sizes, fill_boundary=True)):
                         joint_level = min(depth for _, depth in plate)
@@ -4130,7 +4505,7 @@ class Viewer:
             if enabled.get() and hardware["show_wedge"]:
                 for beam_color, ray in rays:
                     path = [mount.point(*point) for point in ray]
-                    if joint and kind != "일반 UT" and len(path) >= 3 and not self.direct_only:
+                    if joint and kind != "일반 UT" and len(path) >= 3 and not (self.direct_only or wedge.direct_preview):
                         traced = joined_beam_path(path[1], path[2], *joint)
                         if len(traced) > 1:
                             path = [path[0], *traced]
@@ -4194,19 +4569,38 @@ class Viewer:
     def piece_left_incline(self):
         return tan(radians(self.left_slope_angle)) if self.piece_shape.get() == "사용자 지정" else 0
 
+    def current_t_section(self):
+        return t_section(self.piece_length.get(), self.thickness.get(), self.t_dimensions, self.t_full_penetration)
+
     def configure_piece(self):
         dialog = tk.Toplevel(self.root)
         dialog.title("시험체 설정")
         dialog.transient(self.root)
-        dialog.resizable(False, False)
-        form = ttk.Frame(dialog, padding=14)
-        form.pack(fill="both", expand=True)
+        footer = ttk.Frame(dialog, padding=(14, 6, 14, 10))
+        footer.pack(side="bottom", fill="x")
+        viewport = tk.Canvas(dialog, highlightthickness=0, background=ttk.Style(dialog).lookup("TFrame", "background"))
+        scrollbar = ttk.Scrollbar(dialog, orient="vertical", command=viewport.yview)
+        scrollbar.pack(side="right", fill="y")
+        viewport.pack(side="left", fill="both", expand=True)
+        viewport.configure(yscrollcommand=scrollbar.set)
+        form = ttk.Frame(viewport, padding=14)
+        content = viewport.create_window(0, 0, anchor="nw", window=form)
+        form.bind("<Configure>", lambda _event: viewport.configure(scrollregion=viewport.bbox(content)))
+        viewport.bind("<Configure>", lambda event: viewport.itemconfigure(content, width=event.width))
+
+        def scroll_form(event):
+            steps = -int(event.delta / 120)
+            if steps:
+                viewport.yview_scroll(steps, "units")
+            return "break"
+
+        dialog.bind("<MouseWheel>", scroll_form)
         geometry = ttk.LabelFrame(form, text="형상", padding=8)
         geometry.pack(fill="x")
         shape = tk.StringVar(value=self.piece_shape.get())
         modes = ttk.Frame(geometry)
         modes.pack(fill="x")
-        choices = ("평판", PIPE_SHAPE, "사용자 지정")
+        choices = ("평판", T_SHAPE, PIPE_SHAPE, "사용자 지정")
         if self.piece_outline:
             choices += ("직접 그린 외곽선",)
         for label in choices:
@@ -4225,6 +4619,10 @@ class Viewer:
 
         def update_slope_state(*_args):
             pipe = shape.get() == PIPE_SHAPE
+            if shape.get() == T_SHAPE:
+                t_form.pack(fill="x", pady=(8, 0), before=scan)
+            else:
+                t_form.pack_forget()
             for widget in (labels[4], entries[4]):
                 (widget.grid_remove if pipe else widget.grid)()
             for widget in (labels[7], entries[7]):
@@ -4275,16 +4673,20 @@ class Viewer:
                 entry.grid(row=row, column=1, sticky="ew")
                 entries.append(entry)
             if title == "재질":
-                ttk.Label(section, text="목록에서 재질을 선택하면 참고 음속을 채웁니다. 보정한 값으로 수정할 수 있습니다.",
+                ttk.Label(section, text="참고 음속이 있으면 자동으로 채웁니다. 빈 칸은 직접 입력하고, 참고값도 보정값으로 수정할 수 있습니다.",
                           wraplength=350).grid(row=len(fields), columnspan=2, sticky="w", pady=(4, 0))
 
         def select_material(_event):
             material = entries[0].get()
             values = MATERIAL_VELOCITIES.get(material)
             if values is None:
-                for entry in entries[:3]:
+                for entry in entries[1:3]:
                     entry.delete(0, "end")
-                entries[0].focus_set()
+                if material == "사용자 지정":
+                    entries[0].delete(0, "end")
+                    entries[0].focus_set()
+                else:
+                    entries[1].focus_set()
                 return
             for entry, velocity in zip(entries[1:3], values):
                 entry.delete(0, "end")
@@ -4295,6 +4697,94 @@ class Viewer:
         entries[0].bind("<<ComboboxSelected>>", select_material)
 
         scan = ttk.LabelFrame(form, text="검사 경로", padding=8)
+        t_form = ttk.LabelFrame(form, text="T형 · 수직판 90° · 개선각은 수평 기준", padding=8)
+        bevel_modes = {"V 개선 · 양측": (True, True), "일면 개선 · 좌측": (True, False),
+                       "일면 개선 · 우측": (False, True)}
+        current_sides = tuple(any(self.t_dimensions[start:start + 2]) for start in (4, 7))
+        ttk.Label(t_form, text="개선 형상").grid(row=0, column=0, sticky="w")
+        bevel_picker = ttk.Combobox(t_form, state="readonly", values=tuple(bevel_modes))
+        bevel_picker.grid(row=0, column=1, columnspan=3, sticky="ew", pady=(0, 4))
+        bevel_picker.set(next((name for name, sides in bevel_modes.items() if sides == current_sides),
+                              next(iter(bevel_modes))))
+        t_values = []
+        for index, ((_, default), value) in enumerate(zip(T_DIMENSIONS, self.t_dimensions)):
+            if index >= 4 and not current_sides[(index - 4) // 3]:
+                value = default
+            if index in (5, 8):
+                value = 90 - value
+            t_values.append(tk.StringVar(value=f"{value:.12g}"))
+        t_entries = []
+        for index, ((label, _), value) in enumerate(zip(T_DIMENSIONS, t_values)):
+            if index in (6, 9):
+                continue
+            row, column = divmod(len(t_entries), 2)
+            ttk.Label(t_form, text=label).grid(row=row + 1, column=2 * column, sticky="w", padx=(0, 4))
+            entry = ttk.Entry(t_form, textvariable=value, width=7)
+            entry.grid(row=row + 1, column=2 * column + 1, padx=(0, 6))
+            t_entries.append(entry)
+        full_penetration = tk.BooleanVar(value=self.t_full_penetration)
+        ttk.Checkbutton(t_form, text="완전용입 (개선각 유지 · 두께 끝까지 개선)", variable=full_penetration).grid(
+            row=6, columnspan=4, sticky="w", pady=(4, 0))
+        stored_back = next((self.t_dimensions[start + 2] for active, start in zip(current_sides, (4, 7))
+                            if not active), 0)
+        back_height = tk.StringVar(value=f"{stored_back:g}")
+        back_label = ttk.Label(t_form, text="백 덧살 높이 (mm)")
+        back_label.grid(row=7, column=0, sticky="w", pady=2)
+        back_entry = ttk.Entry(t_form, textvariable=back_height, width=7)
+        back_entry.grid(row=7, column=1, padx=(0, 6))
+        preview = tk.Canvas(t_form, width=330, height=96, background="#fff", highlightthickness=0)
+        preview.grid(row=8, columnspan=4, sticky="ew", pady=(5, 0))
+
+        def read_t_dimensions():
+            dimensions = [float(value.get()) for value in t_values[:4]]
+            for enabled, start in zip(bevel_modes[bevel_picker.get()], (4, 7)):
+                if enabled:
+                    height, angle = (float(value.get()) for value in t_values[start:start + 2])
+                    if not (height > 0 and 10 <= angle < 90):
+                        raise ValueError("개선 높이는 0보다 커야 하고, 수평 기준 개선각은 10° 이상 90° 미만이어야 합니다.")
+                    # Project geometry stores the bevel angle from the upright face.
+                    dimensions.extend((height, 90 - angle, 0))
+                else:
+                    dimensions.extend((0, 0, float(back_height.get())))
+            return tuple(dimensions)
+
+        def preview_t(*_args):
+            preview.delete("all")
+            try:
+                length, thickness = float(entries[5].get()), float(entries[3].get())
+                if not (0 < length <= 10000 and 0 < thickness <= 1000):
+                    raise ValueError
+                plate, member, weld = t_section(length, thickness, read_t_dimensions(), full_penetration.get())
+            except ValueError as error:
+                message = str(error) if not str(error).startswith("could not convert") else "T형 치수를 확인하세요."
+                preview.create_text(165, 48, text=message or "T형 치수를 확인하세요.", width=300, fill="#9a3412")
+                return
+            top = min(y for _, y in (*member, *weld))
+            scale = min(310 / length, 80 / (thickness - top))
+            def points(*vertices):
+                return [pixel for x, y in vertices for pixel in (165 + x * scale, 8 + (y - top) * scale)]
+
+            draw_t_section(preview, points, (plate, member, weld))
+
+        for value in t_values:
+            value.trace_add("write", preview_t)
+        full_penetration.trace_add("write", preview_t)
+        back_height.trace_add("write", preview_t)
+
+        def select_bevel(_event=None):
+            sides = bevel_modes[bevel_picker.get()]
+            for enabled, start in zip(sides, (4, 6)):
+                for entry in t_entries[start:start + 2]:
+                    entry.configure(state="normal" if enabled else "disabled")
+            for widget in (back_label, back_entry):
+                (widget.grid_remove if all(sides) else widget.grid)()
+            preview_t()
+
+        bevel_picker.bind("<<ComboboxSelected>>", select_bevel)
+        for entry in (entries[3], entries[5]):
+            entry.bind("<KeyRelease>", preview_t, add="+")
+        shape.trace_add("write", preview_t)
+        select_bevel()
         scan.pack(fill="x", pady=(8, 0))
         direct = tk.BooleanVar(value=self.direct_only)
         longitudinal = tk.BooleanVar(value=self.direct_longitudinal)
@@ -4383,6 +4873,15 @@ class Viewer:
                 width_hint = "" if pipe else ", 폭(0 초과~10000)"
                 messagebox.showerror("입력 확인", f"재질명, 음속(0 초과, 종파 ≥ 횡파, 최대 20), 길이({length_range}), 두께({thickness_range}){width_hint}, 오프셋(±길이의 절반)을 확인하세요.", parent=dialog)
                 return
+            if shape.get() == T_SHAPE:
+                try:
+                    dimensions = read_t_dimensions()
+                    t_section(length, thickness, dimensions, full_penetration.get())
+                except ValueError as error:
+                    messagebox.showerror("T형 치수 확인", str(error), parent=dialog)
+                    return
+                self.t_dimensions = dimensions
+                self.t_full_penetration = full_penetration.get()
             if outline:
                 try:
                     if not isclose(length, outline.overall_length, rel_tol=1e-10):
@@ -4437,8 +4936,13 @@ class Viewer:
                 self.draw()
             dialog.destroy()
 
-        ttk.Button(form, text="적용", command=apply).pack(anchor="e", pady=(8, 0))
+        ttk.Button(footer, text="적용", command=apply).pack(side="right")
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        dialog.update_idletasks()
+        width = max(form.winfo_reqwidth(), t_form.winfo_reqwidth() + 28) + scrollbar.winfo_reqwidth()
+        height = min(form.winfo_reqheight() + footer.winfo_reqheight(), dialog.winfo_screenheight() - 120)
+        dialog.geometry(f"{width}x{height}")
+        dialog.minsize(width, min(height, 350))
         dialog.grab_set()
 
     def configure_weld(self):
@@ -4557,7 +5061,8 @@ class Viewer:
         canvas.create_polygon(*points(*section(lip, half_gap)), fill="#dbeafe", outline="#475569")
         for x in (-lip - haz, lip + haz):
             if haz:
-                canvas.create_text(*points((x, surface(x) - 4)), text="HAZ", fill="#334155")
+                canvas.create_text(*points((x, surface(x) - 4)), text="HAZ", fill="#18283c",
+                                   tags=("haz_label",))
         for half_span, depth, cap in ((lip + top_overlap, 0, -upper), (half_gap + bottom_overlap, thickness, lower)):
             if cap:
                 arc = [(x, surface(x) + depth + cap * (1 - (x / half_span) ** 2))
@@ -4610,6 +5115,9 @@ class Viewer:
         piece["direct_access"] = self.direct_access
         if piece["piece_shape"] == PIPE_SHAPE:
             piece["pipe_od"] = self.pipe_od.get()
+        if piece["piece_shape"] == T_SHAPE:
+            piece["t_dimensions"] = self.t_dimensions
+            piece["t_full_penetration"] = self.t_full_penetration
         piece["outline"] = asdict(self.piece_outline) if self.piece_outline else None
         piece["outline_id"] = self.piece_outline_id
         def encode_notes(notes):
@@ -4723,12 +5231,18 @@ class Viewer:
         version = data["version"]
         require(data["format"] == "ultrasonic-workbench" and type(version) is int and version in (1, PROJECT_VERSION))
         piece = data["piece"].copy()
-        require(piece["piece_shape"] in ("평판", PIPE_SHAPE, "경사 단면", "사용자 지정", "직접 그린 외곽선"))
+        require(piece["piece_shape"] in ("평판", PIPE_SHAPE, T_SHAPE, "경사 단면", "사용자 지정", "직접 그린 외곽선"))
         pipe = piece["piece_shape"] == PIPE_SHAPE
         require(isinstance(piece["material"], str) and bool(piece["material"].strip()))
         number(piece["piece_length"], 1 if pipe else 160, 10000 if pipe else 1000)
         number(piece["piece_width"], .000001, 10000)
         number(piece["thickness"], 0.01 if pipe else 5, 1000 if pipe else 30)
+        if piece["piece_shape"] == T_SHAPE:
+            dimensions = piece.get("t_dimensions")
+            require(isinstance(dimensions, (tuple, list)) and len(dimensions) == len(T_DIMENSIONS))
+            piece["t_dimensions"] = tuple(number(value) for value in dimensions)
+            piece["t_full_penetration"] = flag(piece.get("t_full_penetration", False))
+            t_section(piece["piece_length"], piece["thickness"], piece["t_dimensions"], piece["t_full_penetration"])
         if pipe:
             number(piece["pipe_od"], 0.01, 10000)
             require(piece["pipe_od"] > 2 * piece["thickness"])
@@ -4890,6 +5404,8 @@ class Viewer:
         for name in ("piece_shape", "piece_length", "piece_width", "thickness", "material", "compression", "shear", "index_offset"):
             getattr(self, name).set(piece[name])
         self.piece_outline = piece["outline"]
+        self.t_dimensions = piece.get("t_dimensions", tuple(value for _, value in T_DIMENSIONS))
+        self.t_full_penetration = piece.get("t_full_penetration", False)
         self.piece_outline_id = piece["outline_id"]
         self.custom_slope_angle = piece["custom_slope_angle"]
         self.left_slope_angle = piece.get("left_slope_angle", 0.0)
@@ -5319,6 +5835,9 @@ class Viewer:
         """Sample nominal axial-section reach over continuous permitted wedge travel."""
         if not self.direct_only:
             return (), None
+        if self.piece_shape.get() == T_SHAPE:
+            return (), ("T형 용접부의 도달도 계산은 지원하지 않습니다.",
+                        "Weld reach calculation is unavailable for T-joints.")
         if self.piece_outline or self.piece_incline() or self.piece_left_incline():
             return (), ("접근 범위 도달도는 평탄한 단면에서 계산됩니다.",
                         "Access-range reach is available for flat axial sections.")
@@ -5504,6 +6023,12 @@ class Viewer:
             self.annotation_selection = None
             distances = self.draw(report=True)
             data = self.project_data()
+            if data["piece"].get("t_full_penetration"):
+                _, upright, _ = self.current_t_section()
+                dimensions = list(self.t_dimensions)
+                for index, (edge, _) in zip((4, 7), upright[:2]):
+                    dimensions[index] = max(0.0, -dimensions[3] - max(y for x, y in upright if x == edge))
+                data["piece"]["t_dimensions"] = dimensions
             inspection = review_kind((probe["kind"] for probe in data["probes"]), metadata)
             ut_entries = {index: distances[id(probe[-2])] for index, probe in enumerate(self.probes)
                           if id(probe[-2]) in distances}
@@ -6357,6 +6882,9 @@ class Viewer:
         tallest = max((probe[-2]["wedge_height"] for probe in self.probes), default=32)
         top = -max(tallest + 10 + max(0, incline, left_incline) * 85, incline * edge, left_incline * edge)
         bottom_depth = thickness + edge * max(0, -incline, -left_incline)
+        t_geometry = self.current_t_section() if self.piece_shape.get() == T_SHAPE else None
+        if t_geometry:
+            top = min(top, min(y for polygon in t_geometry for _, y in polygon) - 10)
         if outline:
             envelope = filled_butt or outline
             top = min(y for _, y in envelope.top) - tallest - 10
@@ -6364,8 +6892,9 @@ class Viewer:
         index_dimensions = self.weld_index_dimensions()
         row_spacing = 24
         entry_probes = self.ut_entry_probes()
-        dimension_rows = len(index_dimensions) + len(entry_probes)
+        dimension_rows = len(entry_probes)
         show_pa_entries = not report and self.show_pa_entries.get()
+        show_pa_focus = not report and self.show_pa_focus.get()
         if show_pa_entries:
             dimension_rows += sum(kind in ("PA", "듀얼 PA") and enabled.get() and hardware["show_wedge"]
                                   and not hardware.get("side_mount")
@@ -6431,12 +6960,15 @@ class Viewer:
                 vertex, end = sorted((top, bottom), key=lambda point: outward * point[0], reverse=True)
                 x, y, end_x, end_y = points(vertex, end)
                 self.draw_slope_angle(canvas, (x, y), (end_x, end_y))
+        elif t_geometry:
+            draw_t_section(canvas, points, t_geometry)
         else:
             canvas.create_polygon(*points((-edge, surface(-edge)), (0, 0), (edge, surface(edge)),
                                          (edge, surface(edge) + thickness), (0, thickness),
                                          (-edge, surface(-edge) + thickness)),
                                   fill="#fff", outline="#475569")
             self.draw_weld(canvas, points, surface, thickness, self.weld, self.cap_overlaps)
+        if not outline:
             dimension = "#27704b"
             station = -edge + min(6, edge / 3)
             depth = surface(station)
@@ -6523,7 +7055,7 @@ class Viewer:
                         end_label = {"bottom": "저면", "top": "상면", "side": "측면"}[focused_ray.first_face]
                         distance = hypot(end[0] - entry[0], end[1] - entry[1])
                         fusion_text = "직접 그린 외곽선은 기준점 계산 미지원"
-                        if outline:
+                        if outline or t_geometry:
                             reference_rows = []
                         else:
                             hits = fusion_line_hits(entry, end, surface, thickness, self.weld)
@@ -6569,7 +7101,7 @@ class Viewer:
                         readout.configure(text=f"입사 X {entry[0]:+.2f} mm\n{end_label} X {end[0]:+.2f} mm"
                                                f" · 편도 음로 {distance:.2f} mm\n{fusion_text}")
                         beamset = beamsets[index]
-                        if beamset.focus_length > 0:
+                        if beamset.focus_length > 0 and hardware["transducer_part"] != A27_DMA_PROBE:
                             law = []
                             flat_top = not outline and not incline and not left_incline
                             focus_distance = pa_focus_distance(focused_ray, beamset, flat_top)
@@ -6646,14 +7178,17 @@ class Viewer:
                                        tags=(*tags, "section_beam"))
                     preview_focus = (active and active[0] is beamsets and isinstance(path, PaRayPath)
                                      and path.beamset_index == active[1])
-                    if path is focused_ray or preview_focus:
+                    saved_focus = (show_pa_focus and not active and checked_angle is None
+                                   and isinstance(path, PaRayPath)
+                                   and beamsets[path.beamset_index].focus_length > 0)
+                    if path is focused_ray:
+                        for start, stop, gate_color in pa_gate_ranges(beamsets[path.beamset_index]):
+                            gate = pa_sound_path_interval(displayed_path, start, stop)
+                            if len(gate) > 1:
+                                canvas.create_line(*points(*gate), fill=gate_color, width=4,
+                                                   tags=(*tags, "section_beam"))
+                    if preview_focus or saved_focus or (show_pa_focus and path is focused_ray):
                         beamset = beamsets[path.beamset_index]
-                        if path is focused_ray:
-                            for start, stop, gate_color in pa_gate_ranges(beamset):
-                                gate = pa_sound_path_interval(displayed_path, start, stop)
-                                if len(gate) > 1:
-                                    canvas.create_line(*points(*gate), fill=gate_color, width=4,
-                                                       tags=(*tags, "section_beam"))
                         focus_distance = pa_focus_distance(path, beamset, not outline and not incline and not left_incline)
                         if focus_distance is not None:
                             focus = pa_sound_path_interval(displayed_path, focus_distance, focus_distance)
@@ -6683,6 +7218,7 @@ class Viewer:
         canvas.tag_raise("mwb_entry")
         canvas.tag_raise("ut_skip_mark")
         canvas.tag_raise("focus_point")
+        canvas.tag_raise("haz_label")
         ascan_probe = next((key for key in reversed(self.angle_checks) if key in ascan_indications), None)
         ascan_number = None
         ascan_converted = False
@@ -6718,17 +7254,21 @@ class Viewer:
                 px, py = points(vertex)
                 canvas.create_oval(px - 3, py - 3, px + 3, py + 3, fill="#9a3412", outline="")
 
-        for row, (front, color, label) in enumerate(index_dimensions):
+        index_rows = {-1: 0, 1: 0}
+        index_center = self.t_dimensions[2] if t_geometry else 0
+        for front, color, _ in index_dimensions:
             front_x, front_y = points((front, surface(front)))
-            center_x, plate_y = points((0, bottom_depth if outline else thickness))
-            y = plate_y + 24 + row * row_spacing
-            canvas.create_line(front_x, front_y, front_x, y + 2, fill=color, dash=(2, 3), tags=("probe_index",))
-            canvas.create_line(center_x, plate_y, center_x, y + 2, fill="#64748b", dash=(2, 3), tags=("probe_index",))
+            center_x, center_y = points((index_center, surface(index_center)))
+            side = -1 if front < index_center else 1
+            y = min(front_y, center_y) - 28 - index_rows[side] * row_spacing
+            index_rows[side] += 1
+            canvas.create_line(front_x, front_y, front_x, y - 3, fill=color, dash=(2, 3), tags=("probe_index",))
+            canvas.create_line(center_x, center_y, center_x, y - 3, fill="#64748b", dash=(2, 3), tags=("probe_index",))
             canvas.create_line(center_x, y, front_x, y, fill=color, arrow="both", tags=("probe_index",))
             canvas.create_text((center_x + front_x) / 2, y - 2, anchor="s", fill=color,
-                               text=f"{label} 인덱스 {abs(front):.2f} mm", tags=("probe_index",))
+                               text=f"{abs(front - index_center):.2f} mm", tags=("probe_index",))
 
-        for row, (_, entry, color, label, selected) in enumerate(entry_dimensions, start=len(index_dimensions)):
+        for row, (_, entry, color, label, selected) in enumerate(entry_dimensions):
             entry_x, entry_y = points(entry)
             center_x, plate_y = points((0, bottom_depth if outline else thickness))
             y = plate_y + 24 + row * row_spacing
@@ -6740,7 +7280,7 @@ class Viewer:
                                text=f"{label} · 입사점 거리 Y {abs(entry[0]):.2f} mm", tags=tags)
 
         for row, (left, right, color, label, angles) in enumerate(
-                pa_entries, start=len(index_dimensions) + len(entry_dimensions)):
+                pa_entries, start=len(entry_dimensions)):
             single_entry = isclose(left[0], right[0], abs_tol=.005)
             angle_text = f" {next(iter(angles)):g}°" if len(angles) == 1 else ""
             value = f"{left[0]:+.2f}" if single_entry else f"{left[0]:+.2f} ~ {right[0]:+.2f}"
