@@ -145,6 +145,149 @@ class DailyReportShiftTests(unittest.TestCase):
             finally:
                 book.close()
 
+    def test_c401_inspection_rows_follow_ut_and_paut_activity(self):
+        template = ROOT / 'home/src/site_apps/central/resources/Template_DailyWorkReport.xlsx'
+        for active, expected in [
+            (['UT'], ['RT', 'UT', 'MT', 'PT']),
+            (['PAUT'], ['RT', 'PAUT', 'MT', 'PT']),
+            (['UT', 'PAUT'], ['RT', 'UT', 'PAUT', 'MT', 'PT']),
+        ]:
+            with self.subTest(active=active), tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
+                frame = pd.DataFrame([
+                    {'검사방법': method, '작업형태': '주간', 'Usage': 1.25, 'Unit': 'M',
+                    '규격': '250A', 'User': '홍길동', 'User2': '김검사', '검사비': i * 1000}
+                    for i, method in enumerate(active, 1)
+                ])
+                output = Path(directory) / 'c401.xlsx'
+                data = {'c401_inspection_section': True, 'date': datetime.date(2026, 12, 7), 'site': '중앙지사',
+                        'methods': collect_method_totals(frame, include_report_fields=True),
+                        'rtk': {'코드적용 부적합': 2, '기타': 1}, 'rtk_total': 3,
+                        'ot_status': [
+                            {'names': '홍길동', 'company': '다림건설(주)', 'client': '',
+                             'method': 'MT', 'worktime': '09:00~20:00'},
+                            {'names': '김검사', 'company': '다림건설(주)', 'client': '한국지역난방공사', 'method': 'MT',
+                             'worktime': '09:00~19:00' if len(active) == 2 else '09:00~18:00'},
+                            {'names': '홍길동', 'company': '검사업체', 'method': 'PT', 'worktime': '09:00~20:00'},
+                        ]}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    DailyWorkReportManager(str(template)).generate_report(data, output)
+                book = openpyxl.load_workbook(output)
+                try:
+                    sheet = book.active
+                    self.assertEqual(sheet['B1'].value, '작 업 내 역 서')
+                    self.assertIn('월요일', sheet['B3'].value)
+                    self.assertEqual([sheet[f'{col}2'].value for col in 'NPR'], ['담 당', '검 토', '승 인'])
+                    self.assertIn('R3:S5', sheet.merged_cells)
+                    self.assertEqual([sheet[f'B{r}'].value for r in range(13, 13 + len(expected))], expected)
+                    self.assertEqual([sheet[f'{col}12'].value for col in 'BEHKNQ'],
+                                     ['검사방법', '규격', '단위', '검사량', '검사자', '비고'])
+                    for i, method in enumerate(active, 1):
+                        row = 13 + expected.index(method)
+                        self.assertEqual([sheet[f'{col}{row}'].value for col in 'EHKNQ'],
+                                         ['250A', 'M', 1.25, '홍길동, 김검사', f'주간 / 합계 {i * 1000:,}원'])
+                    self.assertIsNone(sheet[f'K{13 + expected.index("MT")}'].value)
+                    rtk_row = next(cell.row for row in sheet.iter_rows() for cell in row
+                                   if cell.value == '코드적용\n부적합')
+                    self.assertEqual([sheet[f'{col}{rtk_row + 1}'].value for col in 'PRS'],
+                                     ['2매', '1매', '3매'])
+                    offset = len(expected) - 4
+                    self.assertEqual([sheet[f'{col}{37 + offset}'].value for col in 'BDLNPR'],
+                                     ['총인원\n(이름)', '홍길동, 김검사', '결원', '현재원', '소계', '비고'])
+                    self.assertEqual(sheet[f'N{38 + offset}'].value, '2명')
+                    self.assertEqual([sheet.column_dimensions[c].width for c in 'BCDEFGHIJ'],
+                                     [sheet.column_dimensions[c].width for c in 'KLMNOPQRS'])
+                    table_rows = [*range(6, 10), *range(12, 17 + offset),
+                                  rtk_row, rtk_row + 1, *range(37 + offset, 43 + offset)]
+                    if offset:
+                        self.assertTrue(all(18 <= sheet.row_dimensions[r].height <= 32 for r in table_rows))
+                    else:
+                        self.assertEqual({sheet.row_dimensions[r].height for r in table_rows}, {32})
+                    row = 40 + offset
+                    self.assertEqual([sheet[f'{col}{row}'].value for col in 'BDFGI'],
+                                     ['한국지역난방공사\n중앙지사', '홍길동', 'MT, PT', 8000, '09:00~20:00'])
+                    self.assertTrue(sheet[f'B{row}'].alignment.wrap_text)
+                    if len(active) == 2:
+                        self.assertEqual([sheet[f'{col}{row}'].value for col in 'KMOPR'],
+                                         ['한국지역난방공사', '김검사', 'MT', 4000, '09:00~19:00'])
+                    else:
+                        self.assertIsNone(sheet[f'M{row}'].value)
+                finally:
+                    book.close()
+
+    def test_c401_keeps_paut_shifts_in_one_row_and_ut_separate(self):
+        frame = pd.DataFrame([
+            {'검사방법': 'UT', 'Unit': 'POINT', 'Usage': 3},
+            {'검사방법': 'PAUT', '작업형태': '주간', 'Unit': 'M', 'Usage': 6.7208,
+             '조인트수': 8, '규격': '250A', 'User': '부장 홍길동', 'User2': '홍길동 (부장)', '검사비': 1542349},
+            {'검사방법': 'PAUT', '작업형태': '야간', 'Unit': 'M', 'Usage': 11.7614,
+             '조인트수': 14, '규격': '250A', 'User': '[차장] 홍길동', '검사비': 3827759},
+        ])
+        template = ROOT / 'home/src/site_apps/central/resources/Template_DailyWorkReport.xlsx'
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
+            output = Path(directory) / 'paut.xlsx'
+            with contextlib.redirect_stdout(io.StringIO()):
+                DailyWorkReportManager(str(template)).generate_report(
+                    {'c401_inspection_section': True, 'company': '한국지역난방공사', 'site': '중앙지사',
+                     'project_name': '2026년 중앙지사 열수송관 비파괴검사 단가계약',
+                     'equipment': '\n'.join(['MY-2 YOKE AC (NW4413)'] * 5),
+                     'methods': collect_method_totals(frame, include_report_fields=True)}, output)
+            book = openpyxl.load_workbook(output)
+            try:
+                sheet = book.active
+                self.assertEqual(sheet['E6'].value, '한국지역난방공사 중앙지사')
+                self.assertEqual(sheet['E7'].value, '2026년 중앙지사 열수송관 비파괴검사 단가계약')
+                self.assertEqual([sheet[f'B{row}'].value for row in range(13, 18)],
+                                 ['RT', 'UT', 'PAUT', 'MT', 'PT'])
+                self.assertGreater(max(sheet.row_dimensions[r].height for r in (8, 9)), 32)
+                self.assertEqual([sheet.row_dimensions[r].height for r in (6, 7, 14, 15)], [32] * 4)
+                self.assertTrue(all(18 <= sheet.row_dimensions[r].height < 32 for r in (13, 16, 17)))
+                self.assertEqual([sheet[f'{col}15'].value for col in 'EHKNQ'], [
+                    '250A', 'M', '8 POINT / 6.7208 M\n14 POINT / 11.7614 M',
+                    '홍길동', '주간 / 합계 1,542,349원\n야간 / 합계 3,827,759원',
+                ])
+            finally:
+                book.close()
+
+    def test_c401_1_filters_dates_and_site_and_deduplicates_split_rt_rows(self):
+        from site_apps.central.src.services.rt_quality_report import build_rt_quality_workbook, collect_rt_quality
+
+        first = datetime.date(2026, 12, 1)
+        last = datetime.date(2026, 12, 15)
+        base = {'Date': first, 'Site': '중앙지사', '검사방법': 'RT', 'MaterialID': 'film',
+                'EntryTime': '2026-12-01 08:00:00.015', '검사구분': 'ORI', '원본매수': 120,
+                'RTK_센터미스': 2, 'RTK_코드적용 부적합': 1, 'RTK_재검사': 3}
+        rep = dict(base, 검사구분='REP', 원본매수=0, 재검사매수=5, RTK_재검사=0,
+                   RTK_센터미스=0, **{'RTK_코드적용 부적합': 0})
+        records = pd.DataFrame([
+            base, dict(base, 회사코드='split'), rep, dict(rep, 회사코드='split'),
+            dict(base, Site='다른 현장'), dict(base, 검사방법='PAUT'),
+            dict(base, Date=datetime.date(2026, 11, 30)),
+            *(dict(base, Date=datetime.date(2026, 12, day)) for day in range(2, 15)),
+            dict({key: value for key, value in base.items() if key != 'RTK_재검사'}, Date=last),
+            dict(rep, Date=last),
+        ])
+        days = collect_rt_quality(records, '중앙지사', first, last)
+        self.assertEqual(len(days), 15)
+        self.assertEqual(days[0][1], [120, 3, 2, 0, 0, 0, 0, 0, 1, 0])
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
+            output = Path(directory) / 'quality.xlsx'
+            book = build_rt_quality_workbook(days)
+            book.save(output)
+            book.close()
+            book = openpyxl.load_workbook(output)
+            try:
+                self.assertEqual(len(book.worksheets), 2)
+                self.assertEqual([book.active[f'{col}6'].value for col in 'BCD'], [120, 3, 123])
+                self.assertEqual(book.worksheets[1]['A6'].value.date(), last)
+                self.assertEqual([book.worksheets[1][f'{col}6'].value for col in 'BCD'], [120, 0, 120])
+                self.assertEqual(book.worksheets[1]['A2'].value, '기술용역 품질불량 기록표')
+                self.assertEqual(book.active['A19'].value.day, 14)
+                self.assertEqual(book.active['A20'].value, '양식 C 401-1')
+                self.assertIn('$A$1:$M$20', book.active.print_area)
+                self.assertEqual((book.active.page_setup.fitToWidth, book.active.page_setup.fitToHeight), (1, 1))
+            finally:
+                book.close()
+
     def test_pad_breakdown_renders_in_inspection_details(self):
         pad_details = [
             {'work_type': 'PAD(C심)', 'pipe_size': '800A', 'method': 'MT', 'points': 3, 'quantity': 7.6605, 'joints': ['S01', 'S02', 'S03']},
@@ -175,6 +318,64 @@ class DailyReportShiftTests(unittest.TestCase):
                 self.assertIn('PAD 소계', b18_val)
                 self.assertIn('총 검사길이 12.0196 M', b18_val)
                 self.assertIn('Joint: S01, S02, S03', b18_val)
+            finally:
+                book.close()
+
+    def test_c401_material_rows_follow_actual_usage_and_lot(self):
+        from site_apps.central.src.services.report_materials import collect_chemical_usage
+
+        chemicals = collect_chemical_usage(pd.DataFrame([
+            {'NDT_침투제': 1, 'Lot No.': 'P1'},
+            {'NDT_침투제': 2, 'Lot No.': 'P2'},
+            {'NDT_세척제': 1, 'Lot No.': 'C1'},
+            {'NDT_백색페인트': 1, '회사코드': 'NAWOO'},
+            {'NDT_흑색자분': 1, '회사코드': 'NAWOO'},
+        ]), split_by_lot=True)
+        materials = {'RT Other': {'name': 'Carestream MX125', 'spec': '3⅓*12"', 'used': 8, 'lot': 'F1'},
+                     **chemicals}
+        methods = collect_method_totals(pd.DataFrame([
+            {'검사방법': 'MT', '작업형태': '주간', 'Unit': 'M', 'Usage': 0.8784, '관경(Inch)': '125A'},
+        ]), include_report_fields=True, size_lengths={'125A': 0.4392})
+        template = ROOT / 'home/src/site_apps/central/resources/Template_DailyWorkReport.xlsx'
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
+            output = Path(directory) / 'materials.xlsx'
+            with contextlib.redirect_stdout(io.StringIO()):
+                DailyWorkReportManager(str(template)).generate_report(
+                    {'c401_inspection_section': True, 'materials': materials,
+                     'methods': methods,
+                     'inspection_details': [{'method': 'MT', 'shift': '주간', 'pipe_size': '125A',
+                                             'points': 2, 'quantity': 0.8784}]}, output)
+            book = openpyxl.load_workbook(output)
+            try:
+                sheet = book.active
+                self.assertEqual((sheet['H15'].value, sheet['K15'].value), ('M', '2 POINT / 0.8784 M'))
+                self.assertEqual(sheet['K15'].number_format, 'General')
+                self.assertTrue(all(sheet.row_dimensions[row].hidden for row in range(18, 26)))
+                self.assertIsNone(sheet['B18'].value)
+                self.assertTrue(all(sheet.row_dimensions[row].hidden for row in range(26, 32)))
+                self.assertFalse(any(cell.value for row in sheet.iter_rows(min_row=26, max_row=31)
+                                     for cell in row))
+                self.assertEqual([sheet[f'A{row}'].value for row in (32, 36, 43)],
+                                 ['3. 품질불량율(RTK)', '4. 근태 및 O/T현황', '5. 자재수불현황'])
+                self.assertEqual(sheet['F33'].value, '농도\n(현상불량)')
+                self.assertEqual([sheet[f'{col}34'].value for col in 'DFHJL NPRS'.replace(' ', '')],
+                                 ['매'] * 9)
+                rows = [[sheet[f'{col}{row}'].value for col in 'BDHKNQ'] for row in range(44, 48)]
+                self.assertAlmostEqual(sum(sheet.row_dimensions[row].height for row in range(44, 48)),
+                                       7 * (sheet.row_dimensions[12].height + 3))
+                self.assertEqual(rows, [
+                    ['품명', '규격', '단위', 'Lot No.', '일일사용량', '비고'],
+                    ['RT', 'MX125-3⅓*12"', '매', 'F1', 8, None],
+                    ['MT', '백색페인트\n흑색자분', 'CAN\nCAN', None, '1\n1', 'NAWOO\nNAWOO'],
+                    ['PT', '침투액\n침투액\n세척액', 'CAN\nCAN\nCAN', 'P1\nP2\nC1', '1\n2\n1', None],
+                ])
+                self.assertTrue(all(sheet[f'{col}46'].alignment.wrap_text for col in 'DHNQ'))
+                self.assertEqual([sheet[f'{col}48'].value for col in 'BHN'],
+                                 ['양식 C 401-2', '서울검사(주)', 'A4(210X297)'])
+                self.assertIn('$A$1:$S$48', sheet.print_area)
+                self.assertTrue(all(sheet.row_dimensions[row].height >= 16
+                                    for row in (5, 11, 32, 36, 43, 48)))
+                self.assertEqual((sheet.page_setup.fitToWidth, sheet.page_setup.fitToHeight), (1, 1))
             finally:
                 book.close()
 

@@ -83,7 +83,7 @@ def setup_monthly_usage_tab_impl(self):
     columns = ('연도', '월', '현장', '검사방법', '품목명', '수량', '단가', '금액', 
                '작업자', 'OT시간', 'OT금액',
                'OT1', 'OT2', 'OT3', 'OT4', 'OT5', 'OT6', 'OT7', 'OT8', 'OT9', 'OT10', 
-               '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계', 
+               '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '코드적용 부적합', '기타', 'RTK총계',
                '형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제', '비고', '(Full작업자)')
     self.monthly_usage_tree = ttk.Treeview(tree_frame, columns=columns, show='headings',
                                            yscrollcommand=vsb.set, xscrollcommand=hsb.set)
@@ -103,7 +103,7 @@ def setup_monthly_usage_tab_impl(self):
         'OT1': 80, 'OT2': 80, 'OT3': 80, 'OT4': 80, 'OT5': 80,
         'OT6': 80, 'OT7': 80, 'OT8': 80, 'OT9': 80, 'OT10': 80,
         '센터미스': 65, '농도': 65, '마킹미스': 65,
-        '필름마크': 65, '취급부주의': 65, '고객불만': 65, '기타': 65, 'RTK총계': 75,
+        '필름마크': 65, '취급부주의': 65, '고객불만': 65, '코드적용 부적합': 110, '기타': 65, 'RTK총계': 75,
         '형광자분': 75, '흑색자분': 75, '백색페인트': 75, '침투제': 75, '세척제': 75,
         '현상제': 75, '형광침투제': 75, '비고': 180
     }
@@ -159,7 +159,7 @@ def setup_monthly_usage_tab_impl(self):
     self.monthly_usage_tree.bind("<Button-1>", lambda e: self.show_worker_popup(e, self.monthly_usage_tree), add="+")
     
     site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '금액', '형광자분', '흑색자분', '백색페인트', 
-                 '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
+                 '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '코드적용 부적합', '기타', 'RTK총계')
     self.site_summary_tree = ttk.Treeview(site_frame, columns=site_cols, show='headings')
     for col in site_cols:
         self.site_summary_tree.heading(col, text=("자재명" if col == "품목명" else col))
@@ -519,7 +519,7 @@ def update_monthly_usage_view_impl(self, force=False):
     # Removed FilmCount aggregation as it is now integrated into Usage
     
     # Add RTK categories
-    rtk_categories = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타']
+    rtk_categories = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타']
     for cat in rtk_categories:
         if cat in df.columns:
             agg_dict[cat] = safe_sum
@@ -646,6 +646,7 @@ def update_monthly_usage_view_impl(self, force=False):
     total_rtk_film = 0.0
     total_rtk_handling = 0.0
     total_rtk_customer = 0.0
+    total_rtk_code = 0.0
     total_rtk_other = 0.0
     total_ndt_fluorescent_mag = 0.0
     total_ndt_magnet = 0.0
@@ -705,8 +706,9 @@ def update_monthly_usage_view_impl(self, force=False):
         rtk_film = entry.get('RTK_필름마크', 0.0)
         rtk_handling = entry.get('RTK_취급부주의', 0.0)
         rtk_customer = entry.get('RTK_고객불만', 0.0)
+        rtk_code = entry.get('RTK_코드적용 부적합', 0.0)
         rtk_other = entry.get('RTK_기타', 0.0)
-        rtk_total = rtk_center + rtk_density + rtk_marking + rtk_film + rtk_handling + rtk_customer + rtk_other
+        rtk_total = rtk_center + rtk_density + rtk_marking + rtk_film + rtk_handling + rtk_customer + rtk_code + rtk_other
         
         # NDT values
         ndt_fluorescent_mag = entry.get('NDT_형광자분', 0.0)
@@ -739,6 +741,7 @@ def update_monthly_usage_view_impl(self, force=False):
         total_rtk_film += rtk_film
         total_rtk_handling += rtk_handling
         total_rtk_customer += rtk_customer
+        total_rtk_code += rtk_code
         total_rtk_other += rtk_other
         total_ndt_fluorescent_mag += ndt_fluorescent_mag
         total_ndt_magnet += ndt_magnet
@@ -815,6 +818,7 @@ def update_monthly_usage_view_impl(self, force=False):
             f"{rtk_film:.1f}" if rtk_film > 0 else '',
             f"{rtk_handling:.1f}" if rtk_handling > 0 else '',
             f"{rtk_customer:.1f}" if rtk_customer > 0 else '',
+            f"{rtk_code:.1f}" if rtk_code > 0 else '',
             f"{rtk_other:.1f}" if rtk_other > 0 else '',
             f"{rtk_total:.1f}" if rtk_total > 0 else '',
             f"{ndt_fluorescent_mag:.1f}" if ndt_fluorescent_mag > 0 else '',
@@ -837,7 +841,7 @@ def update_monthly_usage_view_impl(self, force=False):
     
     # Add total row at the bottom if there's data
     if not grouped.empty:
-        total_rtk_sum = total_rtk_center + total_rtk_density + total_rtk_marking + total_rtk_film + total_rtk_handling + total_rtk_customer + total_rtk_other
+        total_rtk_sum = total_rtk_center + total_rtk_density + total_rtk_marking + total_rtk_film + total_rtk_handling + total_rtk_customer + total_rtk_code + total_rtk_other
         overall_unit_price = (total_test_fee / total_test_amount) if (total_test_amount > 0 and total_test_fee > 0) else 0.0
         
         # Configure tag for total row
@@ -862,6 +866,7 @@ def update_monthly_usage_view_impl(self, force=False):
             f"{total_rtk_film:.1f}" if total_rtk_film > 0 else '',
             f"{total_rtk_handling:.1f}" if total_rtk_handling > 0 else '',
             f"{total_rtk_customer:.1f}" if total_rtk_customer > 0 else '',
+            f"{total_rtk_code:.1f}" if total_rtk_code > 0 else '',
             f"{total_rtk_other:.1f}" if total_rtk_other > 0 else '',
             f"{total_rtk_sum:.1f}" if total_rtk_sum > 0 else '',
             f"{total_ndt_fluorescent_mag:.1f}" if total_ndt_fluorescent_mag > 0 else '',
@@ -913,8 +918,8 @@ def update_monthly_usage_view_impl(self, force=False):
         if not is_active_m(total_ot_amount): monthly_hide.add('OT금액')
         
         # RTK columns
-        rtk_totals = [total_rtk_center, total_rtk_density, total_rtk_marking, total_rtk_film, total_rtk_handling, total_rtk_customer, total_rtk_other]
-        rtk_col_names_m = ['센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계']
+        rtk_totals = [total_rtk_center, total_rtk_density, total_rtk_marking, total_rtk_film, total_rtk_handling, total_rtk_customer, total_rtk_code, total_rtk_other]
+        rtk_col_names_m = ['센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '코드적용 부적합', '기타', 'RTK총계']
         for i, col in enumerate(rtk_col_names_m[:7]):
             if not is_active_m(rtk_totals[i]): monthly_hide.add(col)
         rtk_sum = sum(rtk_totals)
@@ -989,7 +994,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
     }
 
     # Add RTK fields for RT매수 calculation
-    rtk_fields = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타']
+    rtk_fields = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타']
     for rf in rtk_fields:
         if rf in df.columns: 
             # [DEFENSIVE] Force numeric before aggregation
@@ -1036,7 +1041,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
 
     # [NEW] Track active columns for dynamic hiding
     site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '금액', '형광자분', '흑색자분', '백색페인트', 
-                 '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
+                 '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '코드적용 부적합', '기타', 'RTK총계')
     active_cols = set(['현장', '검사방법', '품목명', '수량', '단가', '금액']) # Mandatory columns
 
     # Define a robust active check for numeric data
@@ -1076,8 +1081,9 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
         r_film = row.get('RTK_필름마크', 0.0)
         r_careless = row.get('RTK_취급부주의', 0.0)
         r_customer = row.get('RTK_고객불만', 0.0)
+        r_code = row.get('RTK_코드적용 부적합', 0.0)
         r_other = row.get('RTK_기타', 0.0)
-        rtk_sum = r_center + r_density + r_marking + r_film + r_careless + r_customer + r_other
+        rtk_sum = r_center + r_density + r_marking + r_film + r_careless + r_customer + r_code + r_other
 
         qty_v = row.get('검사량', 0.0)
         test_fee_v = row.get('검사비', 0.0)
@@ -1105,6 +1111,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
         if is_active(r_film): active_cols.add('필름마크')
         if is_active(r_careless): active_cols.add('취급부주의')
         if is_active(r_customer): active_cols.add('고객불만')
+        if is_active(r_code): active_cols.add('코드적용 부적합')
         if is_active(r_other): active_cols.add('기타')
         if is_active(rtk_sum): active_cols.add('RTK총계')
 
@@ -1155,6 +1162,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
             f"{r_film:.1f}" if is_active(r_film) else '',
             f"{r_careless:.1f}" if is_active(r_careless) else '',
             f"{r_customer:.1f}" if is_active(r_customer) else '',
+            f"{r_code:.1f}" if is_active(r_code) else '',
             f"{r_other:.1f}" if is_active(r_other) else '',
             f"{rtk_sum:.1f}" if is_active(rtk_sum) else ''
         )
@@ -1544,7 +1552,7 @@ def open_detached_monthly_usage_view_impl(self):
 
     columns = ('연도', '월', '현장', '구분', '작업자', '작업시간', 'OT시간', 'OT금액', 'OT1', 'OT2', 'OT3', 'OT4', 'OT5', 'OT6', 'OT7', 'OT8', 'OT9', 'OT10', 
                '수량', '단가', '출장비', '일식', '검사비', '품목명', '센터미스', '농도', '마킹미스', '필름마크', 
-               '취급부주의', '고객불만', '기타', 'RTK총계', '형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제', '비고', '(Full작업자)')
+               '취급부주의', '고객불만', '코드적용 부적합', '기타', 'RTK총계', '형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제', '비고', '(Full작업자)')
 
     tree = ttk.Treeview(tree_frame, columns=columns, show='headings', yscrollcommand=vsb.set, xscrollcommand=hsb.set)
     tree['displaycolumns'] = [c for c in columns if c != '(Full작업자)']
@@ -1571,7 +1579,7 @@ def open_detached_monthly_usage_view_impl(self):
     site_frame = ttk.LabelFrame(paned, text="🏢 현장별 누계")
     paned.add(site_frame, weight=1)
     site_cols = ('현장', '검사방법', '품목명', '수량', '검사비', '출장비', '제경비', '기술료', '환산물량', '재료비', '인건비', '형광자분', '흑색자분', '백색페인트', 
-                 '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
+                 '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '코드적용 부적합', '기타', 'RTK총계')
     site_tree = ttk.Treeview(site_frame, columns=site_cols, show='headings')
     site_vsb = ttk.Scrollbar(site_frame, orient="vertical", command=site_tree.yview)
     site_tree.configure(yscrollcommand=site_vsb.set)

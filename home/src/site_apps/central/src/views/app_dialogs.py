@@ -222,7 +222,7 @@ class AppDialogsMixin:
                     
                     # 4. RTK/NDT (Hide zeros)
                     rtk_found = []
-                    rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
+                    rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타"]
                     for cat in rtk_cats:
                         val = entry.get(f'RTK_{cat}', 0)
                         if val and float(val) > 0:
@@ -1508,9 +1508,12 @@ class AppDialogsMixin:
         rtk_frame = ttk.LabelFrame(material_frame, text="RTK 사용량 (재촬영)", padding=10)
         rtk_frame.pack(side='left', fill='both', expand=True, padx=(0, 5))
         
-        rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
+        rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타"]
+        if str(entry_data.get('검사방법', '')).strip().upper().startswith('RT'):
+            rtk_cats.append('재검사')
         for i, cat in enumerate(rtk_cats):
-            ttk.Label(rtk_frame, text=f"{cat}:").grid(row=i, column=0, padx=5, pady=2, sticky='w')
+            label = 'RTK재검사(매)' if cat == '재검사' else cat
+            ttk.Label(rtk_frame, text=f"{label}:").grid(row=i, column=0, padx=5, pady=2, sticky='w')
             ent = ttk.Entry(rtk_frame, width=10)
             val = entry_data.get(f'RTK_{cat}', 0)
             if pd.isna(val): val = 0

@@ -104,6 +104,8 @@ def setup_daily_usage_tab_impl(self):
     output_menu = tk.Menu(output_button, tearoff=False)
     output_menu.add_command(label='작업일보 출력', command=self.export_daily_work_report)
     output_menu.add_command(label='중앙지사 일보', command=self.export_central_daily_work_report)
+    output_menu.add_command(label='기술용역 품질불량 기록표 (C 401-1)',
+                            command=self.export_rt_quality_report)
     output_button.configure(menu=output_menu)
     output_button.pack(side='right', padx=3)
 
@@ -899,7 +901,7 @@ def setup_daily_usage_tab_impl(self):
 
     # Category definitions for focus flow and loops
     ndt_materials = self.ndt_materials_all
-    rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타", "총계"]
+    rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타", "재검사", "총계"]
 
 
 
@@ -933,13 +935,17 @@ def setup_daily_usage_tab_impl(self):
     self.rtk_grid.grid(row=0, column=1, padx=5, pady=5, sticky='new')
     self.rtk_grid.grid_remove() # [NEW] Hide RTK by default
     
-    for c in range(6): self.rtk_grid.columnconfigure(c, weight=1, uniform="ndt_rtk")
+    for c in range(0, 6, 2):
+        self.rtk_grid.columnconfigure(c, uniform="rtk_labels")
+        self.rtk_grid.columnconfigure(c + 1, weight=1, uniform="rtk_inputs")
     self.rtk_entries = {}
     for i, cat in enumerate(rtk_cats):
         r = i // 3; col = (i % 3) * 2
-        ttk.Label(self.rtk_grid, text=f"{cat}:", font=('Arial', 8)).grid(row=r, column=col, padx=1, pady=1, sticky='w')
+        label = 'RTK재검사(매)' if cat == '재검사' else cat
+        ttk.Label(self.rtk_grid, text=f"{label}:", font=('Arial', 8)).grid(
+            row=r, column=col, padx=(3, 2), pady=1, sticky='e')
         e = ttk.Entry(self.rtk_grid, width=6)
-        e.grid(row=r, column=col+1, padx=1, pady=1, sticky='ew')
+        e.grid(row=r, column=col+1, padx=(0, 8), pady=1, sticky='ew')
         self.rtk_entries[cat] = e
         
         # Focus transition to next RTK entry
@@ -1667,7 +1673,7 @@ def update_daily_usage_view_impl(self):
     # [V10] Sorting is now handled at the beginning of the function for better reliability
     
     # Define RTK categories
-    rtk_categories = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타", "총계"]
+    rtk_categories = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타", "총계"]
     
     # Display entries and calculate totals
     total_rtk = [0.0] * len(rtk_categories)
@@ -1938,13 +1944,13 @@ def update_daily_usage_view_impl(self):
 
         rtk_vals = []
         row_rtk_sum = 0.0
-        for i, cat in enumerate(['센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타']):
+        for i, cat in enumerate(['센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '코드적용 부적합', '기타']):
             v = robust_to_f(entry.get(f'RTK_{cat}', 0))
             rtk_vals.append(f"{v:.1f}" if abs(v) > 0.001 else "")
             row_rtk_sum += v
             if not is_duplicate_split: total_rtk[i] += v
         rtk_vals.append(f"{row_rtk_sum:.1f}" if abs(row_rtk_sum) > 0.001 else "")
-        if not is_duplicate_split: total_rtk[7] += row_rtk_sum
+        if not is_duplicate_split: total_rtk[-1] += row_rtk_sum
         
         # NDT values
         ndt_vals = []
@@ -2194,20 +2200,20 @@ def update_daily_usage_view_impl(self):
             dynamic_col_status[col_name] = is_active(total_indiv_ot_amounts[i-1])
         
         # RTK Columns
-        rtk_col_names = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
+        rtk_col_names = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타"]
         for i, col_name in enumerate(rtk_col_names):
             active_status = is_active(total_rtk[i])
             # [USER REQUEST] Force hide '마킹미스' and others if they have no significant data
-            if col_name in ["마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]:
+            if col_name in ["마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타"]:
                 dynamic_col_status[col_name] = active_status
             else:
                 # '센터미스' and '농도' should follow mandatory_cols but we safeguard here too
                 dynamic_col_status[col_name] = active_status
         
         # Diagnostic Log (visible in terminal for aid)
-        # print(f"DEBUG RTK Totals: {dict(zip(rtk_col_names, total_rtk[:7]))}, Total: {total_rtk[7]}")
+        # print(f"DEBUG RTK Totals: {dict(zip(rtk_col_names, total_rtk[:7]))}, Total: {total_rtk[-1]}")
         
-        dynamic_col_status['RTK총계'] = is_active(total_rtk[7])
+        dynamic_col_status['RTK총계'] = is_active(total_rtk[-1])
         
         # NDT Columns
         ndt_col_names = ["형광자분", "흑색자분", "백색페인트", "침투제", "세척제", "현상제", "형광침투제"]

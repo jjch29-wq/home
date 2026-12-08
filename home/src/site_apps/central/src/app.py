@@ -1935,7 +1935,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 '(Full작업자)': "차량점검"
             }
             # Initialize RTK/NDT columns as 0
-            for rtk_cat in ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타", "RTK총계"]:
+            for rtk_cat in ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타", "RTK총계"]:
                 record[f'RTK_{rtk_cat}'] = 0
             for ndt_cat in ["형광자분", "흑색자분", "백색페인트", "침투제", "세척제", "현상제", "형광침투제"]:
                 record[f'NDT_{ndt_cat}'] = 0
@@ -3042,7 +3042,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         """Calculate total RTK usage"""
         try:
             total = 0
-            rtk_categories = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
+            rtk_categories = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "코드적용 부적합", "기타"]
             for category in rtk_categories:
                 value = self.rtk_entries[category].get()
                 if value:
@@ -3128,6 +3128,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         rtk_data = {}
         for cat, ent in self.rtk_entries.items():
             rtk_data[f'RTK_{cat}'] = to_f(ent)
+        if self.cb_daily_test_method.get().strip().upper() != 'RT':
+            rtk_data['RTK_재검사'] = 0.0
 
         # 3. 차량 데이터 수집 (하단 고정 패널 + 추가 차량 탭)
         panel = getattr(self, 'vehicle_panel', None)
@@ -3356,6 +3358,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                             row_record[wt_k] = ""
                             row_record[ot_k] = ""
                         for k in rtk_data: row_record[k] = 0.0
+                        if cd['is_primary'] and r_type == 'REP' and 'ORI' not in record_types:
+                            row_record['RTK_재검사'] = rtk_data.get('RTK_재검사', 0.0)
                     else:
                         for k, v in rtk_data.items(): row_record[k] = v
 
@@ -3559,6 +3563,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
     def export_daily_work_report(self, *args, **kwargs):
         from site_apps.central.src.services.excel_exporter import export_daily_work_report_impl
         return export_daily_work_report_impl(self, *args, **kwargs)
+
+    def export_rt_quality_report(self):
+        from site_apps.central.src.services.rt_quality_report import show_rt_quality_export
+        show_rt_quality_export(self, self.root)
 
     def export_central_daily_work_report(self, *args, **kwargs):
         from site_apps.central.src.services.excel_exporter import export_central_daily_work_report_impl

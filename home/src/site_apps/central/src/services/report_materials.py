@@ -30,7 +30,19 @@ def _fmt_qty(val):
     return f"{int(val)}" if float(val).is_integer() else f"{val:g}"
 
 
-def collect_chemical_usage(records, company_entries=()):
+def collect_chemical_usage(records, company_entries=(), *, split_by_lot=False):
+    if split_by_lot and not records.empty:
+        lots = pd.Series('', index=records.index, dtype=object)
+        for column in ('Lot No.', 'LotNo'):
+            if column in records:
+                values = records[column].fillna('').astype(str).str.strip()
+                lots = lots.where(lots.ne(''), values)
+        if lots.ne('').any():
+            result = {}
+            for lot, rows in records.groupby(lots.to_numpy(), sort=False):
+                for key, item in collect_chemical_usage(rows).items():
+                    result[(key, lot)] = dict(item, lot=lot)
+            return result
     totals = {key: 0.0 for key in CHEMICALS}
     company_totals = {key: {} for key in CHEMICALS}
     if not records.empty:
