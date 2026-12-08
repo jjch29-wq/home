@@ -228,6 +228,12 @@ def render_review_sheet(data, metadata, diagram, *, ut_entries=None, ut_scan=Non
     velocity = piece["compression" if longitudinal_wave else "shear"]
     basic_rows = [(tr("형상 / 치수", "Geometry / dimensions"), f'{shape_name} · {dimensions}'),
                   (velocity_label, f'{piece["material"]} · {fmt(velocity)} mm/µs')]
+    if not longitudinal_wave and any(
+        probe["hardware"]["transducer_part"] == "4DM16X2SM-16X6-A27"
+        and probe["hardware"]["wedge_part"] in ("SA27-DNCR-IHC DMA", "SA27-DN55L-FD15-IHC DMA")
+        for probe in data["probes"]
+    ):
+        basic_rows.append((tr("A27 종파 음속", "A27 longitudinal velocity"), f'{fmt(piece["compression"])} mm/µs'))
     if shape == "사용자 지정":
         left, right = piece.get("left_slope_angle", 0), piece["custom_slope_angle"]
         basic_rows.append((tr("판 경사각", "Plate slopes"),

@@ -362,6 +362,8 @@ HARDWARE_DEFAULTS = {"transducer_part": "", "manufacturer": "", "serial_number":
 
 
 def known_wedge_wave(wedge, transducer):
+    if transducer == A27_DMA_PROBE and wedge in A27_FLAT_PRESETS:
+        return "longitudinal"
     if transducer.strip().upper() in MWB_PRESETS.values():
         return "shear"
     match = re.fullmatch(r"SA\d+-(?:N\d+|0)(S|L)(?:-.*)?", wedge.strip().upper())
@@ -1745,25 +1747,31 @@ class Viewer:
         ttk.Button(header, text="장비 설정…", command=self.configure_instrument).pack(side="left", padx=(4, 0))
         probe_button = ttk.Menubutton(header, text="탐촉자 추가")
         probe_menu = tk.Menu(probe_button, tearoff=False)
+        dual_menu = tk.Menu(probe_menu, tearoff=False)
         for label in PROBE_KINDS:
             if label in ("PA", "듀얼 PA"):
-                side_menu = tk.Menu(probe_menu, tearoff=False)
+                parent = dual_menu if label == "듀얼 PA" else probe_menu
+                side_menu = tk.Menu(parent, tearoff=False)
                 for side_label, side in (("좌측 상면", -1), ("우측 상면", 1)):
                     side_menu.add_command(
                         label=side_label,
                         command=lambda kind=label, placement=side: self.add_probe_type(kind, placement_side=placement),
                     )
-                probe_menu.add_cascade(label=label, menu=side_menu)
+                if label == "듀얼 PA":
+                    dual_menu.add_cascade(label="일반 듀얼 PA", menu=side_menu)
+                    probe_menu.add_cascade(label=label, menu=dual_menu)
+                else:
+                    probe_menu.add_cascade(label=label, menu=side_menu)
             else:
                 command = self.choose_ut_probe if label == "일반 UT" else lambda kind=label: self.add_probe_type(kind)
                 probe_menu.add_command(label=label, command=command)
-        a27_menu = tk.Menu(probe_menu, tearoff=False)
+        a27_menu = tk.Menu(dual_menu, tearoff=False)
         for name, wedge in (("평면 DNCR", A27_DNCR_WEDGE), ("평면 FD15", A27_FD15_WEDGE)):
             side_menu = tk.Menu(a27_menu, tearoff=False)
             for label, side in (("좌측 상면", -1), ("우측 상면", 1)):
                 side_menu.add_command(label=label, command=lambda side=side, wedge=wedge: self.add_a27_flat(side, wedge))
             a27_menu.add_cascade(label=name, menu=side_menu)
-        probe_menu.add_cascade(label="A27 DMA", menu=a27_menu)
+        dual_menu.add_cascade(label="A27 DMA", menu=a27_menu)
         probe_menu.add_separator()
         t_probe_menu = tk.Menu(probe_menu, tearoff=False)
         for label, side in (("좌측 수직면", 1), ("우측 수직면", -1), ("좌우 수직면", None)):
@@ -3085,8 +3093,7 @@ class Viewer:
         self.show_probes.set(True)
         self.tabs.select(self.canvas)
         self.draw()
-        if not self.uses_longitudinal_wave():
-            self.drawing_status.configure(text="A27은 종파용입니다. 시험체 설정에서 종파 직사빔을 적용하세요.")
+        self.drawing_status.configure(text=f"A27 종파 직사빔 · 시험체 종파 음속 {self.compression.get():g} mm/µs")
 
     def clear_probes(self):
         for card in self.probe_controls.winfo_children():
@@ -4012,7 +4019,7 @@ class Viewer:
                            **recorded)
 
         def beam_estimate_text(beamset, active):
-            speed = self.beam_speed()
+            speed = self.beam_speed(hardware)
             wedge_angle = wedge_profile(hardware).angle
             projected = [pa_refracted_aperture(active, wedge_angle, angle, hardware["velocity"], speed)
                          for angle in beamset.angles()]
@@ -4053,17 +4060,17 @@ class Viewer:
             summary.configure(text=f"빔 {len(angles)}개{interval} · 사용 개구 {used:.2f} mm")
             incline = self.piece_incline()
             left_incline = self.piece_left_incline()
-            matching_wave = matches_probe_wave(hardware, self.uses_longitudinal_wave())
+            matching_wave = self.probe_wave_matches(hardware)
             rays = list(probe_rays(offset.get(), direction, kind, color, self.thickness.get(), incline,
                                    self.piece_length.get() / 2, beamsets=[beamset], pitch=hardware["pitch"],
-                                   element_count=count, wedge_speed=hardware["velocity"], part_speed=self.beam_speed(),
+                                   element_count=count, wedge_speed=hardware["velocity"], part_speed=self.beam_speed(hardware),
                                    reverse_elements=reversed_order, wedge=wedge_profile(hardware), caps=self.ray_caps(),
                                    outline=self.filled_butt_outline() or self.piece_outline, left_incline=left_incline,
                                    direct_only=self.direct_only)) if matching_wave else []
             entry_x = [path[1][0] for _, path in rays]
             if not single and beamset.focus_length > 0:
                 flat_top = not self.piece_outline and not incline and not left_incline
-                velocity = self.beam_speed()
+                velocity = self.beam_speed(hardware)
                 visible_foci = 0
                 weld_foci = 0
                 _, groove_angle, root, gap, _, _ = self.weld
@@ -4102,7 +4109,7 @@ class Viewer:
             if automatic.get() and matching_wave:
                 slope = -incline if offset.get() > 0 else left_incline
                 incident_angles = [vectors[2] for angle in beamset.angles()
-                                   if (vectors := interface_vectors(angle, direction, slope, hardware["velocity"], self.beam_speed()))]
+                                   if (vectors := interface_vectors(angle, direction, slope, hardware["velocity"], self.beam_speed(hardware)))]
                 if incident_angles:
                     position_label.configure(text=position_label.cget("text") +
                                              f"\n입사각 {min(incident_angles):.2f}° ~ {max(incident_angles):.2f}° (면 법선 기준)")
@@ -4404,6 +4411,9 @@ class Viewer:
                               fill="#645fa8", outline="#343454", tags=(*tags, "transducer_body"))
         model_tags = (*tags, "hardware_model_label")
         transducer_part = hardware["transducer_part"].strip()
+        a27 = transducer_part == A27_DMA_PROBE
+        if a27:
+            transducer_part = "A27"
         if transducer_part:
             x0, y0, x1, y1 = points(local(*body[1]), local(*body[2]))
             contact_x, contact_y = points(local(*body[0]))
@@ -4416,6 +4426,8 @@ class Viewer:
                                    text=transducer_part, angle=angle, font=("TkDefaultFont", 8),
                                    fill="#18283c", tags=model_tags)
         wedge_part = hardware["wedge_part"].strip()
+        if a27:
+            wedge_part = {A27_DNCR_WEDGE: "DNCR", A27_FD15_WEDGE: "FD15"}.get(wedge_part, wedge_part)
         if wedge_part:
             x0, y0, x1, y1 = points(local(WEDGE_FRONT - 2, 0),
                                     local(WEDGE_FRONT - 2, -wedge.height))
@@ -4430,8 +4442,9 @@ class Viewer:
             canvas.create_line(*points(local(*outer), local(*cable_end)), fill="#334155", width=3,
                                capstyle="round", tags=(*tags, "probe_cable"))
             label += " · 역방향 (4·2번 홀)" if reversed_mount else " · 정방향 (1·3번 홀)"
-        canvas.create_text(*points(local(0, -wedge.height - 5)), text=label, fill="#18283c",
-                           tags=(*tags, "probe_label"))
+        if not a27:
+            canvas.create_text(*points(local(0, -wedge.height - 5)), text=label, fill="#18283c",
+                               tags=(*tags, "probe_label"))
 
     def draw_side_probes(self, canvas, points):
         if not self.show_probes.get():
@@ -4489,11 +4502,11 @@ class Viewer:
             conventional = kind == "일반 UT"
             rays = []
             if hardware["show_wedge"]:
-                if (enabled.get() or conventional) and matches_probe_wave(hardware, self.uses_longitudinal_wave()):
+                if (enabled.get() or conventional) and self.probe_wave_matches(hardware):
                     rays = list(probe_rays(position, direction, kind, color, self.thickness.get(), 0,
                                            self.piece_length.get() / 2, beamsets=beamsets, pitch=hardware["pitch"],
                                            element_count=hardware["elements"], wedge_speed=hardware["velocity"],
-                                           part_speed=self.beam_speed(), reverse_elements=hardware["reverse_elements"],
+                                           part_speed=self.beam_speed(hardware), reverse_elements=hardware["reverse_elements"],
                                            wedge=wedge, outline=mount.outline, direct_only=self.direct_only))
                 if not conventional:
                     canvas.create_polygon(*points(*(local(*point) for point in wedge.outline())),
@@ -5819,13 +5832,21 @@ class Viewer:
         return (austenitic_longitudinal_material(self.material.get())
                 or (self.direct_only and self.direct_longitudinal))
 
-    def beam_speed(self):
-        return self.compression.get() if self.uses_longitudinal_wave() else self.shear.get()
+    def probe_uses_longitudinal_wave(self, hardware):
+        return (hardware["transducer_part"] == A27_DMA_PROBE and hardware["wedge_part"] in A27_FLAT_PRESETS
+                or self.uses_longitudinal_wave())
+
+    def probe_wave_matches(self, hardware):
+        return matches_probe_wave(hardware, self.probe_uses_longitudinal_wave(hardware))
+
+    def beam_speed(self, hardware=None):
+        longitudinal = self.uses_longitudinal_wave() if hardware is None else self.probe_uses_longitudinal_wave(hardware)
+        return self.compression.get() if longitudinal else self.shear.get()
 
     def wedge_wave_notice(self):
         longitudinal = self.uses_longitudinal_wave()
         names = [probe[5] for probe in self.visible_probes()
-                 if probe[1].get() and probe[-2]["show_wedge"] and not matches_probe_wave(probe[-2], longitudinal)]
+                 if probe[1].get() and probe[-2]["show_wedge"] and not self.probe_wave_matches(probe[-2])]
         if names:
             wave = "종파" if longitudinal else "횡파"
             return f"{', '.join(names)} · {wave}용 탐촉자·웨지 설정 필요"
@@ -5854,7 +5875,7 @@ class Viewer:
         for offset, enabled, color, direction, kind, _, _, hardware, beamsets in self.visible_probes():
             bounds = self.direct_access[0 if direction > 0 else 1]
             if ((not current and bounds == "blocked") or not enabled.get() or not hardware["show_wedge"] or hardware.get("side_mount")
-                    or kind == "TOFD" or not matches_probe_wave(hardware, self.uses_longitudinal_wave())):
+                    or kind == "TOFD" or not self.probe_wave_matches(hardware)):
                 continue
             wedge = wedge_profile(hardware)
             front = offset.get() + direction * WEDGE_FRONT
@@ -5866,7 +5887,7 @@ class Viewer:
                 mid = (low + high) / 2
                 rays = probe_rays(mid - direction * WEDGE_FRONT, direction, kind, color, thickness, 0, edge,
                                   beamsets=beamsets, pitch=hardware["pitch"], element_count=hardware["elements"],
-                                  wedge_speed=hardware["velocity"], part_speed=self.beam_speed(),
+                                  wedge_speed=hardware["velocity"], part_speed=self.beam_speed(hardware),
                                   reverse_elements=hardware["reverse_elements"], wedge=wedge, direct_only=True)
                 for _, (_, entry, end_point, *_) in rays:
                     dx, dy = end_point[0] - entry[0], end_point[1] - entry[1]
@@ -6038,7 +6059,7 @@ class Viewer:
                                        direct_reach=self.direct_weld_reach()[1],
                                        longitudinal_wave=self.uses_longitudinal_wave(),
                                        wave_mismatches={index for index, probe in enumerate(self.probes)
-                                                        if not matches_probe_wave(probe[-2], self.uses_longitudinal_wave())})
+                                                        if not self.probe_wave_matches(probe[-2])})
         finally:
             self.annotation_selection = selection
             self.draw()
@@ -6250,11 +6271,11 @@ class Viewer:
             conventional = kind == "일반 UT"
             rays = []
             ray_options = dict(pitch=hardware["pitch"], element_count=hardware["elements"],
-                               wedge_speed=hardware["velocity"], part_speed=self.beam_speed(),
+                               wedge_speed=hardware["velocity"], part_speed=self.beam_speed(hardware),
                                reverse_elements=hardware["reverse_elements"], wedge=wedge,
                                caps=self.ray_caps(), outline=filled_butt or outline, left_incline=left_incline,
                                direct_only=self.direct_only)
-            matching_wave = matches_probe_wave(hardware, self.uses_longitudinal_wave())
+            matching_wave = self.probe_wave_matches(hardware)
             if hardware["show_wedge"]:
                 if (enabled.get() or conventional) and matching_wave:
                     rays = list(probe_rays(x, direction, kind, color, thickness, incline, edge,
@@ -6390,13 +6411,13 @@ class Viewer:
                                             outline=color, tags=("plan_probe", "wedge_body"))
                 canvas.create_text((tail + nose) / 2, max(top, min(z(b) for _, b in spans)) - 8,
                                    text=label, anchor="s", fill="#18283c", tags=("plan_probe", "probe_label"))
-            if enabled.get() and hardware["show_wedge"] and matches_probe_wave(hardware, self.uses_longitudinal_wave()):
+            if enabled.get() and hardware["show_wedge"] and self.probe_wave_matches(hardware):
                 lane_y = scan_y - direction * min(7, (base_y - body_top) / 4)
                 for beam_color, ray in probe_rays(position, direction, kind, color,
                                                    self.thickness.get(), incline, length / 2,
                                                    representative=True, beamsets=beamsets, pitch=hardware["pitch"],
                                                    element_count=hardware["elements"], wedge_speed=hardware["velocity"],
-                                                   part_speed=self.beam_speed(), reverse_elements=hardware["reverse_elements"],
+                                                   part_speed=self.beam_speed(hardware), reverse_elements=hardware["reverse_elements"],
                                                    wedge=wedge, caps=self.ray_caps(), outline=filled_butt or self.piece_outline,
                                                    left_incline=left_incline, direct_only=self.direct_only):
                     if len(ray) < 3:
@@ -6737,7 +6758,7 @@ class Viewer:
                 canvas.tag_bind(tag, "<Button-1>", lambda _event: edit_measurement())
             return
         _, depth, displayed_depth = next(ref for ref in references if ref[0] == selected)
-        panel_height = 352 if displayed_depth is not None else 226
+        panel_height = 386 if displayed_depth is not None else 246
         panel_height += 23 if edit_measurement else 0
         panel_height += 20 if noise_example else 0
         if width < 510 or height < 43 + panel_height or thickness <= 0:
@@ -6747,7 +6768,7 @@ class Viewer:
         left = right - panel_width
         bottom = top + panel_height
         x0, x1 = left + 45, right - 16
-        y0, y1 = top + 66, top + 179
+        y0, y1 = top + 86, top + 199
         tags = ("virtual_ascan",)
         canvas.create_rectangle(left, top, right, bottom, fill="#102033", outline="#45617c", tags=tags)
         canvas.create_text(left + 12, top + 10, anchor="nw", text=f"가상 A스캔 · {label} {angle:g}°",
@@ -6814,7 +6835,7 @@ class Viewer:
                            text=f"깊이 (mm) · {depth:.2f} mm / 가정 진폭 80%",
                            fill="#e2e8f0", tags=tags)
         if displayed_depth is not None:
-            mixed_top, mixed_bottom = y1 + 61, y1 + 128
+            mixed_top, mixed_bottom = y1 + 75, y1 + 142
             mixed_x = x0 + displayed_depth / depth_limit * (x1 - x0)
             canvas.create_text(x0, mixed_top - 5, anchor="sw",
                                text=f"변환 귀환 예시 · 표시 깊이 {displayed_depth:.2f} mm",
@@ -6898,7 +6919,7 @@ class Viewer:
         if show_pa_entries:
             dimension_rows += sum(kind in ("PA", "듀얼 PA") and enabled.get() and hardware["show_wedge"]
                                   and not hardware.get("side_mount")
-                                  and matches_probe_wave(hardware, self.uses_longitudinal_wave())
+                                  and self.probe_wave_matches(hardware)
                                   for _, enabled, _, _, kind, _, _, hardware, _ in self.visible_probes())
         reserve = 22 + dimension_rows * row_spacing if dimension_rows else 0
         entry_dimensions = []
@@ -7013,10 +7034,10 @@ class Viewer:
             selectable = (f"ut_select_{id(hardware)}",) if conventional else ()
             rays = []
             if hardware["show_wedge"]:
-                if (enabled.get() or conventional) and matches_probe_wave(hardware, self.uses_longitudinal_wave()):
+                if (enabled.get() or conventional) and self.probe_wave_matches(hardware):
                     rays = list(probe_rays(x, direction, kind, color, thickness, incline, edge,
                                            beamsets=beamsets, pitch=hardware["pitch"], element_count=hardware["elements"],
-                                           wedge_speed=hardware["velocity"], part_speed=self.beam_speed(),
+                                           wedge_speed=hardware["velocity"], part_speed=self.beam_speed(hardware),
                                            reverse_elements=hardware["reverse_elements"], wedge=wedge,
                                            caps=self.ray_caps(), outline=filled_butt or outline, left_incline=left_incline,
                                            direct_only=self.direct_only))
@@ -7074,7 +7095,7 @@ class Viewer:
                                 px, py = point
                                 depth = py - surface(px)
                                 mixed_depth = (mixed_return_display_depth(depth, self.compression.get(), self.shear.get())
-                                               if number != "②" and self.uses_longitudinal_wave() else None)
+                                               if number != "②" and self.probe_uses_longitudinal_wave(hardware) else None)
                                 ascan_references.append((number, depth, mixed_depth))
                                 sound_path = hypot(px - entry[0], py - entry[1])
                                 lines.append(f"{number} {name}" + (" ◇" if first else ""))
@@ -7094,7 +7115,7 @@ class Viewer:
                                 specimen = (self.piece_shape.get(), edge, thickness, self.material.get(),
                                             self.compression.get(), self.shear.get(), tuple(self.weld))
                                 key = (specimen, offset.get(), scan_z.get(), direction, index, angle, entry, end,
-                                       repr(beamsets[index]), hardware["wedge_part"], self.uses_longitudinal_wave())
+                                       repr(beamsets[index]), hardware["wedge_part"], self.probe_uses_longitudinal_wave(hardware))
                                 ascan_measurement_contexts[id(hardware)] = (key, entry, end, direction,
                                                                             scan_z.get(), specimen)
                             fusion_text = "\n".join(lines)
@@ -7119,7 +7140,7 @@ class Viewer:
                                 contact = (max(-edge, contact[0]), min(edge, contact[1]))
                                 if focus:
                                     law = pa_flat_focus_law(sources, focus[0], entry[1], contact,
-                                                            hardware["velocity"], self.beam_speed())
+                                                            hardware["velocity"], self.beam_speed(hardware))
                             if law:
                                 max_delay = max(delay for *_, delay in law)
                                 focus_info = f"집속 송신 지연 0~{max_delay:.3f} µs · {len(law)}소자"
@@ -7173,7 +7194,7 @@ class Viewer:
                             beam_color = "#aebaca"
                     displayed_path = path
                     if isinstance(path, PaRayPath):
-                        displayed_path = pa_display_path(path, beamsets[path.beamset_index], self.beam_speed())
+                        displayed_path = pa_display_path(path, beamsets[path.beamset_index], self.beam_speed(hardware))
                     canvas.create_line(*points(*displayed_path), fill=beam_color, width=2 if path is focused_ray else 1,
                                        tags=(*tags, "section_beam"))
                     preview_focus = (active and active[0] is beamsets and isinstance(path, PaRayPath)
@@ -7255,6 +7276,7 @@ class Viewer:
                 canvas.create_oval(px - 3, py - 3, px + 3, py + 3, fill="#9a3412", outline="")
 
         index_rows = {-1: 0, 1: 0}
+        index_label_boxes = []
         index_center = self.t_dimensions[2] if t_geometry else 0
         for front, color, _ in index_dimensions:
             front_x, front_y = points((front, surface(front)))
@@ -7262,11 +7284,23 @@ class Viewer:
             side = -1 if front < index_center else 1
             y = min(front_y, center_y) - 28 - index_rows[side] * row_spacing
             index_rows[side] += 1
+            label_x = (center_x + front_x) / 2
+            label_id = canvas.create_text(label_x, y - 2, anchor="s", fill=color,
+                                          text=f"{abs(front - index_center):.2f} mm",
+                                          tags=("probe_index", "probe_index_label"))
+            x0, y0, x1, y1 = canvas.bbox(label_id)
+            while any(x0 - 4 < right and x1 + 4 > left and y0 - 2 < bottom and y1 + 2 > top
+                      for left, top, right, bottom in index_label_boxes):
+                step = max(row_spacing, y1 - y0 + 4)
+                y -= step
+                y0 -= step
+                y1 -= step
+            canvas.coords(label_id, label_x, y - 2)
+            index_label_boxes.append((x0, y0, x1, y1))
             canvas.create_line(front_x, front_y, front_x, y - 3, fill=color, dash=(2, 3), tags=("probe_index",))
             canvas.create_line(center_x, center_y, center_x, y - 3, fill="#64748b", dash=(2, 3), tags=("probe_index",))
             canvas.create_line(center_x, y, front_x, y, fill=color, arrow="both", tags=("probe_index",))
-            canvas.create_text((center_x + front_x) / 2, y - 2, anchor="s", fill=color,
-                               text=f"{abs(front - index_center):.2f} mm", tags=("probe_index",))
+        canvas.tag_raise("probe_index_label")
 
         for row, (_, entry, color, label, selected) in enumerate(entry_dimensions):
             entry_x, entry_y = points(entry)
