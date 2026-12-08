@@ -80,7 +80,7 @@ def load_data_impl(self):
             self.monthly_usage_df = pd.DataFrame(columns=['MaterialID', 'Year', 'Month', 'Site', 'Usage', 'Note', 'Entry Date'])
             self.daily_usage_df = pd.DataFrame(columns=['Date', 'Site', '업체명', 'MaterialID', 'Usage', 'Note', 'EntryTime',
                                             'RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크',
-                                            'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타', '장비명', '검사방법', '검사량',
+                                            'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타', 'RTK_재검사', '장비명', '검사방법', '검사량',
                                             '단가', '출장비', '일식', '검사비', '회사코드',
                                             'User', 'WorkTime', 'OT',
                                             'User2', 'WorkTime2', 'OT2',
@@ -345,7 +345,7 @@ def load_data_impl(self):
                     if 'MaterialID' in self.daily_usage_df.columns:
                         self.daily_usage_df['MaterialID'] = pd.to_numeric(self.daily_usage_df['MaterialID'], errors='coerce')
                     rtk_columns = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 
-                                  'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타']
+                                  'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타', 'RTK_재검사']
                     for col in rtk_columns:
                         if col not in self.daily_usage_df.columns:
                             self.daily_usage_df[col] = 0.0
@@ -361,7 +361,7 @@ def load_data_impl(self):
                 print(f"DEBUG: Failed to load DailyUsage: {e}")
                 self.daily_usage_df = pd.DataFrame(columns=['Date', 'Site', 'MaterialID', 'Usage', 'Note', 'EntryTime',
                                                     'RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크',
-                                                    'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타', 'User', '장비명', '검사량',
+                                                    'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타', 'RTK_재검사', 'User', '장비명', '검사량',
                                                     '단가', '출장비', '일식', '검사비',
                                                     '차량번호', '주행거리', '차량점검', '차량비고', '검사구분', '조인트수', '불량수', '관경(Inch)'])
             
@@ -502,7 +502,7 @@ def load_data_impl(self):
         self.monthly_usage_df = pd.DataFrame(columns=['MaterialID', 'Year', 'Month', 'Site', 'Usage', 'Note', 'Entry Date'])
         self.daily_usage_df = pd.DataFrame(columns=['Date', 'Site', 'MaterialID', 'Usage', 'Note', 'EntryTime',
                                             'RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크',
-                                            'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타', '장비명', '검사량', '회사코드',
+                                            'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타', 'RTK_재검사', '장비명', '검사량', '회사코드',
                                             '업체명', '단가', '출장비', '일식', '검사비', 'FilmCount',
                                             '차량번호', '주행거리', '차량점검', '차량비고', '검사구분', '조인트수', '불량수'])
         self.budget_df = pd.DataFrame(columns=['Site', 'Period', 'Revenue', 'UnitPrice', 'LaborCost', 'MaterialCost', 'Expense', 'OutsourceCost', 'Profit', 'Note', 'LaborDetail', 'MaterialDetail', 'ExpenseDetail', 'Actual_Period', 'Actual_Revenue', 'Actual_UnitPrice', 'Actual_LaborCost', 'Actual_MaterialCost', 'Actual_Expense', 'Actual_OutsourceCost', 'Actual_Profit', 'Actual_Note', 'Actual_LaborDetail', 'Actual_MaterialDetail', 'Actual_ExpenseDetail'])
@@ -515,7 +515,7 @@ def load_data_impl(self):
         'budget_df': ['Revenue', 'UnitPrice', 'LaborCost', 'MaterialCost', 'Expense', 'OutsourceCost', 'Profit', 'Actual_Revenue', 'Actual_UnitPrice', 'Actual_LaborCost', 'Actual_MaterialCost', 'Actual_Expense', 'Actual_OutsourceCost', 'Actual_Profit'],
         'daily_usage_df': ['Usage', '검사량', '단가', '출장비', '일식', '검사비', '수량', 
                             'RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 
-                            'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타'],
+                            'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타', 'RTK_재검사'],
         'materials_df': ['가격', '원가', '수량', '재고하한'],
         'transactions_df': ['Quantity']
     }
