@@ -13,6 +13,7 @@ import re
 from tkcalendar import DateEntry
 import traceback
 from site_apps.central.src.inspection_batch import participation_record, work_interval
+from site_apps.central.src.site_profile import rt_quality_enabled
 from site_apps.central.src.services.inspection_quantity import (
     RT_LONG_FILM, RT_STANDARD_FILM, quantity_per_joint, rt_effective_length_mm,
     straight_weld_length_mm, supports_long_rt_film,
@@ -128,7 +129,7 @@ def setup_daily_usage_tab_impl(self):
     output_menu = tk.Menu(output_button, tearoff=False)
     output_menu.add_command(label='작업일보 출력', command=self.export_daily_work_report)
     output_menu.add_command(label='중앙지사 일보', command=self.export_central_daily_work_report)
-    if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+    if rt_quality_enabled(getattr(self, 'site_profile', None)):
         from site_apps.central.src.services.rt_quality_report import show_rt_quality_export
 
         output_menu.add_command(label='기술용역 품질불량 기록표 (C 401-1)',
@@ -1307,7 +1308,7 @@ def setup_daily_usage_tab_impl(self):
     # Category definitions for focus flow and loops
     ndt_materials = self.ndt_materials_all
     rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타", "총계"]
-    if is_smb:
+    if rt_quality_enabled(self.site_profile):
         rtk_cats[-2:] = ["코드적용 부적합", "기타", "재검사", "총계"]
 
 
@@ -2434,7 +2435,7 @@ def update_daily_usage_view_impl(self):
             rtk_vals.append(f"{v:.1f}" if abs(v) > 0.001 else "")
             row_rtk_sum += v
             if not is_duplicate_split: total_rtk[i] += v
-        if use_smb_work_intervals:
+        if use_smb_work_intervals or sinincheon_hours:
             row_rtk_sum += robust_to_f(entry.get('RTK_코드적용 부적합', 0))
         rtk_vals.append(f"{row_rtk_sum:.1f}" if abs(row_rtk_sum) > 0.001 else "")
         if not is_duplicate_split: total_rtk[7] += row_rtk_sum

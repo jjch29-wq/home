@@ -151,6 +151,11 @@ def get_profiles_root() -> str:
     return os.path.abspath(os.path.join(src_dir, "..", "profiles"))
 
 
+def rt_quality_enabled(profile) -> bool:
+    return (getattr(profile, 'site_type', '') == 'smb_general'
+            or getattr(profile, 'profile_id', '') == 'sinincheon')
+
+
 def get_active_profile_id() -> str:
     raw = os.environ.get(PROFILE_ENV_VAR, "").strip()
     return raw or DEFAULT_PROFILE_ID

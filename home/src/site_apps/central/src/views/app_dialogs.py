@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkcalendar import DateEntry
 import pandas as pd
+from site_apps.central.src.site_profile import rt_quality_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +224,7 @@ class AppDialogsMixin:
                     # 4. RTK/NDT (Hide zeros)
                     rtk_found = []
                     rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
-                    if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+                    if rt_quality_enabled(getattr(self, 'site_profile', None)):
                         rtk_cats[-1:] = ["코드적용 부적합", "기타", "재검사"]
                     for cat in rtk_cats:
                         val = entry.get(f'RTK_{cat}', 0)
@@ -1617,7 +1618,7 @@ class AppDialogsMixin:
         rtk_frame.pack(side='left', fill='both', expand=True, padx=(0, 5))
         
         rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
-        if (getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+        if (rt_quality_enabled(getattr(self, 'site_profile', None))
                 and str(entry_data.get('검사방법', '')).strip().upper() == 'RT'):
             rtk_cats[-1:] = ["코드적용 부적합", "기타", "재검사"]
         for i, cat in enumerate(rtk_cats):
