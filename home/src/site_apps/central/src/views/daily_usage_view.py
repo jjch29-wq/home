@@ -128,6 +128,11 @@ def setup_daily_usage_tab_impl(self):
     output_menu = tk.Menu(output_button, tearoff=False)
     output_menu.add_command(label='작업일보 출력', command=self.export_daily_work_report)
     output_menu.add_command(label='중앙지사 일보', command=self.export_central_daily_work_report)
+    if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+        from site_apps.central.src.services.rt_quality_report import show_rt_quality_export
+
+        output_menu.add_command(label='기술용역 품질불량 기록표 (C 401-1)',
+                                command=lambda: show_rt_quality_export(self, self.root))
     output_button.configure(menu=output_menu)
     output_button.pack(side='right', padx=3)
 
@@ -224,7 +229,7 @@ def setup_daily_usage_tab_impl(self):
     client_container.grid(row=0, column=1, padx=(2, 8), pady=1, sticky='w')
     _is_central = getattr(getattr(self, 'site_profile', None), 'is_central', True)
     is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
-    if _is_central:
+    if _is_central and not is_smb:
         self.cb_daily_client = ttk.Combobox(client_container, width=18, values=['한국지역난방공사', '한국지역난방공사 중앙지사'])
         self.cb_daily_client.set('한국지역난방공사')
     else:
@@ -244,9 +249,12 @@ def setup_daily_usage_tab_impl(self):
             except (OSError, ValueError) as err:
                 messagebox.showerror("시공사 목록 조회 오류", str(err), parent=self.root)
                 return
-            self.cb_daily_company.configure(values=sorted(set(self.companies) | set(names)))
+            registered = sorted(set(self.companies) | set(names))
+            self.cb_daily_company.configure(values=registered)
+            self.cb_daily_client.configure(values=['', *registered])
 
         self.cb_daily_company.configure(postcommand=refresh_company_dropdown)
+        self.cb_daily_client.configure(state='readonly', postcommand=refresh_company_dropdown)
         refresh_company_dropdown()
     self.cb_daily_company.pack(side='left')
     btn_company_mgr = tk.Button(co_container, text="⚙️ 관리", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',

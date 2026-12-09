@@ -4,6 +4,22 @@ from decimal import Decimal
 import pandas as pd
 
 
+def inspection_part_kinds(record):
+    """Return the part categories present in a saved inspection record."""
+    kinds = []
+    for field in ('Joint No.', 'Joint', '품명', '검사품명'):
+        value = record.get(field)
+        if pd.isna(value):
+            continue
+        matches = re.findall(r'\b(?:GEAR|PINION|SHAFT)\b', str(value).upper())
+        if matches:
+            for kind in (matches[-1:] if field in ('Joint No.', 'Joint') else matches):
+                if kind not in kinds:
+                    kinds.append(kind)
+            break
+    return kinds
+
+
 def saved_ndt_report_rows(history, day, company):
     day_key = day.isoformat()
     rows = history.get(day_key, {}).get('ndt_results', [])
@@ -55,6 +71,18 @@ def format_ndt_diameter_memo(rows, day, company):
         lines.append(f'{label} — {" / ".join(parts)}' if label else ' / '.join(parts))
     return '\n'.join(lines)
 
+_INSPECTOR_TITLES = (
+    '본부장|부장|차장|과장|대리|주임|기사|선임|수석|책임|팀장|이사|실장|소장|직장|반장|팀원|계장|사원'
+)
+
+
+def inspector_name(value):
+    name = str(value).strip()
+    if name.lower() in ('', 'nan', 'none', '<na>'):
+        return ''
+    name = re.sub(rf'^\s*(?:[\[(]\s*)?(?:{_INSPECTOR_TITLES})(?:\s*[])]\s*|[\s/]+)', '', name)
+    return re.sub(rf'(?:[\s/]+|\s*[\[(]\s*)(?:{_INSPECTOR_TITLES})\s*[])]?\s*$', '', name).strip()
+
 
 def inspection_method_shift(row):
     def text(value):
@@ -97,7 +125,17 @@ def inspection_method_shift(row):
     return method, '주야간' if shifts else '미구분'
 
 
-def collect_method_totals(records):
+def infer_length_points(method, pipe, quantity, size_lengths):
+    if method not in ('MT', 'PT', 'PAUT') or not pipe or quantity <= 0:
+        return 0
+    size = pipe.strip().upper()
+    length = size_lengths.get(size if size.endswith('A') else f'{size}A', 0)
+    if length > 0 and abs(quantity / length - round(quantity / length)) < .05:
+        return round(quantity / length)
+    return 0
+
+
+def collect_method_totals(records, *, include_report_fields=False, size_lengths=None):
     """Keep different shifts, units and prices on separate report rows."""
     groups = {}
 
@@ -122,6 +160,40 @@ def collect_method_totals(records):
         item['qty'] += qty
         item['travel'] += travel
         item['total'] += total
+        if include_report_fields:
+            kinds = item.setdefault('part_kinds', [])
+            for kind in inspection_part_kinds(row):
+                if kind not in kinds:
+                    kinds.append(kind)
+            if unit.upper() == 'M' and qty > 0:
+                points = next((value for column in ('조인트수', 'POINT', 'Point')
+                               if (value := number(row.get(column))) > 0), 0)
+                if not points:
+                    for column in ('관경(Inch)', '관경', '규격'):
+                        points = infer_length_points(method, str(row.get(column, '')), qty, size_lengths or {})
+                        if points:
+                            break
+                item['points'] = item.get('points', 0) + points
+                if not points:
+                    item['missing_points'] = True
+            for field, columns in (
+                ('spec', ('규격', '관경(Inch)', '관경')),
+                ('inspectors', ('User', '검사자', '작업자', *(f'User{i}' for i in range(2, 11)))),
+            ):
+                values = item.setdefault(field, [])
+                for column in columns:
+                    value = row.get(column)
+                    value = '' if pd.isna(value) else str(value).strip()
+                    if field == 'inspectors':
+                        for person in re.split(r'[,\n]+', value):
+                            name = inspector_name(person)
+                            if name and name not in values:
+                                values.append(name)
+                        continue
+                    if value and value not in values:
+                        values.append(value)
+                        if field == 'spec':
+                            break
     result = {}
     order = {'주간': 0, '야간': 1, '휴일': 2, '주야간': 3, '미구분': 4}
     for (method, shift, unit, price), item in sorted(groups.items(), key=lambda v: (
@@ -129,6 +201,12 @@ def collect_method_totals(records):
         label = f'{method}({shift})'
         key = label if label not in result else f'{label}#{len(result) + 1}'
         result[key] = dict(item, label=label)
+        if include_report_fields:
+            if result[key].pop('missing_points', False):
+                result[key].pop('points', None)
+            result[key].update(method=method, shift=shift,
+                               spec=', '.join(item['spec']),
+                               inspectors=', '.join(item['inspectors']))
     return result
 
 
@@ -162,12 +240,8 @@ def collect_inspection_details(records, size_lengths):
 
     result = []
     for (method, pipe, shift), detail in sorted(groups.items(), key=sort_key):
-        if not detail['points'] and detail['quantity'] > 0 and method in ('MT', 'PT', 'PAUT'):
-            length = size_lengths.get(pipe if pipe.endswith('A') else f'{pipe}A', 0)
-            if length:
-                points = detail['quantity'] / length
-                if abs(points - round(points)) < .05:
-                    detail['points'] = round(points)
+        if not detail['points']:
+            detail['points'] = infer_length_points(method, pipe, detail['quantity'], size_lengths)
         result.append(dict(detail, method=method, pipe_size=pipe, shift=shift))
     return result
 

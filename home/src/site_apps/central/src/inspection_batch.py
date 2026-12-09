@@ -1531,9 +1531,11 @@ class InspectionBatch(ttk.LabelFrame):
 
     def shared(self):
         app = self.app
-        client_val = app.cb_daily_client.get().strip() if hasattr(app, 'cb_daily_client') else '한국지역난방공사'
+        client_val = app.cb_daily_client.get().strip() if hasattr(app, 'cb_daily_client') else ''
+        if not client_val and getattr(getattr(app, 'site_profile', None), 'site_type', '') != 'smb_general':
+            client_val = '한국지역난방공사'
         shared = {'Date': app.ent_daily_date.get_date(), 'Site': resolve_daily_work_site(app),
-                  '발주처': client_val or '한국지역난방공사',
+                  '발주처': client_val,
                   '업체명': app.cb_daily_company.get().strip(),
                   '출장비': number(app.ent_daily_travel_cost.get(), '출장비'),
                   '일식': number(app.ent_daily_meal_cost.get(), '일식'),

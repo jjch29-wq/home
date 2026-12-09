@@ -3274,8 +3274,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 
         # 4. 업체(Company) 데이터 수집 — 발주처('발주처')와 NDT 사용 자재 제조사('회사코드')를 엄격히 분리
         company_data_list = []
-        client_code = self.cb_daily_client.get().strip() if hasattr(self, 'cb_daily_client') else '한국지역난방공사'
-        if not client_code:
+        client_code = self.cb_daily_client.get().strip() if hasattr(self, 'cb_daily_client') else ''
+        if not client_code and getattr(getattr(self, 'site_profile', None), 'site_type', '') != 'smb_general':
             client_code = '한국지역난방공사'
         if hasattr(self, 'ndt_company_entries'):
             for company_entries in self.ndt_company_entries:

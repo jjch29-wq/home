@@ -20,6 +20,7 @@ import sys
 import subprocess
 import re
 from site_apps.central.src.daily_work_report_manager import DailyWorkReportManager
+from site_apps.central.src.services.report_inspection import inspector_name
 
 def export_daily_work_report_impl(self):
     """작업일보를 엑셀 템플릿에 출력합니다."""
@@ -48,7 +49,7 @@ def export_daily_work_report_impl(self):
         
         data = {
             'date': date_val,
-            'company': _clean_str(self.cb_daily_company.get(), '원자력건설'),
+            'company': _clean_str(self.cb_daily_client.get()) if hasattr(self, 'cb_daily_client') else '',
             'project_name': site,
             'standard': _clean_str(self.ent_daily_applied_code.get(), 'KS'),
             'equipment': _clean_str(self.cb_daily_equip.get()),
@@ -63,13 +64,14 @@ def export_daily_work_report_impl(self):
             'materials': {}
         }
 
-        # data['company']는 시공사(cb_daily_company)를 유지하며 NDT 자재 제조사(_company)로 덮어쓰지 않음
-
         # DB 데이터 집합 (Option 1: 전체 합산 버전)
         from site_apps.central.src.site_profile import get_active_profile
 
         profile = get_active_profile()
         is_smb = profile.site_type == 'smb_general'
+        if is_smb:
+            data['company'] = _clean_str(self.cb_daily_company.get())
+            data['company_is_contractor'] = True
         is_sinincheon = profile.profile_id == 'sinincheon'
         batch = getattr(self, 'inspection_batch', None)
         site_records = pd.DataFrame()
@@ -121,6 +123,12 @@ def export_daily_work_report_impl(self):
                                 selected_indices.append(idx)
                     if selected_indices:
                         site_records = df_copy.loc[selected_indices]
+                        if is_smb:
+                            dates = pd.to_datetime(site_records['Date'], errors='coerce').dt.date
+                            sites = site_records['Site'].fillna('').astype(str).str.strip().str.casefold()
+                            if dates.isna().any() or dates.nunique() != 1 or sites.nunique() != 1 or not sites.iloc[0]:
+                                messagebox.showwarning('작업일보 출력', '같은 날짜·현장의 기록을 선택해 주세요.')
+                                return
                         # 현장명/날짜는 첫 번째 선택된 항목 기준으로 업데이트 (데이터 정합성 보장)
                         if 'Site' in site_records.columns: site = str(site_records.iloc[0]['Site']).strip()
                         if 'Date' in site_records.columns: date_val = pd.to_datetime(site_records.iloc[0]['Date']).date()
@@ -144,17 +152,18 @@ def export_daily_work_report_impl(self):
                                 site_records['업체명'].astype(str).str.strip().str.casefold() == company
                             ]
                 
-                # [NEW] site_records에서 장비명, 업체명 및 검사품명 집계 업데이트
+                # 저장된 작업 기준으로 장비명, 발주처와 검사품명을 표시합니다.
                 if not site_records.empty:
                     if '장비명' in site_records.columns:
                         from site_apps.central.src.aux_equipment import report_names
                         equips = report_names(site_records)
                         if equips: data['equipment'] = ", ".join(equips)
                     
-                    comp_col = '업체명' if '업체명' in site_records.columns else ''
-                    if comp_col:
-                        comps = [_clean_str(x) for x in site_records[comp_col].dropna().unique() if _clean_str(x)]
-                        if comps: data['company'] = comps[0] # 첫 번째 유효한 업체명 사용
+                    company_column = '업체명' if is_smb else '발주처'
+                    companies = (_clean_str(value) for value in site_records.get(company_column, ()) if pd.notna(value))
+                    saved_companies = ', '.join(dict.fromkeys(value for value in companies if value))
+                    if saved_companies:
+                        data['company'] = saved_companies
                     
                     if '검사품명' in site_records.columns:
                         items = [_clean_str(x) for x in site_records['검사품명'].dropna().unique() if _clean_str(x)]
@@ -203,7 +212,7 @@ def export_daily_work_report_impl(self):
 
         if is_smb:
             from site_apps.central.src.data_sync import read_daily_work_history
-            from site_apps.central.src.services.report_inspection import format_ndt_diameter_memo, saved_ndt_report_rows
+            from site_apps.central.src.services.report_inspection import saved_ndt_report_rows
             from site_apps.central.src.services.ot_calculator import ot_breakdown
 
             try:
@@ -212,7 +221,6 @@ def export_daily_work_report_impl(self):
                 history = {}
             ndt_rows = saved_ndt_report_rows(history, date_val, data['company'])
             data['date'] = date_val
-            data['ndt_diameter_memo'] = format_ndt_diameter_memo(ndt_rows, date_val, data['company'])
             projects = list(dict.fromkeys(project for row in ndt_rows if (project := _clean_str(row.get('공사명')))))
             if projects:
                 data['project_name'] = ', '.join(projects)
@@ -230,7 +238,8 @@ def export_daily_work_report_impl(self):
         
         if not site_records.empty and method_col:
             from site_apps.central.src.services.report_inspection import collect_method_totals
-            data['methods'] = collect_method_totals(site_records)
+            data['methods'] = collect_method_totals(
+                site_records, include_report_fields=True, size_lengths=getattr(self, 'SIZE_LENGTH', {}))
         else:
             # Fallback to UI values if DB is empty or column missing
             method = self.cb_daily_test_method.get().strip()
@@ -244,7 +253,18 @@ def export_daily_work_report_impl(self):
                 from site_apps.central.src.services.report_inspection import inspection_method_shift
                 method, shift = inspection_method_shift({'검사방법': method,
                     '작업형태': self.ndt_work_time_var.get() if hasattr(self, 'ndt_work_time_var') else ''})
+                selected_names = []
+                if site_records.empty:
+                    for index in range(1, 11):
+                        group = getattr(self, f'worker_group{index}', None)
+                        if group and worker_is_selected(group):
+                            name = inspector_name(group.get_worker())
+                            if name and name not in selected_names:
+                                selected_names.append(name)
                 data['methods'][f'{method}({shift})'] = {
+                    'method': method,
+                    'shift': shift,
+                    'inspectors': ', '.join(selected_names),
                     'unit': unit_val,
                     'qty': float(qty_val.replace(',', '')) if qty_val else 0,
                     'price': float(price_val.replace(',', '')) if price_val else 0,
@@ -254,7 +274,13 @@ def export_daily_work_report_impl(self):
 
         # Original RT points and reject films; REP is a separate record.
         from site_apps.central.src.services.report_inspection import collect_inspection_details, collect_pad_details, inspection_method_shift
+        if is_smb:
+            for item in data['methods'].values():
+                kinds = item.get('part_kinds')
+                if kinds:
+                    item['spec'] = ' / '.join(filter(None, (', '.join(kinds), item.get('spec'))))
         data['inspection_details'] = collect_inspection_details(site_records, getattr(self, 'SIZE_LENGTH', {}))
+        data['c401_inspection_section'] = True
 
         # [NEW] Collect PAD breakdown from work log or last sync
         pad_details = collect_pad_details(date_val, method)
@@ -287,10 +313,14 @@ def export_daily_work_report_impl(self):
                     'shift': inspection_method_shift({'검사방법': u_method,
                         '작업형태': self.ndt_work_time_var.get() if hasattr(self, 'ndt_work_time_var') else ''})[1],
                     'pipe_size': u_pipe,
-                    'points': int(pts_val) if pts_val.is_integer() else pts_val,
+                    'points': pts_val,
                     'quantity': qty_val,
                     'reject_films': float(self.ndt_rej_joint_var.get().replace(',', '') or 0) if u_method == 'RT' else 0,
                 })
+                if site_records.empty and pts_val > 0:
+                    for item in data['methods'].values():
+                        if item.get('method') == u_method and item.get('unit', '').upper() == 'M':
+                            item['points'] = pts_val
 
         # 작업자 및 O/T (간소화 버전)
         # [NEW] 작업자 / OT 정보 DB에서 집계 (현장 탭 기록 기준)
@@ -478,8 +508,8 @@ def export_daily_work_report_impl(self):
         # [NEW] RT 품목별 수량 - DB site_records의 MaterialID로 그룹화 + 품목명/규격 조회
         # D열: 품목명(Name), F열: 규격(Spec), M열: 사용수량(Usage)
         if not site_records.empty and 'MaterialID' in site_records.columns:
-            # MaterialID 기준으로 Usage 합산 및 Name/Spec 조회
-            mat_groups = {}  # key: MaterialID_upper -> {'qty': float, 'name': str, 'spec': str, 'original_id': str}
+            # MaterialID와 Lot별로 사용량을 합산하고 품명과 규격을 조회합니다.
+            mat_groups = {}
             for _, row in site_records.iterrows():
                 mat_id = str(row.get('MaterialID', '')).strip()
                 if not mat_id or mat_id == 'nan':
@@ -488,7 +518,8 @@ def export_daily_work_report_impl(self):
                 try: qty = float(row.get('Usage', 0) or 0)
                 except: pass
 
-                mat_id_upper = mat_id.upper()
+                lot = _clean_str(row.get('Lot No.', '')) or _clean_str(row.get('LotNo', ''))
+                mat_id_upper = (mat_id.upper(), lot)
                 if mat_id_upper not in mat_groups:
                     # MaterialID를 사용하여 materials_df에서 실제 품목명과 규격 조회
                     mat_name_val = mat_id
@@ -535,18 +566,18 @@ def export_daily_work_report_impl(self):
                     
                     mat_groups[mat_id_upper] = {
                         'qty': 0, 'name': mat_name_val, 'spec': mat_spec_val, 'original_id': mat_id, 'disp': disp_name,
-                        'category': mat_cat_val
+                        'category': mat_cat_val, 'lot': lot
                     }
                 mat_groups[mat_id_upper]['qty'] += qty
 
             # [REFINEMENT] Secondary Grouping by Display Name to merge identical items
-            merged_mats = {} # key: disp_name -> grp_data
+            merged_mats = {}
             for _, grp in mat_groups.items():
-                d_name = grp.get('disp', 'Unknown')
-                if d_name not in merged_mats:
-                    merged_mats[d_name] = grp.copy()
+                key = (grp.get('disp', 'Unknown'), grp['lot'])
+                if key not in merged_mats:
+                    merged_mats[key] = grp.copy()
                 else:
-                    merged_mats[d_name]['qty'] += grp['qty']
+                    merged_mats[key]['qty'] += grp['qty']
 
             # Build data['materials'] using merged results
             rt_keys = ['RT T200', 'RT AA400', 'RT Other']
@@ -563,7 +594,7 @@ def export_daily_work_report_impl(self):
                 'MT', 'PT'
             ]
             rt_merged = {}
-            for d_name, grp in merged_mats.items():
+            for (d_name, lot), grp in merged_mats.items():
                 is_chem = any(c in d_name.upper() for c in chem_names)
                 # [IMPROVED] Expanded RT detection to catch films by brand and model
                 rt_keywords = ['RT ', 'RT-', 'FILM', 'CARESTREAM', 'AGFA', 'FUJI', 'KODAK', 'T200', 'AA400', 'MX125', 'M100']
@@ -572,7 +603,7 @@ def export_daily_work_report_impl(self):
                 is_rt_name = any(k in d_name.upper() for k in rt_keywords)
                 
                 if (is_rt_cat or is_rt_name) and not is_chem:
-                    rt_merged[d_name] = grp
+                    rt_merged[d_name, lot] = grp
 
             for d_name, grp in rt_merged.items():
                 print(f"DEBUG: Processing RT Item {rt_counter+1}: {d_name}")
@@ -586,6 +617,7 @@ def export_daily_work_report_impl(self):
                     'used': float(grp['qty']), 
                     'name': grp['name'], 
                     'spec': grp['spec'], 
+                    'lot': grp['lot'],
                     'is_rt': True, 
                     'category': 'RT'
                 }
@@ -601,7 +633,7 @@ def export_daily_work_report_impl(self):
                         val = mats[m_key].get().strip()
                         try: used = int(val) if val else 0
                         except: used = 0
-                        data['materials'][m_key] = {'used': used}
+                        data['materials'][m_key] = {'used': used, 'name': mat_name, 'is_rt': True}
 
         from site_apps.central.src.services.report_materials import collect_chemical_usage
         from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX
@@ -628,7 +660,7 @@ def export_daily_work_report_impl(self):
             if pending:
                 chemical_records = pd.concat([chemical_records, pd.DataFrame(pending)], ignore_index=True)
         data['materials'].update(collect_chemical_usage(
-            chemical_records, getattr(self, 'ndt_company_entries', [])))
+            chemical_records, getattr(self, 'ndt_company_entries', []), split_by_lot=True))
 
         # 2.5 OT Status Gathering
         data['ot_status'] = []
@@ -685,7 +717,11 @@ def export_daily_work_report_impl(self):
                     data['ot_status'].append({
                         'names': worker_name,
                         'company': clean_val(row.get('업체명', '')),
+                        'client': _clean_str(row.get('발주처', '')),
                         'method': clean_val(row.get('검사방법', '')),
+                        'worktime': clean_val(row.get(wt_key, '')) or clean_val(
+                            row.get('작업시간' if i == 1 else f'작업시간{i}', '')),
+                        'legacy_ot': clean_val(row.get(oa_key, '')),
                         'ot_hours': ot_val,
                         'ot_amount': ot_amount
                     })
@@ -709,7 +745,10 @@ def export_daily_work_report_impl(self):
                             data['ot_status'].append({
                                 'names': name,
                                 'company': self.cb_daily_company.get().strip(),
+                                'client': _clean_str(self.cb_daily_client.get()) if hasattr(self, 'cb_daily_client') else '',
                                 'method': self.cb_daily_test_method.get().strip(),
+                                'worktime': wt_val,
+                                'legacy_ot': ot_amt_val,
                                 'ot_hours': wt_val,
                                 'ot_amount': ot_amt_val
                             })
@@ -722,7 +761,8 @@ def export_daily_work_report_impl(self):
         data['rtk'] = {}
         rtk_cats = {
             '센터미스': 'center_miss', '농도': 'density', '마킹미스': 'marking_miss',
-            '필름마크': 'film_mark', '취급부주의': 'handling', '고객불만': 'customer_complaint', '기타': 'etc'
+            '필름마크': 'film_mark', '취급부주의': 'handling', '고객불만': 'customer_complaint',
+            '코드적용 부적합': 'code_nonconformance', '기타': 'etc'
         }
         rtk_total = 0
         if not site_records.empty:
@@ -775,7 +815,15 @@ def export_daily_work_report_impl(self):
                 
         data['rtk_total'] = rtk_total
 
-        default_filename = f"한국지역난방 중앙지사_{date_val.strftime('%Y%m%d')}.xlsx"
+        data['date'] = date_val
+        data['site'] = site
+        project_names = {_clean_str(value) for value in site_records.get('공사명', ())} - {''}
+        if len(project_names) == 1:
+            data['project_name'] = next(iter(project_names))
+        elif not data['project_name']:
+            data['project_name'] = site
+        filename_prefix = '작업일보' if is_smb else '한국지역난방 중앙지사'
+        default_filename = f"{filename_prefix}_{date_val:%Y%m%d}.xlsx"
         save_path = filedialog.asksaveasfilename(
             title="작업일보 저장",
             initialfile=default_filename,

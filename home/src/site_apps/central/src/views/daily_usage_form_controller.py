@@ -563,7 +563,9 @@ def load_daily_usage_to_form_impl(self, record):
                         valid_clients = vals
                 except tk.TclError:
                     pass
-            if client_val in valid_clients or '한국지역난방' in client_val:
+            if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+                self.cb_daily_client.set(explicit_client)
+            elif client_val in valid_clients or '한국지역난방' in client_val:
                 self.cb_daily_client.set(client_val)
             else:
                 self.cb_daily_client.set('한국지역난방공사')
