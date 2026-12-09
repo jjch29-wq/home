@@ -223,10 +223,13 @@ class AppDialogsMixin:
                     # 4. RTK/NDT (Hide zeros)
                     rtk_found = []
                     rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
+                    if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+                        rtk_cats[-1:] = ["코드적용 부적합", "기타", "재검사"]
                     for cat in rtk_cats:
                         val = entry.get(f'RTK_{cat}', 0)
-                        if val and float(val) > 0:
-                            rtk_found.append(f"  - {cat}: {val}")
+                        if pd.notna(val) and str(val).strip() and float(val) > 0:
+                            label = "RTK 재촬영(매)" if cat == "재검사" else cat
+                            rtk_found.append(f"  - {label}: {val}")
                     if rtk_found:
                         full_info.append(f"\n[RT 결함 상세]")
                         full_info.extend(rtk_found)
@@ -1614,12 +1617,19 @@ class AppDialogsMixin:
         rtk_frame.pack(side='left', fill='both', expand=True, padx=(0, 5))
         
         rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
+        if (getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+                and str(entry_data.get('검사방법', '')).strip().upper() == 'RT'):
+            rtk_cats[-1:] = ["코드적용 부적합", "기타", "재검사"]
         for i, cat in enumerate(rtk_cats):
-            ttk.Label(rtk_frame, text=f"{cat}:").grid(row=i, column=0, padx=5, pady=2, sticky='w')
+            label = "RTK 재촬영(매)" if cat == "재검사" else cat
+            ttk.Label(rtk_frame, text=f"{label}:").grid(row=i, column=0, padx=5, pady=2, sticky='w')
             ent = ttk.Entry(rtk_frame, width=10)
-            val = entry_data.get(f'RTK_{cat}', 0)
-            if pd.isna(val): val = 0
-            ent.insert(0, str(val))
+            val = entry_data.get(f'RTK_{cat}')
+            if cat in ('재검사', '코드적용 부적합'):
+                if pd.notna(val) and str(val).strip():
+                    ent.insert(0, f'{float(val):g}')
+            else:
+                ent.insert(0, str(0 if pd.isna(val) else val))
             ent.grid(row=i, column=1, padx=5, pady=2, sticky='w')
             fields[f'RTK_{cat}'] = ent
 
@@ -1823,8 +1833,18 @@ class AppDialogsMixin:
                 except (ValueError, TypeError): new_data[key] = 0.0
                 
             for cat in rtk_cats:
+                if cat in ('코드적용 부적합', '재검사'):
+                    raw = fields[f'RTK_{cat}'].get().strip()
+                    if raw and not (raw.isascii() and raw.isdecimal()):
+                        label = 'RTK 재촬영' if cat == '재검사' else cat
+                        messagebox.showerror("입력 오류", f'{label} 매수는 0 이상의 정수로 입력하세요.')
+                        return
+                    new_data[f'RTK_{cat}'] = int(raw) if raw else (None if cat == '재검사' else 0)
+                    continue
                 try: new_data[f'RTK_{cat}'] = float(fields[f'RTK_{cat}'].get())
                 except (ValueError, TypeError): new_data[f'RTK_{cat}'] = 0.0
+            if '코드적용 부적합' in rtk_cats:
+                new_data['RTK_총계'] = sum(new_data[f'RTK_{cat}'] for cat in rtk_cats if cat != '재검사')
                 
             for cat in ndt_cats:
                 m_key = "".join(cat.split())

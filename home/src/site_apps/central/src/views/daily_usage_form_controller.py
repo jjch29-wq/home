@@ -737,9 +737,13 @@ def load_daily_usage_to_form_impl(self, record):
 
         for cat, ent in self.rtk_entries.items():
             if cat == "총계": continue
-            val = record.get(f'RTK_{cat}', 0)
+            val = record.get(f'RTK_{cat}')
             ent.delete(0, tk.END)
-            if abs(to_f_local(val)) > 0.001: ent.insert(0, str(val))
+            if cat in ('코드적용 부적합', '재검사'):
+                if pd.notna(val) and str(val).strip() and (cat == '재검사' or to_f_local(val)):
+                    ent.insert(0, f'{to_f_local(val):g}')
+            elif abs(to_f_local(val)) > 0.001:
+                ent.insert(0, str(val))
         self.calculate_rtk_total()
 
 

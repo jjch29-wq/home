@@ -560,7 +560,7 @@ def update_monthly_usage_view_impl(self, force=False):
     
     # Add RTK categories
     rtk_categories = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타']
-    for cat in rtk_categories:
+    for cat in [*rtk_categories, 'RTK_코드적용 부적합']:
         if cat in df.columns:
             agg_dict[cat] = safe_sum
     
@@ -689,6 +689,7 @@ def update_monthly_usage_view_impl(self, force=False):
     total_rtk_handling = 0.0
     total_rtk_customer = 0.0
     total_rtk_other = 0.0
+    total_rtk_code = 0.0
     total_ndt_fluorescent_mag = 0.0
     total_ndt_magnet = 0.0
     total_ndt_paint = 0.0
@@ -748,7 +749,8 @@ def update_monthly_usage_view_impl(self, force=False):
         rtk_handling = entry.get('RTK_취급부주의', 0.0)
         rtk_customer = entry.get('RTK_고객불만', 0.0)
         rtk_other = entry.get('RTK_기타', 0.0)
-        rtk_total = rtk_center + rtk_density + rtk_marking + rtk_film + rtk_handling + rtk_customer + rtk_other
+        rtk_code = entry.get('RTK_코드적용 부적합', 0.0)
+        rtk_total = rtk_center + rtk_density + rtk_marking + rtk_film + rtk_handling + rtk_customer + rtk_other + rtk_code
         
         # NDT values
         ndt_fluorescent_mag = entry.get('NDT_형광자분', 0.0)
@@ -782,6 +784,7 @@ def update_monthly_usage_view_impl(self, force=False):
         total_rtk_handling += rtk_handling
         total_rtk_customer += rtk_customer
         total_rtk_other += rtk_other
+        total_rtk_code += rtk_code
         total_ndt_fluorescent_mag += ndt_fluorescent_mag
         total_ndt_magnet += ndt_magnet
         total_ndt_paint += ndt_paint
@@ -876,7 +879,7 @@ def update_monthly_usage_view_impl(self, force=False):
     
     # Add total row at the bottom if there's data
     if not grouped.empty:
-        total_rtk_sum = total_rtk_center + total_rtk_density + total_rtk_marking + total_rtk_film + total_rtk_handling + total_rtk_customer + total_rtk_other
+        total_rtk_sum = total_rtk_center + total_rtk_density + total_rtk_marking + total_rtk_film + total_rtk_handling + total_rtk_customer + total_rtk_other + total_rtk_code
         overall_unit_price = (total_test_fee / total_test_amount) if (total_test_amount > 0 and total_test_fee > 0) else 0.0
         
         # Configure tag for total row
@@ -953,7 +956,7 @@ def update_monthly_usage_view_impl(self, force=False):
         rtk_col_names_m = ['센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계']
         for i, col in enumerate(rtk_col_names_m[:7]):
             if not is_active_m(rtk_totals[i]): monthly_hide.add(col)
-        rtk_sum = sum(rtk_totals)
+        rtk_sum = sum(rtk_totals) + total_rtk_code
         if not is_active_m(rtk_sum): monthly_hide.add('RTK총계')
         
         # NDT columns
@@ -1056,7 +1059,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
 
     # Add RTK fields for RT매수 calculation
     rtk_fields = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타']
-    for rf in rtk_fields:
+    for rf in [*rtk_fields, 'RTK_코드적용 부적합']:
         if rf in df.columns: 
             # [DEFENSIVE] Force numeric before aggregation
             df[rf] = pd.to_numeric(df[rf], errors='coerce').fillna(0.0)
@@ -1145,7 +1148,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
         r_careless = row.get('RTK_취급부주의', 0.0)
         r_customer = row.get('RTK_고객불만', 0.0)
         r_other = row.get('RTK_기타', 0.0)
-        rtk_sum = r_center + r_density + r_marking + r_film + r_careless + r_customer + r_other
+        rtk_sum = r_center + r_density + r_marking + r_film + r_careless + r_customer + r_other + row.get('RTK_코드적용 부적합', 0.0)
 
         qty_v = row.get('검사량', 0.0)
         test_fee_v = row.get('검사비', 0.0)

@@ -1307,6 +1307,8 @@ def setup_daily_usage_tab_impl(self):
     # Category definitions for focus flow and loops
     ndt_materials = self.ndt_materials_all
     rtk_cats = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타", "총계"]
+    if is_smb:
+        rtk_cats[-2:] = ["코드적용 부적합", "기타", "재검사", "총계"]
 
 
 
@@ -1354,7 +1356,8 @@ def setup_daily_usage_tab_impl(self):
     self.rtk_entries = {}
     for i, cat in enumerate(rtk_cats):
         r = i // 3; col = (i % 3) * 2
-        ttk.Label(self.rtk_grid, text=f"{cat}:", font=('Arial', 8)).grid(row=r, column=col, padx=1, pady=1, sticky='w')
+        label = {"코드적용 부적합": "코드적용\n부적합(매)", "재검사": "RTK 재촬영(매)"}.get(cat, cat)
+        ttk.Label(self.rtk_grid, text=f"{label}:", font=('Arial', 8)).grid(row=r, column=col, padx=1, pady=1, sticky='w')
         e = ttk.Entry(self.rtk_grid, width=6)
         e.grid(row=r, column=col+1, padx=1, pady=1, sticky='ew')
         self.rtk_entries[cat] = e
@@ -2431,6 +2434,8 @@ def update_daily_usage_view_impl(self):
             rtk_vals.append(f"{v:.1f}" if abs(v) > 0.001 else "")
             row_rtk_sum += v
             if not is_duplicate_split: total_rtk[i] += v
+        if use_smb_work_intervals:
+            row_rtk_sum += robust_to_f(entry.get('RTK_코드적용 부적합', 0))
         rtk_vals.append(f"{row_rtk_sum:.1f}" if abs(row_rtk_sum) > 0.001 else "")
         if not is_duplicate_split: total_rtk[7] += row_rtk_sum
         

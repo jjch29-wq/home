@@ -38,7 +38,8 @@ def collect_rt_quality(records, site, start, end):
         kind = _text(record.get('검사구분')).upper()
         original = 0 if kind == 'REP' else (
             numeric(record.get('원본매수')) or numeric(record.get('Usage', record.get('검사량'))))
-        retest = numeric(record.get('RTK_재검사')) or numeric(record.get('재검사매수'))
+        explicit_retake = record.get('RTK_재검사')
+        retest = numeric(explicit_retake if _text(explicit_retake) else record.get('재검사매수'))
         causes = [numeric(record.get(f'RTK_{cause}')) or numeric(record.get(cause)) for cause in CAUSES]
         counts = [original, retest, *causes]
         if not any(counts):

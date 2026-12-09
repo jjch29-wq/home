@@ -3147,9 +3147,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         """Calculate total RTK usage"""
         try:
             total = 0
-            rtk_categories = ["센터미스", "농도", "마킹미스", "필름마크", "취급부주의", "고객불만", "기타"]
-            for category in rtk_categories:
-                value = self.rtk_entries[category].get()
+            for category, entry in self.rtk_entries.items():
+                if category in ("총계", "재검사"):
+                    continue
+                value = entry.get()
                 if value:
                     total += float(value)
             self.rtk_entries["총계"].config(state='normal')
@@ -3250,7 +3251,19 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         # 2. RTK 데이터 구성
         rtk_data = {}
+        rtk_retake = None
+        is_rt = self.cb_daily_test_method.get().strip().upper() == 'RT'
         for cat, ent in self.rtk_entries.items():
+            if cat in ('코드적용 부적합', '재검사'):
+                raw = ent.get().strip() if is_rt else ''
+                if raw and not (raw.isascii() and raw.isdecimal()):
+                    label = 'RTK 재촬영' if cat == '재검사' else cat
+                    raise ValueError(f'{label} 매수는 0 이상의 정수로 입력하세요.')
+                if cat == '재검사':
+                    rtk_retake = int(raw or '0') if is_rt else None
+                    continue
+                rtk_data[f'RTK_{cat}'] = int(raw) if raw else 0
+                continue
             rtk_data[f'RTK_{cat}'] = to_f(ent)
 
         # 3. 차량 데이터 수집 (하단 고정 패널 + 추가 차량 탭)
@@ -3498,6 +3511,12 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                         for k in rtk_data: row_record[k] = 0.0
                     else:
                         for k, v in rtk_data.items(): row_record[k] = v
+
+                    if cd['is_primary'] and is_rt:
+                        if r_type == 'REP' and record_types == ['REP'] and 'RTK_코드적용 부적합' in rtk_data:
+                            row_record.update(rtk_data)
+                        if r_type == record_types[-1] and rtk_retake is not None:
+                            row_record['RTK_재검사'] = rtk_retake
 
                     if not cd['is_primary']:
                         for k in ['Usage', '검사량', '단가', '출장비', '검사비', '일식', 'FilmCount']:
@@ -4275,6 +4294,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 is_numeric = k.startswith('NDT_') or k.startswith('RTK_') or k in numeric_cols
                 
                 # Use safe setter to avoid all dtype crashes
+                if k == 'RTK_재검사' and v is None:
+                    self.daily_usage_df.at[df_idx, target_key] = None
+                    continue
                 self._safe_set_daily_df(df_idx, target_key, v, is_numeric=(is_numeric or k == 'MaterialID'))
 
             from site_apps.central.src.models.stock_calculation import synchronize_legacy_chemicals
