@@ -151,6 +151,7 @@ class DailyWorkReportManager:
                         data['inspector'] = clean_n.strip()
                         break
 
+        c401 = data.get('c401_inspection_section', False)
         gen_map = mapping.get('general', {})
         car_text = format_vehicle_numbers(data.get('car_no', ''))
         car_row = sheet[gen_map.get('car_no') or 'N9'].row
@@ -167,8 +168,20 @@ class DailyWorkReportManager:
                 val = car_text
             if key == 'inspection_item' and not val:
                 continue
+            if c401 and key == 'project_name' and val and '\n' not in val:
+                if ' 비파괴검사' in val:
+                    val = val.replace(' 비파괴검사', '\n비파괴검사', 1)
+                else:
+                    spaces = [i for i, char in enumerate(val) if char == ' ']
+                    if spaces:
+                        split_at = min(spaces, key=lambda i: abs(i - len(val) / 2))
+                        val = f'{val[:split_at]}\n{val[split_at + 1:]}'
             safe_write(gen_map.get(key), val,
-                       shrink_to_fit=data.get('c401_inspection_section', False) and key in ('company', 'project_name'))
+                       shrink_to_fit=c401 and key == 'company')
+            if c401 and key == 'project_name' and gen_map.get(key):
+                project_cell = sheet[gen_map[key]]
+                if not isinstance(project_cell, MergedCell):
+                    project_cell.font = black_font
             if key == 'car_no' and gen_map.get(key):
                 car_cell = sheet[gen_map[key]]
                 if isinstance(car_cell, MergedCell):
@@ -194,7 +207,6 @@ class DailyWorkReportManager:
 
         # 2. Methods (Dynamic Offset)
         methods_data = data.get('methods', {})
-        c401 = data.get('c401_inspection_section', False)
         if c401:
             groups = {}
             for key, item in methods_data.items():
@@ -249,24 +261,30 @@ class DailyWorkReportManager:
                 safe_write(f"{c_clear}{r_clear}", "")
 
         if c401:
-            for col, heading in zip('BEHKNQ', ('검사방법', '규격', '단위', '검사량', '검사자', '비고')):
+            for row in (12, *method_base_rows):
+                quantity_border = copy(sheet[f'K{row}'].border)
+                free_cell(sheet, row, 8)
+                free_cell(sheet, row, 11)
+                sheet[f'J{row}'].border = quantity_border
+                sheet.merge_cells(f'H{row}:I{row}')
+                sheet.merge_cells(f'J{row}:M{row}')
+            for col, heading in zip('BEHJNQ', ('검사방법', '규격', '단위', '검사량', '금액', '비고')):
                 safe_write(f'{col}12', heading, is_bold=True)
         method_line_counts = {}
         for r, (m_name, entry) in zip(method_base_rows, report_rows):
             if c401:
                 portions = []
                 for m in entry:
-                    shift = m.get('shift')
-                    amount = f"합계 {m['total']:,.0f}원" if 'total' in m else ''
-                    remark = ' / '.join(part for part in (shift if shift != '미구분' else '', amount) if part)
+                    amount = f"{m['total']:,.0f}원" if 'total' in m else ''
+                    remark = f"단가 {m['price']:,.0f}원" if m.get('price') else ''
                     quantity = m.get('qty')
                     unit = m.get('unit', '')
                     if unit.upper() == 'M' and m.get('points') and quantity is not None:
                         quantity = f"{m['points']:g} POINT / {quantity:.10g} M"
-                    portions.append((m.get('spec', ''), unit, quantity, m.get('inspectors', ''), remark))
+                    portions.append((m.get('spec', ''), unit, quantity, amount, remark))
                 safe_write(f'B{r}', m_name, shrink_to_fit=True)
-                for col, values in zip('EHKNQ', zip(*portions)):
-                    shared = col in 'EHN' and all(value == values[0] for value in values)
+                for col, values in zip('EHJNQ', zip(*portions)):
+                    shared = col in 'EH' and all(value == values[0] for value in values)
                     multiline = len(values) > 1 and not shared
                     if multiline:
                         value = '\n'.join('' if v is None else str(v) for v in values)
@@ -276,7 +294,7 @@ class DailyWorkReportManager:
                     if multiline:
                         sheet[f'{col}{r}'].font = Font(name='맑은 고딕', size=8)
                 method_line_counts[r] = len(entry)
-                sheet[f'K{r}'].number_format = 'General'
+                sheet[f'J{r}'].number_format = 'General'
             else:
                 m = entry
                 safe_write(f'B{r}', m.get('label', m_name)); safe_write(f'E{r}', m.get('unit', ''))
@@ -325,7 +343,9 @@ class DailyWorkReportManager:
                     write_cell(sheet, row, 2, first_label, black_font, header_align)
                 for category, col in rtk_cols.items():
                     label_font = Font(name='맑은 고딕', size=8, color='FF000000') if category == '농도' else black_font
-                    write_cell(sheet, rtk_label_row, col, labels.get(category, category), label_font, header_align)
+                    label_align = (Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+                                   if category == '고객불만' else header_align)
+                    write_cell(sheet, rtk_label_row, col, labels.get(category, category), label_font, label_align)
                 write_cell(sheet, rtk_label_row, 19, '총계', black_font, header_align)
                 sheet.row_dimensions[rtk_label_row].height = 30
             for kor, col_idx in rtk_cols.items():

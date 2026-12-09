@@ -155,7 +155,7 @@ class DailyReportShiftTests(unittest.TestCase):
             with self.subTest(active=active), tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
                 frame = pd.DataFrame([
                     {'검사방법': method, '작업형태': '주간', 'Usage': 1.25, 'Unit': 'M',
-                    '규격': '250A', 'User': '홍길동', 'User2': '김검사', '검사비': i * 1000}
+                    '규격': '250A', 'User': '홍길동', 'User2': '김검사', '단가': i * 800, '검사비': i * 1000}
                     for i, method in enumerate(active, 1)
                 ])
                 output = Path(directory) / 'c401.xlsx'
@@ -179,12 +179,14 @@ class DailyReportShiftTests(unittest.TestCase):
                     self.assertEqual([sheet[f'{col}2'].value for col in 'NPR'], ['담 당', '검 토', '승 인'])
                     self.assertIn('R3:S5', sheet.merged_cells)
                     self.assertEqual([sheet[f'B{r}'].value for r in range(13, 13 + len(expected))], expected)
-                    self.assertEqual([sheet[f'{col}12'].value for col in 'BEHKNQ'],
-                                     ['검사방법', '규격', '단위', '검사량', '검사자', '비고'])
+                    self.assertEqual([sheet[f'{col}12'].value for col in 'BEHJNQ'],
+                                     ['검사방법', '규격', '단위', '검사량', '금액', '비고'])
+                    self.assertIn('H12:I12', sheet.merged_cells)
+                    self.assertIn('J12:M12', sheet.merged_cells)
                     for i, method in enumerate(active, 1):
                         row = 13 + expected.index(method)
-                        self.assertEqual([sheet[f'{col}{row}'].value for col in 'EHKNQ'],
-                                         ['250A', 'M', 1.25, '홍길동, 김검사', f'주간 / 합계 {i * 1000:,}원'])
+                        self.assertEqual([sheet[f'{col}{row}'].value for col in 'EHJNQ'],
+                                         ['250A', 'M', 1.25, f'{i * 1000:,}원', f'단가 {i * 800:,}원'])
                     self.assertIsNone(sheet[f'K{13 + expected.index("MT")}'].value)
                     rtk_row = next(cell.row for row in sheet.iter_rows() for cell in row
                                    if cell.value == '코드적용\n부적합')
@@ -218,9 +220,10 @@ class DailyReportShiftTests(unittest.TestCase):
         frame = pd.DataFrame([
             {'검사방법': 'UT', 'Unit': 'POINT', 'Usage': 3},
             {'검사방법': 'PAUT', '작업형태': '주간', 'Unit': 'M', 'Usage': 6.7208,
-             '조인트수': 8, '규격': '250A', 'User': '부장 홍길동', 'User2': '홍길동 (부장)', '검사비': 1542349},
+             '조인트수': 8, '규격': '250A', 'User': '부장 홍길동', 'User2': '홍길동 (부장)',
+             '단가': 229486, '검사비': 1542349},
             {'검사방법': 'PAUT', '작업형태': '야간', 'Unit': 'M', 'Usage': 11.7614,
-             '조인트수': 14, '규격': '250A', 'User': '[차장] 홍길동', '검사비': 3827759},
+             '조인트수': 14, '규격': '250A', 'User': '[차장] 홍길동', '단가': 325450, '검사비': 3827759},
         ])
         template = ROOT / 'home/src/site_apps/central/resources/Template_DailyWorkReport.xlsx'
         with tempfile.TemporaryDirectory(dir=ROOT / 'tmp') as directory:
@@ -235,15 +238,16 @@ class DailyReportShiftTests(unittest.TestCase):
             try:
                 sheet = book.active
                 self.assertEqual(sheet['E6'].value, '한국지역난방공사 중앙지사')
-                self.assertEqual(sheet['E7'].value, '2026년 중앙지사 열수송관 비파괴검사 단가계약')
+                self.assertEqual(sheet['E7'].value, '2026년 중앙지사 열수송관\n비파괴검사 단가계약')
+                self.assertTrue(sheet['E7'].alignment.wrap_text)
                 self.assertEqual([sheet[f'B{row}'].value for row in range(13, 18)],
                                  ['RT', 'UT', 'PAUT', 'MT', 'PT'])
                 self.assertGreater(max(sheet.row_dimensions[r].height for r in (8, 9)), 32)
                 self.assertEqual([sheet.row_dimensions[r].height for r in (6, 7, 14, 15)], [32] * 4)
                 self.assertTrue(all(18 <= sheet.row_dimensions[r].height < 32 for r in (13, 16, 17)))
-                self.assertEqual([sheet[f'{col}15'].value for col in 'EHKNQ'], [
+                self.assertEqual([sheet[f'{col}15'].value for col in 'EHJNQ'], [
                     '250A', 'M', '8 POINT / 6.7208 M\n14 POINT / 11.7614 M',
-                    '홍길동', '주간 / 합계 1,542,349원\n야간 / 합계 3,827,759원',
+                    '1,542,349원\n3,827,759원', '단가 229,486원\n단가 325,450원',
                 ])
             finally:
                 book.close()
@@ -348,8 +352,11 @@ class DailyReportShiftTests(unittest.TestCase):
             book = openpyxl.load_workbook(output)
             try:
                 sheet = book.active
-                self.assertEqual((sheet['H15'].value, sheet['K15'].value), ('M', '2 POINT / 0.8784 M'))
-                self.assertEqual(sheet['K15'].number_format, 'General')
+                self.assertEqual((sheet['H15'].value, sheet['J15'].value), ('M', '2 POINT / 0.8784 M'))
+                self.assertEqual(sheet['J15'].number_format, 'General')
+                complaint = next(cell for cell in sheet['N'] if cell.value == '고객불만')
+                self.assertTrue(complaint.alignment.shrink_to_fit)
+                self.assertFalse(complaint.alignment.wrap_text)
                 self.assertTrue(all(sheet.row_dimensions[row].hidden for row in range(18, 26)))
                 self.assertIsNone(sheet['B18'].value)
                 self.assertTrue(all(sheet.row_dimensions[row].hidden for row in range(26, 32)))
