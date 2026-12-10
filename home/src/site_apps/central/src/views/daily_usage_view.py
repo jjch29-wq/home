@@ -84,7 +84,7 @@ def setup_daily_usage_tab_impl(self):
     if hasattr(self, 'trigger_mobile_sync'):
         ttk.Button(row1, text="📱 모바일 동기화", command=self.trigger_mobile_sync, style="Primary.TButton").pack(side='left', padx=3)
     
-    tools_button = ttk.Menubutton(row1, text='⚙️ 도구 / 설정 ▾', style="ToolbarMenu.TMenubutton")
+    tools_button = ttk.Menubutton(row1, text='⚙️ 도구 / 설정', style="ToolbarMenu.TMenubutton")
     tools_menu = tk.Menu(tools_button, tearoff=False)
     for label, command in (
         ('NDT 품목 매핑', self.open_ndt_product_map_dialog),
@@ -100,7 +100,7 @@ def setup_daily_usage_tab_impl(self):
     tools_button.configure(menu=tools_menu)
     tools_button.pack(side='right', padx=3)
 
-    output_button = ttk.Menubutton(row1, text='📊 일보 출력 ▾', style="ToolbarMenu.TMenubutton")
+    output_button = ttk.Menubutton(row1, text='📊 일보 출력', style="ToolbarMenu.TMenubutton")
     output_menu = tk.Menu(output_button, tearoff=False)
     output_menu.add_command(label='작업일보 출력', command=self.export_daily_work_report)
     output_menu.add_command(label='중앙지사 일보', command=self.export_central_daily_work_report)
@@ -561,7 +561,7 @@ def setup_daily_usage_tab_impl(self):
     row5.pack(fill='x', pady=3)
     self.lbl_ndt_calc_result = ttk.Label(row5, text="", font=('Malgun Gothic', 9, 'bold'), foreground="#047857")
     self.lbl_ndt_calc_result.pack(side='left', padx=5)
-    ttk.Button(row5, text="👉 검사정보 확인", command=lambda: self.daily_entry_notebook.select(0), width=14).pack(side='right', padx=5)
+    ttk.Button(row5, text="👉 검사정보 확인", command=lambda: self.daily_entry_notebook.select(0), width=0).pack(side='right', padx=5)
 
     def _calculate_ndt_fee():
         try:
