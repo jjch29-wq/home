@@ -4,6 +4,8 @@ import json
 import os
 import re
 import time
+import webbrowser
+from pathlib import Path
 
 try:
     import fitz  # PyMuPDF
@@ -381,6 +383,15 @@ class CodebookApp:
         
         self.tab_report = ttk.Frame(self.notebook)
         self.notebook.add(self.tab_report, text="📈 월간보고서 자동 생성기")
+
+        review_tab = ttk.Frame(self.notebook, padding=16)
+        self.notebook.add(review_tab, text="질문·검토 기록")
+        ttk.Label(review_tab, text="ASME·PAUT 질문과 판본별 원문 대조 기록").pack(anchor="w")
+        ttk.Button(
+            review_tab,
+            text="질문·검토 기록 열기",
+            command=lambda: webbrowser.open(Path(__file__).with_name("review_records.html").resolve().as_uri()),
+        ).pack(anchor="w", pady=8)
         
         # 3. 상태 관리 변수
         self.current_doc_text = ""
