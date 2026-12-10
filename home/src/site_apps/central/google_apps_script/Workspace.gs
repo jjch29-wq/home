@@ -231,6 +231,8 @@ function mobileRecordFromRow(headerRow, row, rowNumber) {
     rtk_handling: safeNum(item['RTK_취급부주의'], 0),
     rtk_complaint: safeNum(item['RTK_고객불만'], 0),
     rtk_etc: safeNum(item['RTK_기타'], 0),
+    rtk_code_nonconformance: safeNum(item['RTK_코드적용 부적합'], 0),
+    rtk_retest: safeNum(item['RTK_재검사'], 0),
     rtk_total: rtkTotal,
     chem_fl_mag: safeNum(item['NDT_형광자분'], 0),
     chem_black_mag: safeNum(item['NDT_흑색자분'], 0),

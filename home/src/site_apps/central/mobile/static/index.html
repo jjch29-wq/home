@@ -500,6 +500,16 @@
             class="rtk-inp w-full bg-slate-50 border border-slate-200 rounded-lg p-1.5 text-xs font-bold text-center">
         </div>
         <div>
+          <label for="rtk-code-nonconformance" class="block text-[11px] text-slate-500 mb-0.5">코드적용 부적합</label>
+          <input type="number" id="rtk-code-nonconformance" min="0" step="1" placeholder="0"
+            class="rtk-inp w-full bg-slate-50 border border-slate-200 rounded-lg p-1.5 text-xs font-bold text-center">
+        </div>
+        <div>
+          <label for="rtk-retest" class="block text-[11px] text-slate-500 mb-0.5">RTK 재검사 (매)</label>
+          <input type="number" id="rtk-retest" min="0" step="1" placeholder="0"
+            class="w-full bg-slate-50 border border-slate-200 rounded-lg p-1.5 text-xs font-bold text-center">
+        </div>
+        <div>
           <label class="block text-[11px] text-purple-600 font-bold mb-0.5">RTK 총계</label>
           <input type="number" id="rtk-total" readonly value="0"
             class="w-full bg-purple-50 border border-purple-200 rounded-lg p-1.5 text-xs font-black text-purple-900 text-center">
@@ -1665,6 +1675,8 @@
         rtk_handling: parseInt(document.getElementById("rtk-handling").value) || 0,
         rtk_complaint: parseInt(document.getElementById("rtk-complaint").value) || 0,
         rtk_etc: parseInt(document.getElementById("rtk-etc").value) || 0,
+        rtk_code_nonconformance: selectedMethod === "RT" ? Number(document.getElementById("rtk-code-nonconformance").value) : 0,
+        rtk_retest: selectedMethod === "RT" ? Number(document.getElementById("rtk-retest").value) : 0,
         rtk_total: parseInt(document.getElementById("rtk-total").value) || 0,
         // Chemicals (7)
         chem_fl_mag: parseFloat(document.getElementById("chem-fl-mag").value) || 0,
@@ -1893,8 +1905,8 @@
         if (r.note) document.getElementById("input-note").value = r.note;
 
         // RTK
-        const rtkFields = ['rtk-center-miss', 'rtk-density', 'rtk-marking-miss', 'rtk-film-mark', 'rtk-handling', 'rtk-complaint', 'rtk-etc', 'rtk-total'];
-        const rtkKeys = ['rtk_center_miss', 'rtk_density', 'rtk_marking_miss', 'rtk_film_mark', 'rtk_handling', 'rtk_complaint', 'rtk_etc', 'rtk_total'];
+        const rtkFields = ['rtk-center-miss', 'rtk-density', 'rtk-marking-miss', 'rtk-film-mark', 'rtk-handling', 'rtk-complaint', 'rtk-etc', 'rtk-code-nonconformance', 'rtk-retest'];
+        const rtkKeys = ['rtk_center_miss', 'rtk_density', 'rtk_marking_miss', 'rtk_film_mark', 'rtk_handling', 'rtk_complaint', 'rtk_etc', 'rtk_code_nonconformance', 'rtk_retest'];
         for (let i = 0; i < rtkFields.length; i++) {
           const el = document.getElementById(rtkFields[i]);
           if (el) el.value = r[rtkKeys[i]] || 0;

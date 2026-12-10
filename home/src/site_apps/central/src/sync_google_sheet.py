@@ -328,6 +328,9 @@ def sync_records_to_excel(
     new_df = pd.DataFrame(new_rows)
     if "ClientRequestID" in new_df and "ClientRequestID" not in daily_df:
         daily_df = daily_df.assign(ClientRequestID="")
+    for col in ("RTK_코드적용 부적합", "RTK_재검사"):
+        if col in new_df and col not in daily_df:
+            daily_df[col] = None
     for col in daily_df.columns:
         if col not in new_df.columns:
             new_df[col] = None
@@ -680,6 +683,12 @@ def two_way_reconcile_with_web_app(
                 if _client_request_id(cr) and not _client_request_id(lr):
                     lr["ClientRequestID"] = _client_request_id(cr)
                     row_changed = True
+                if str(cr.get("검사방법", "")).strip().upper() == "RT":
+                    for col in ("RTK_코드적용 부적합", "RTK_재검사", "RTK_총계", "RTK_RTK총계"):
+                        value = _norm_val(cr.get(col))
+                        if value and value != _norm_val(lr.get(col)):
+                            lr[col] = cr[col]
+                            row_changed = True
                 for col in ["수량", "단가", "검사방법", "User", "검사품명", "Note", "DailyMemo", "Site", "업체명", "발주처", "관경(Inch)", "규격", "출장비", "검사비", "핫태핑차수", "핫태핑개소", "핫태핑관경"]:
                     if col in cr and _norm_val(lr.get(col)) != _norm_val(cr.get(col)):
                         if (col == "DailyMemo"

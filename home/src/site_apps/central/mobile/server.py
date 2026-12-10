@@ -303,6 +303,8 @@ class RecordSaveRequest(BaseModel):
     rtk_handling: float = 0.0
     rtk_complaint: float = 0.0
     rtk_etc: float = 0.0
+    rtk_code_nonconformance: float = 0.0
+    rtk_retest: float = 0.0
     rtk_total: float = 0.0
     # NDT Chemicals (7)
     chem_fl_mag: float = 0.0
@@ -500,6 +502,8 @@ def get_recent_records(date: Optional[str] = None):
                 "rtk_handling": safe_float(row.get("RTK_취급부주의")),
                 "rtk_complaint": safe_float(row.get("RTK_고객불만")),
                 "rtk_etc": safe_float(row.get("RTK_기타")),
+                "rtk_code_nonconformance": safe_float(row.get("RTK_코드적용 부적합")),
+                "rtk_retest": safe_float(row.get("RTK_재검사")),
                 "rtk_total": rtk_total,
                 # Chemicals
                 "chem_fl_mag": safe_float(row.get("NDT_형광자분")),
@@ -587,6 +591,8 @@ def build_row_data(req: RecordSaveRequest, preserve_entry_time: Optional[str] = 
         "RTK_취급부주의": req.rtk_handling,
         "RTK_고객불만": req.rtk_complaint,
         "RTK_기타": req.rtk_etc,
+        "RTK_코드적용 부적합": req.rtk_code_nonconformance,
+        "RTK_재검사": req.rtk_retest,
         "RTK_총계": req.rtk_total,
         "RTK_RTK총계": req.rtk_total,
         # NDT Chemicals (7)
@@ -664,9 +670,10 @@ def save_record(req: RecordSaveRequest):
                 continue
             ws = wb["DailyUsage"]
             headers = [cell.value for cell in ws[1]]
-            if "ClientRequestID" not in headers:
-                headers.append("ClientRequestID")
-                ws.cell(row=1, column=len(headers), value="ClientRequestID")
+            for header in ("ClientRequestID", "RTK_코드적용 부적합", "RTK_재검사"):
+                if header not in headers:
+                    headers.append(header)
+                    ws.cell(row=1, column=len(headers), value=header)
 
             row_values = []
             for h in headers:
@@ -716,6 +723,10 @@ def update_record(req: RecordUpdateRequest):
             target_row_idx = _find_workbook_record(ws, headers, req)
 
             if target_row_idx is not None:
+                for header in ("RTK_코드적용 부적합", "RTK_재검사"):
+                    if header not in headers:
+                        headers.append(header)
+                        ws.cell(row=1, column=len(headers), value=header)
                 for col_idx, h in enumerate(headers, start=1):
                     if h in row_dict:
                         ws.cell(row=target_row_idx, column=col_idx, value=row_dict[h])

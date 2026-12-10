@@ -76,6 +76,7 @@ var APP_CONFIG = {
 var HEADERS = [
   'Date', 'Site', 'MaterialID', 'Usage', 'Note', 'EntryTime',
   'RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타',
+  'RTK_코드적용 부적합', 'RTK_재검사',
   'User', '장비명', '검사량', '단가', '출장비', '일식', '검사비', '검사방법', 'FilmCount',
   'WorkTime', 'OT', 'User2', 'WorkTime2', 'OT2', 'User3', 'WorkTime3', 'OT3',
   'User4', 'WorkTime4', 'OT4', 'User5', 'WorkTime5', 'OT5', 'User6', 'WorkTime6', 'OT6',
@@ -308,6 +309,8 @@ function buildRowMap(req, preserveEntryTime) {
     'RTK_취급부주의': Number(req.rtk_handling || 0),
     'RTK_고객불만': Number(req.rtk_complaint || 0),
     'RTK_기타': Number(req.rtk_etc || 0),
+    'RTK_코드적용 부적합': Number(req.rtk_code_nonconformance || 0),
+    'RTK_재검사': Number(req.rtk_retest || 0),
     'RTK_총계': Number(req.rtk_total || 0),
     'RTK_RTK총계': Number(req.rtk_total || 0),
     // NDT Chemicals (7)
