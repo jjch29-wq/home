@@ -11,7 +11,7 @@
   h1 { line-height: 1.2; margin-bottom: .5rem; }
   .note, .source { color: #41566c; }
   input { width: 100%; padding: 12px; border: 1px solid #889aab; border-radius: 8px; font: inherit; }
-  .views { display: flex; gap: 8px; margin: 12px 0; }
+  .views { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
   button { padding: 8px 14px; background: white; color: #163852; border: 1px solid #55718a; border-radius: 8px; font: inherit; }
   button[aria-pressed="true"] { background: #173b57; color: white; }
   details { background: white; margin-bottom: 10px; padding: 14px; border: 1px solid #cfdae2; border-radius: 10px; }
@@ -23,7 +23,15 @@
 <body>
 <main>
   <h1>질문·검토 기록</h1>
-  <p class="note">ASME·PAUT · 2023년판 기준 · 절차서 작성 참고용</p>
+  <p class="note">ASME 비파괴검사 · 2023년판 기준 · 절차서 작성 참고용</p>
+  <div class="views" role="group" aria-label="검사 방법">
+    <button type="button" data-method="all" aria-pressed="true">전체</button>
+    <button type="button" data-method="PAUT" aria-pressed="false">PAUT</button>
+    <button type="button" data-method="UT" aria-pressed="false">UT</button>
+    <button type="button" data-method="RT" aria-pressed="false">RT</button>
+    <button type="button" data-method="MT" aria-pressed="false">MT</button>
+    <button type="button" data-method="PT" aria-pressed="false">PT</button>
+  </div>
   <label for="query">질문 또는 조항 검색</label>
   <input id="query" type="search" placeholder="예: UW-51, 7.5.5, 필수부록" autocomplete="off">
   <div class="views" role="group" aria-label="보기 방식">
@@ -31,7 +39,7 @@
     <button type="button" data-view="review" aria-pressed="false">절차서 해설</button>
   </div>
   <p id="count" class="note" role="status"></p>
-  <details data-record>
+  <details data-record="PAUT UT">
     <summary>‘XI=9?’</summary>
     <div data-panel="transcript">
       <blockquote><strong>질문</strong> XI=9?
@@ -42,7 +50,7 @@
       <p class="source">원문 대조 · Section V 2023 PDF 173, 176, 181쪽 · VIII-2 2023 PDF 830쪽</p>
     </section>
   </details>
-  <details data-record>
+  <details data-record="PAUT UT RT">
     <summary>UW-51(a)(4) → UW-53(b) → Div. 2 §7.5.5의 의미</summary>
     <div data-panel="transcript">
       <blockquote><strong>질문</strong> UW-51(a)(4) → UW-53(b) → Div. 2 §7.5.5 각각 내용이 뭐지
@@ -57,7 +65,7 @@
       <p class="source">원문 대조 · VIII-1 2023 PDF 213, 215쪽 · VIII-2 2023 PDF 830–831쪽</p>
     </section>
   </details>
-  <details data-record>
+  <details data-record="PAUT UT RT">
     <summary>PAUT로 RT 대체 검토 — 두 부재의 두께가 같거나 다른 경우 (6 mm 기준)</summary>
     <div data-panel="transcript">
       <blockquote><strong>질문</strong> 두 부재의 두께가 서로 다르거나 같을 때, 두께가 6 mm 이상이면 RT 대신 UT(PAUT)를 적용할 수 있나요?
@@ -68,7 +76,7 @@
       <p class="source">근거 · ASME BPVC VIII-1 (2023) UW-51(a)(4), UW-53(b) 및 (c) · UW-53(b) 적용 시 VIII-2 §7.5.5</p>
     </section>
   </details>
-  <details data-record>
+  <details data-record="PAUT UT">
     <summary>PAUT 합부판정에 파괴역학 기반 기준을 적용하는 경우</summary>
     <div data-panel="transcript">
       <blockquote><strong>질문 발췌</strong> 합부판정에 파괴역학 요건을 사용한다면......paut
@@ -79,7 +87,7 @@
       <p class="source">원문 대조 · VIII-2 2023 PDF 830–831쪽 · §§7.5.5.2(c), 7.5.5.3(c)</p>
     </section>
   </details>
-  <details data-record>
+  <details data-record="PAUT UT RT">
     <summary>검토한 내용은 절차서 어디에 들어가야 하나?</summary>
     <div data-panel="transcript">
       <blockquote><strong>질문</strong> 지금 우리가 대화하는 내용이 절차서에 있어야 하는게 아닌가?
@@ -90,7 +98,7 @@
       <p class="source">프로젝트 확인 필요 · 실제 용접부의 RT 요구, 대체 근거, 검사 범위</p>
     </section>
   </details>
-  <details data-record id="uw-53-b">
+  <details data-record="PAUT UT RT" id="uw-53-b">
     <summary>UW-53(b) 자세히 설명해줘</summary>
     <p><strong>UW-53(b)는 RT를 UT로 대체할 때, UT의 검사 방법과 합격판정에 모두 ASME Section VIII, Division 2의 §7.5.5를 적용하라는 조항입니다.</strong> 아래는 기존 절차서 검토 기록과 같은 <strong>2023년판</strong> 기준입니다. <a href="https://www.yumpu.com/en/document/view/68750274/asme-sec-viii-div1-2023/221">ASME VIII-1 2023, UW-53</a></p>
     <p>앞에서 이야기한 <strong>6 mm는 UW-51(a)(4)의 대체 적용 조건</strong>입니다. 예를 들어 6 mm와 20 mm 부재를 접합하면 얇은 쪽이 6 mm이므로 두께 요건을 충족합니다. 그 이음에 UW-53(b) 경로를 적용한다면, 실제로 필요한 검사 체적을 탐상할 수 있는지부터 지시를 어떻게 평가할지까지 §7.5.5에 따라 확인합니다. <a href="https://www.energy.gov/sites/default/files/2024-08/Report%20-%20EN%2013445%2C%20ASME%20VIII%20Div.1%20Comparison.pdf#page=43">UW-51(a)(4) 인용 자료</a></p>
@@ -105,20 +113,50 @@
     <p><a href="https://infosolda.com.br/wp-content/uploads/2024/02/ASME-Sec-VIII-Div2-2023.pdf#page=830">ASME VIII-2 2023, §7.5.5</a></p>
     <p>예를 들어 <strong>6 mm + 20 mm 이음</strong>이라면, 먼저 이음 단면과 두께 전이부를 스캔 계획에 표시합니다. 그 형상에서 요구 검사 체적을 확보할 수 있는지 확인한 뒤, 검출된 지시는 길이·높이·표면까지의 거리와 적용 허용표를 연결해 판정합니다. <strong>절차서에 <code>Section V Article 4</code>만 적으면 합격기준이 빠집니다.</strong> <code>UW-53(b)에 따른 RT 대체 UT의 수행 및 평가는 ASME BPVC Section VIII, Division 2, §7.5.5에 따른다</code>는 문구를 두고, 검사 방법과 합격기준 항목에 각각 적용 조항을 연결하면 됩니다. <a href="https://info.ornl.gov/sites/publications/Files/Pub175791.pdf#page=156">UW-53(b) 적용 해설</a></p>
   </details>
+  <details data-record="PAUT UT RT" id="applicable-code-755">
+    <summary>적용 코드가 ASME SEC.VIII DIV.2 §7.5.5라는 의미는?</summary>
+    <p>PAUT 절차서에 <strong>ASME Section VIII, Division 2, §7.5.5 적용</strong>이라고 쓰면, <strong>RT를 대체하는 UT의 검사 수행과 합격판정에 그 조항을 적용한다</strong>는 의미입니다.</p>
+    <p>앞서 검토한 <strong>Div. 1 압력용기</strong>라면, 압력용기의 제작 코드는 <strong>Div. 1</strong>이고, <strong>UW-53(b)가 UT 검사와 판정에 필요한 Div. 2 §7.5.5를 인용</strong>하는 구조입니다. 절차서에는 각 조항의 역할이 드러나도록 다음처럼 적으면 명확합니다.</p>
+    <table style="width:100%; border-collapse:collapse; text-align:left">
+      <thead><tr><th scope="col">절차서 항목</th><th scope="col">기재 예시</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">제작 코드</th><td>ASME BPVC Section VIII, Division 1, 2023년판</td></tr>
+        <tr><th scope="row">RT를 UT로 대체하는 근거</th><td>Division 1, UW-51(a)(4) 및 UW-53(b)</td></tr>
+        <tr><th scope="row">UT 검사 수행 및 합격판정 기준</th><td>Division 2, §7.5.5, 2023년판</td></tr>
+        <tr><th scope="row">PAUT 검사 기법</th><td>§7.5.5가 인용하는 Section V, Article 4 및 해당 필수부록</td></tr>
+      </tbody>
+    </table>
+    <p><strong>6 mm를 기준으로 대체 가능 여부를 판단하는 근거는 UW-51(a)(4)</strong>이고, <strong>대체하기로 한 뒤 어떻게 검사하고 합부를 판단할지는 §7.5.5</strong>에서 정합니다. <a href="https://info.ornl.gov/sites/publications/Files/Pub175791.pdf#page=156" target="_blank" rel="noopener">UW-53(b) 및 §7.5.5 적용 해설</a></p>
+  </details>
+  <details data-record="PAUT UT RT MT PT">
+    <summary>ASME Section VIII, Division 1은 비파괴검사 코드인가?</summary>
+    <p><strong>Section VIII, Division 1은 압력용기 제작 코드</strong>로, 설계·재료·제작·검사·시험 요건을 다룹니다. <strong>Section V는 비파괴검사 방법과 기법</strong>을 다룹니다.</p>
+    <p>Div. 1 압력용기에서 PAUT로 RT를 대체하는 경우, UW-51(a)(4)와 UW-53(b)가 적용 근거이며, Div. 2 §7.5.5에 따라 UT를 수행하고 합격판정합니다. PAUT 검사 기법은 §7.5.5가 인용하는 Section V, Article 4 및 해당 필수부록을 적용합니다.</p>
+  </details>
 </main>
 <script>
   const query = document.getElementById('query');
   const records = [...document.querySelectorAll('[data-record]')];
   const buttons = [...document.querySelectorAll('[data-view]')];
+  const methods = [...document.querySelectorAll('[data-method]')];
+  let activeMethod = 'all';
   function filter() {
     const terms = query.value.trim().toLowerCase().split(/\s+/);
     let visible = 0;
     for (const record of records) {
       const text = record.textContent.toLowerCase();
-      record.hidden = !terms.every(term => text.includes(term));
+      const matchesMethod = activeMethod === 'all' || record.dataset.record.split(' ').includes(activeMethod);
+      record.hidden = !matchesMethod || !terms.every(term => text.includes(term));
       if (!record.hidden) visible++;
     }
-    document.getElementById('count').textContent = visible ? visible + '개 기록' : '검색 결과가 없습니다.';
+    document.getElementById('count').textContent = visible ? visible + '개 기록' : '해당하는 기록이 없습니다.';
+  }
+  for (const method of methods) {
+    method.addEventListener('click', () => {
+      activeMethod = method.dataset.method;
+      for (const option of methods) option.setAttribute('aria-pressed', String(option === method));
+      filter();
+    });
   }
   for (const button of buttons) {
     button.addEventListener('click', () => {
