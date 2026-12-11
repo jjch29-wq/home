@@ -1601,30 +1601,42 @@ class ReportModeUIMixin:
             self.paut_manual_vars['target_fsh'].set(f"{target_fsh:.1f}%")
 
             h_calc = abs(z1 - z2)
-            self.paut_manual_vars['h'].set(f"{h_calc:.2f}")
             
             # [NEW] D: 중간값, UP: 낮은값, LOW: 높은값 자동 기입
             d_mid = (z1 + z2) / 2
             d_min = min(z1, z2)
             d_max = max(z1, z2)
             
-            self.paut_manual_vars['d'].set(f"{d_mid:.2f}")
             self.paut_manual_vars['D_Upper'].set(f"{d_min:.2f}")
             self.paut_manual_vars['D_Lower'].set(f"{d_max:.2f}")
+            # Retain the precision of the original H-Data inputs.
+            self.paut_manual_vars['h'].set(f"{h_calc:.2f}")
+            self.paut_manual_vars['d'].set(f"{d_mid:.2f}")
 
             self._update_paut_auto_loc()
             self.log(f"📐 h 산출 완료 ({peak}% peak -> {db}dB 강하 목표 {target_fsh:.1f}%): {h_calc:.2f} mm (D:{d_mid:.2f}, U:{d_min:.2f}, L:{d_max:.2f})")
         except Exception as e:
             messagebox.showerror("계산 오류", f"입력값을 확인해주세요: {e}")
 
+    def _update_paut_manual_dimension(self, target, source_keys):
+        try:
+            first, second = (float(self.paut_manual_vars[key].get()) for key in source_keys)
+        except ValueError:
+            self.paut_manual_vars[target].set("")
+            return
+
+        value = (first + second) / 2 if target == 'd' else abs(second - first)
+        self.paut_manual_vars[target].set(f"{value:.2f}")
+
     def _calculate_paut_l(self):
         """[NEW] L1, L2 값을 이용한 결함 길이(L) 자동 계산"""
         try:
-            l1 = float(self.paut_manual_vars['L1'].get() or 0)
-            l2 = float(self.paut_manual_vars['L2'].get() or 0)
-            l_calc = abs(l1 - l2)
-            self.paut_manual_vars['l'].set(f"{l_calc:.2f}")
-            self.log(f"📐 L 산출 완료 (L1:{l1} ~ L2:{l2}): {l_calc:.2f} mm")
+            self._update_paut_manual_dimension('l', ('L1', 'L2'))
+            length = self.paut_manual_vars['l'].get()
+            if not length:
+                messagebox.showerror("계산 오류", "L1, L2에 숫자를 입력해주세요.")
+                return
+            self.log(f"📐 L 산출 완료: {length} mm")
         except Exception as e:
             messagebox.showerror("계산 오류", f"L1, L2 입력값을 확인해주세요: {e}")
 
@@ -1695,10 +1707,20 @@ class ReportModeUIMixin:
             
             res, loc = self.evaluate_paut_flaw(t, h, l, d, nat, mode=eval_mode)
             self.paut_manual_vars['loc'].set(loc)
-            if res == "Accept":
-                self.paut_res_label.config(text=f"{res} (위치: {loc})", fg="white", bg="#27ae60")
-            else:
-                self.paut_res_label.config(text=f"{res} (위치: {loc})", fg="white", bg="#e74c3c")
+            a_text = a_t_text = a_l_text = "-"
+            if h > 0 and loc in ("Surface", "Subsurface"):
+                a = self._paut_flaw_a(h, loc)
+                a_text = f"{a:.3f} mm"
+                if t > 0:
+                    a_t_text = f"{a / t:.3f}"
+                if l > 0:
+                    a_l_text = f"{a / l:.3f}"
+            result_text = (
+                f"판정 근거: {res} (위치: {loc})\n"
+                f"a/t: {a_t_text}   |   a/l: {a_l_text}   |   a: {a_text}"
+            )
+            color = "#27ae60" if res.startswith("Accept") else "#e74c3c"
+            self.paut_res_label.config(text=result_text, fg="white", bg=color)
         except Exception as e:
             messagebox.showerror("입력 오류", f"입력값을 확인해주세요: {e}")
 

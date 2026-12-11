@@ -351,6 +351,16 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         self.paut_eval_mode = tk.StringVar(value="ECA") # [NEW] Standard / ECA
         self.paut_manual_vars['peak'].trace_add("write", lambda *args: self._update_paut_target_fsh())
         self.paut_manual_vars['db'].trace_add("write", lambda *args: self._update_paut_target_fsh())
+        for target, source_keys in (
+            ('l', ('L1', 'L2')),
+            ('d', ('D_Upper', 'D_Lower')),
+            ('h', ('D_Upper', 'D_Lower')),
+        ):
+            for key in source_keys:
+                self.paut_manual_vars[key].trace_add(
+                    "write", lambda *_, field=target, sources=source_keys:
+                    self._update_paut_manual_dimension(field, sources)
+                )
         self.paut_extracted_data = []
         
         self.rt_target_file_path = tk.StringVar(value=self.config.get('RT_TARGET_PATH', ""))
@@ -1505,6 +1515,10 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         paned.bind("<ButtonPress-1>", on_press, add="+")
         paned.bind("<ButtonRelease-1>", on_release, add="+")
 
+    @staticmethod
+    def _paut_flaw_a(height, location):
+        return height if location == "Surface" else height / 2
+
     def evaluate_paut_flaw(self, t, h, l, depth, flaw_nature, mode="ECA"):
         """
         PAUT Acceptance Criteria Logic
@@ -1567,7 +1581,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             return f"Accept (h/t: {actual_h_t:.3f} <= {allowed_h_t:.3f})", loc
                 
         # 2. Aspect Ratio (a/l) logic for t >= 25.4mm
-        a_val = h_val if loc == "Surface" else h_val / 2
+        a_val = self._paut_flaw_a(h_val, loc)
         aspect_ratio_a_l = a_val / l_val
         
         master_table = [
@@ -1585,7 +1599,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         if allowed_a_t == 0: allowed_a_t = master_table[-1][1] if loc == 'Surface' else master_table[-1][2]
 
         actual_a_t = a_val / t_val
-        if actual_a_t <= allowed_a_t: return f"Accept (a/t: {actual_a_t:.3f} <= {allowed_a_t:.3f})", loc
+        if actual_a_t <= allowed_a_t:
+            return f"Accept (a/t: {actual_a_t:.3f} <= {allowed_a_t:.3f})", loc
         return f"Reject ({loc} a/t: {actual_a_t:.3f} > {allowed_a_t:.3f})", loc
 
     _LAZY_SUBTAB_ATTRS = {
