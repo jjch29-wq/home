@@ -89,6 +89,7 @@ PROBE_WEDGE_PRESETS = {
 }
 WEDGE_FRONT = 9.0
 PIPE_SHAPE = "파이프"
+MAX_PIECE_THICKNESS = 1000
 T_SHAPE = "T형"
 DEFAULT_PA_WEDGE_LENGTH = 68.6
 T_DIMENSIONS = (
@@ -351,7 +352,7 @@ def read_ut_catalog(path):
     if not probes:
         raise ValueError("사용 중인 UT 사각탐촉자 모델과 굴절각을 찾을 수 없습니다.")
     return [(model, angle, ", ".join(sorted(sites))) for (model, angle), sites in sorted(probes.items())]
-DRAW_TOOLS = ("선택", "화면 이동", "선", "사각형", "원", "문자", "거리 치수", "시험체 외곽선")
+DRAW_TOOLS = ("선택", "화면 이동", "선", "사각형", "원", "문자", "거리 치수", "결함선", "시험체 외곽선")
 HARDWARE_DEFAULTS = {"transducer_part": "", "manufacturer": "", "serial_number": "",
                      "frequency": 5.0, "elements": 64, "pitch": 0.6,
                      "element_width": 0.5, "passive_width": 10.0, "instrument": 1, "channel": 1,
@@ -1488,7 +1489,7 @@ def beamtool_workspace_project(path: Path) -> dict:
     piece_elem = next((elem for elem in root.iter("Piece") if elem.attrib), None)
     piece_length = clamp(read_float(piece_elem, "Length", 200.0), 160.0, 1000.0)
     piece_width = clamp(read_float(piece_elem, "Width", 100.0), 1.0, 10000.0)
-    thickness = clamp(read_float(piece_elem, "Thickness", 10.0), 5.0, 30.0)
+    thickness = clamp(read_float(piece_elem, "Thickness", 10.0), 5.0, MAX_PIECE_THICKNESS)
     material = ((piece_elem.get("MaterialName") if piece_elem is not None else None) or "Steel 1020").strip() or "Steel 1020"
     compression = clamp(read_float(piece_elem, "Velocity", 5.89), 0.1, 20.0)
     shear = clamp(read_float(piece_elem, "VelocityShear", 3.24), 0.1, compression)
@@ -1672,6 +1673,7 @@ class Viewer:
         root.minsize(780, 500)
         self.show_probe_index = tk.BooleanVar(value=True)
         self.show_probes = tk.BooleanVar(value=True)
+        self.show_scene_beams = tk.BooleanVar(value=True)
         self.show_pa_entries = tk.BooleanVar(value=True)
         self.show_pa_focus = tk.BooleanVar(value=True)
         self.show_virtual_ascan = tk.BooleanVar(value=True)
@@ -1780,6 +1782,8 @@ class Viewer:
         probe_button.configure(menu=probe_menu)
         probe_button.pack(side="left", padx=(4, 0))
         ttk.Checkbutton(header, text="탐촉자 표시", variable=self.show_probes, command=self.draw).pack(side="left", padx=4)
+        ttk.Checkbutton(header, text="3D 빔 표시", variable=self.show_scene_beams,
+                        command=self.draw_scene).pack(side="left", padx=4)
         ttk.Separator(header, orient="vertical").pack(side="left", fill="y", padx=8)
         ttk.Button(header, text="단면 스케치", command=lambda: self.tabs.select(self.canvas)).pack(side="left")
         ttk.Button(header, text="파일 설정", command=lambda: self.tabs.select(self.settings)).pack(side="left", padx=4)
@@ -1857,8 +1861,15 @@ class Viewer:
         self.yaw, self.pitch = radians(25), radians(25)
         self.drag_origin = None
         self.scene.bind("<Configure>", self.draw_scene)
-        self.scene.bind("<ButtonPress-1>", self.start_orbit)
-        self.scene.bind("<B1-Motion>", self.orbit)
+        self.scene.bind("<ButtonPress-1>", self.scene_click)
+        self.scene.bind("<B1-Motion>", self.scene_drag)
+        self.scene.bind("<ButtonRelease-1>", self.finish_annotation_drag)
+        self.scene.bind("<Motion>", self.preview_scene_annotation)
+        self.scene.bind("<Leave>", self.clear_crosshair)
+        self.scene.bind("<ButtonPress-3>", self.start_orbit)
+        self.scene.bind("<B3-Motion>", self.orbit)
+        self.annotations[self.scene] = []
+        self.scene_annotation_projection = None
         self.scene.bind("<MouseWheel>", self.scene_wheel)
         self.scene.bind("<Button-4>", self.scene_wheel)
         self.scene.bind("<Button-5>", self.scene_wheel)
@@ -1902,7 +1913,7 @@ class Viewer:
         self.thickness_slider = ttk.Frame(thickness_panel)
         self.thickness_slider.grid(row=0, column=0, sticky="ew")
         thickness_panel.columnconfigure(0, weight=1)
-        self.slider(self.thickness_slider, "판 두께 (mm)", self.thickness, 5, 30,
+        self.slider(self.thickness_slider, "판 두께 (mm)", self.thickness, 5, MAX_PIECE_THICKNESS,
                     on_change=self.refresh_probe_mounts)
         self.pipe_dimensions_label = ttk.Label(thickness_panel, padding=(0, 6))
         self.pipe_dimensions_label.grid(row=0, column=0, sticky="ew")
@@ -2072,7 +2083,7 @@ class Viewer:
             canvas.delete("annotation_preview")
             canvas.delete("drawing_crosshair")
         if hasattr(self, "plan"):
-            self.coordinate_axis.configure(text="Z (mm)" if self.tabs.select() == str(self.plan) else "Y (mm)")
+            self.coordinate_axis.configure(text="Z (mm)" if self.tabs.select() in (str(self.plan), str(self.scene)) else "Y (mm)")
         tool = self.draw_tool.get()
         label = "도형을 클릭해 선택 · 끌어서 이동" if tool == "선택" else "문자를 놓을 위치를 클릭" if tool == "문자" else "시작점과 끝점을 클릭"
         if tool == "화면 이동":
@@ -2082,6 +2093,14 @@ class Viewer:
         self.drawing_status.configure(text=label)
 
     def annotation_point(self, event):
+        if event.widget is self.scene:
+            ox, oy, ax, ay, bx, by, _ = self.scene_annotation_projection
+            dx, dy = event.x - ox, event.y - oy
+            det = ax * by - ay * bx
+            x, y = (dx * by - dy * bx) / det, (ax * dy - ay * dx) / det
+            if self.snap_drawing.get():
+                x, y = round(x), round(y)
+            return x, y
         origin_x, origin_y, scale, vertical = self.annotation_views[event.widget]
         x = (event.x - origin_x) / scale
         y = (event.y - origin_y) / (scale * vertical)
@@ -2137,7 +2156,7 @@ class Viewer:
                 return point
             if angle is not None:
                 return self.point_at_angle(start, point, angle)
-        if not self.ortho_drawing.get() or tool not in ("선", "거리 치수"):
+        if not self.ortho_drawing.get() or tool not in ("선", "거리 치수", "결함선"):
             return point
         if self.annotation_start is None or self.annotation_start[0] is not canvas:
             return point
@@ -2160,7 +2179,7 @@ class Viewer:
 
     def annotation_click(self, event):
         canvas = event.widget
-        if canvas not in self.annotation_views or event.x < 36 or event.y < 27:
+        if canvas is not self.scene and (canvas not in self.annotation_views or event.x < 36 or event.y < 27):
             return
         if self.manual_cap_draft is not None:
             self.place_annotation(canvas, self.annotation_point(event))
@@ -2244,7 +2263,16 @@ class Viewer:
             self.drawing_status.configure(text="끝점을 클릭 · Esc 취소")
             return
         else:
-            annotation = (tool, self.annotation_start[1], point, "")
+            start = self.annotation_start[1]
+            value = ""
+            if tool == "결함선":
+                point = self.ask_defect_endpoint(start, point)
+                if point is None:
+                    return
+                value = self.ask_defect_style(canvas)
+                if value is None:
+                    return
+            annotation = (tool, start, point, value)
         self.annotation_history.append((canvas, self.annotations[canvas][:]))
         self.annotations[canvas].append(Drawing(annotation))
         self.reset_annotation_tool()
@@ -2339,7 +2367,7 @@ class Viewer:
         self.piece_outline_id = getattr(source, "uid", None) or uuid4().hex
         if self.piece_shape.get() == PIPE_SHAPE:
             self.piece_length.set(min(1000, max(160, self.piece_length.get())))
-            self.thickness.set(min(30, max(5, self.thickness.get())))
+            self.thickness.set(min(MAX_PIECE_THICKNESS, max(5, self.thickness.get())))
         self.piece_shape.set("직접 그린 외곽선")
         self.finish_outline_draft(apply=True, consumed=consumed)
         self.clear_probes()
@@ -2598,8 +2626,13 @@ class Viewer:
 
     def paint_annotation(self, canvas, annotation, color, tags):
         kind, (x1, y1), (x2, y2), value = annotation
-        ox, oy, scale, vertical = self.annotation_views[canvas]
-        a, b, c, d = ox + x1 * scale, oy + y1 * scale * vertical, ox + x2 * scale, oy + y2 * scale * vertical
+        if canvas is self.scene:
+            ox, oy, ax, ay, bx, by, depth_scale = self.scene_annotation_projection
+            a, b = ox + ax * x1 + bx * y1, oy + ay * x1 + by * y1
+            c, d = ox + ax * x2 + bx * y2, oy + ay * x2 + by * y2
+        else:
+            ox, oy, scale, vertical = self.annotation_views[canvas]
+            a, b, c, d = ox + x1 * scale, oy + y1 * scale * vertical, ox + x2 * scale, oy + y2 * scale * vertical
         if kind == "사각형":
             canvas.create_rectangle(a, b, c, d, outline=color, width=2, tags=tags)
         elif kind == "원":
@@ -2610,6 +2643,14 @@ class Viewer:
         elif kind == "연결선":
             coordinates = [pixel for x, y in value for pixel in (ox + x * scale, oy + y * scale * vertical)]
             canvas.create_line(*coordinates, fill=color, width=2, tags=tags)
+        elif kind == "결함선":
+            width, _, depth = (value or "3").partition(":")
+            shift = float(depth or 0) * depth_scale if canvas is self.scene else 0
+            canvas.create_line(a, b + shift, c, d + shift, fill="#dc2626", width=float(width), tags=tags,
+                               dash=(4, 2) if color == "#d97706" else ())
+            if canvas is self.scene and value:
+                canvas.create_text((a + c) / 2, (b + d) / 2 + shift - 7, anchor="s", fill="#b91c1c",
+                                   text=f"{hypot(x2 - x1, y2 - y1):.2f} mm", tags=tags)
         else:
             dimension = kind == "거리 치수"
             canvas.create_line(a, b, c, d, fill=color, width=2, arrow="both" if dimension else "none", tags=tags)
@@ -2623,6 +2664,8 @@ class Viewer:
         self.update_resize_button()
         canvas.delete("annotation")
         canvas.delete("auto_reinforcement")
+        if canvas is self.scene and self.scene_annotation_projection is None:
+            return
         for index, annotation in enumerate(self.annotations[canvas]):
             color = "#d97706" if self.annotation_selection == (canvas, index) else "#0f4c81"
             self.paint_annotation(canvas, annotation, color, ("annotation", f"annotation_index_{index}"))
@@ -2764,11 +2807,37 @@ class Viewer:
             canvas, index = self.annotation_selection
             if self.tabs.select() == str(canvas) and 0 <= index < len(self.annotations[canvas]):
                 kind, start, end, vertices = self.annotations[canvas][index]
-                editable = kind == "사각형" or (kind == "선" and start != end)
+                editable = kind in ("사각형", "결함선") or (kind == "선" and start != end)
                 if kind == "연결선":
                     xs, ys = zip(*vertices)
                     editable = min(xs) < max(xs) and min(ys) < max(ys)
         self.resize_button.state(["!disabled" if editable else "disabled"])
+
+    def ask_defect_endpoint(self, start, end):
+        x, y = start
+        dx, dy = end[0] - x, end[1] - y
+        current_length = hypot(dx, dy)
+        if not current_length:
+            self.drawing_status.configure(text="결함선 방향을 정할 수 있도록 다른 끝점을 클릭하세요.")
+            return None
+        length = simpledialog.askfloat("결함 길이", "실측 결함 길이 (mm)", parent=self.root,
+                                       initialvalue=round(current_length, 2), minvalue=0.01, maxvalue=10000)
+        if length is None or not isfinite(length):
+            return None
+        return x + dx * length / current_length, y + dy * length / current_length
+
+    def ask_defect_style(self, canvas, value="3"):
+        width, _, depth = value.partition(":")
+        if canvas is self.scene:
+            depth = simpledialog.askfloat("결함선 깊이", "윗면에서 아래로 잰 깊이 (mm)", parent=self.root,
+                                          initialvalue=float(depth or 0), minvalue=0, maxvalue=self.thickness.get())
+            if depth is None:
+                return None
+        width = simpledialog.askfloat("결함선 굵기", "화면에서의 선 굵기 (px)", parent=self.root,
+                                      initialvalue=float(width), minvalue=1, maxvalue=30)
+        if width is None:
+            return None
+        return f"{width}:{depth}" if canvas is self.scene else str(width)
 
     def resize_annotation(self):
         selection = self.annotation_selection
@@ -2777,6 +2846,17 @@ class Viewer:
             return
         canvas, index = selection
         kind, (x1, y1), (x2, y2), vertices = self.annotations[canvas][index]
+        if kind == "결함선":
+            end = self.ask_defect_endpoint((x1, y1), (x2, y2))
+            if end is None:
+                return
+            value = self.ask_defect_style(canvas, vertices)
+            if value is not None:
+                notes = self.annotations[canvas]
+                self.annotation_history.append((canvas, notes[:]))
+                notes[index] = Drawing((kind, (x1, y1), end, value), notes[index].uid)
+                self.render_annotations(canvas)
+            return
         if kind not in ("선", "연결선", "사각형"):
             self.drawing_status.configure(text="치수를 조절할 선, 연결선 또는 사각형을 선택하세요.")
             return
@@ -4162,13 +4242,32 @@ class Viewer:
         def drag_preview(event):
             if drag_offset is not None:
                 move_aperture(element_at(event.x) - drag_offset)
+            show_preview_element(event)
+
+        preview_hint = "소자를 클릭하거나 파란 구간을 끌어 이동"
+        preview_status = ttk.Label(form, text=preview_hint)
+
+        def show_preview_element(event):
+            text = preview_hint
+            if 10 <= event.x <= 330 and 5 <= event.y <= 27:
+                element = element_at(event.x)
+                text = f"{element}번 소자"
+                try:
+                    first, aperture = (int(field.get()) for field in fields[3:5])
+                except ValueError:
+                    pass
+                else:
+                    if first <= element < first + aperture:
+                        text += " · 사용 중"
+            preview_status.configure(text=text)
 
         preview.configure(cursor="hand2")
         preview.bind("<Button-1>", press_preview)
         preview.bind("<B1-Motion>", drag_preview)
+        preview.bind("<Motion>", show_preview_element)
+        preview.bind("<Leave>", lambda _event: preview_status.configure(text=preview_hint))
         if not single:
-            ttk.Label(form, text="소자를 클릭하거나 파란 구간을 끌어 이동").grid(
-                row=9, columnspan=2, sticky="w")
+            preview_status.grid(row=9, columnspan=2, sticky="w")
         def change_mode():
             fields[5].configure(state="disabled" if automatic.get() else "normal")
             if not single:
@@ -4870,8 +4969,8 @@ class Viewer:
                 length, offset = (float(entry.get()) for entry in entries[5:7])
                 diameter = float(entries[7].get()) if pipe else self.pipe_od.get()
                 valid_thickness = (isclose(thickness, outline.maximum_thickness, rel_tol=1e-10)
-                                   or 0.01 <= thickness <= 1000) if outline else (
-                                       0.01 <= thickness <= 1000 if pipe else 5 <= thickness <= 30)
+                                   or 0.01 <= thickness <= MAX_PIECE_THICKNESS) if outline else (
+                                       (0.01 if pipe else 5) <= thickness <= MAX_PIECE_THICKNESS)
                 valid_length = ((outline and isclose(length, outline.overall_length, rel_tol=1e-10))
                                 or (1 <= length <= 10000 if pipe else 160 <= length <= 1000))
                 if pipe and not 2 * thickness < diameter <= 10000:
@@ -4881,7 +4980,7 @@ class Viewer:
                         and valid_thickness and 0 < width <= 10000 and abs(offset) <= length / 2):
                     raise ValueError
             except ValueError:
-                thickness_range = "0.01~1000" if outline or pipe else "5~30"
+                thickness_range = f"{0.01 if outline or pipe else 5}~{MAX_PIECE_THICKNESS}"
                 length_range = "1~10000" if pipe else "160~1000"
                 width_hint = "" if pipe else ", 폭(0 초과~10000)"
                 messagebox.showerror("입력 확인", f"재질명, 음속(0 초과, 종파 ≥ 횡파, 최대 20), 길이({length_range}), 두께({thickness_range}){width_hint}, 오프셋(±길이의 절반)을 확인하세요.", parent=dialog)
@@ -5162,7 +5261,7 @@ class Viewer:
                 "beams_in_caps": self.beams_in_caps, "show_auto_reinforcement": self.show_auto_reinforcement.get(),
                 "reinforcement_sizes": self.reinforcement_sizes, "show_probe_index": self.show_probe_index.get(),
                 "probes": probes, "next_probe": self.next_probe, "section": encode_notes(section),
-                "plan": encode_notes(self.annotations[self.plan]), "draft": draft,
+                "plan": encode_notes(self.annotations[self.plan]), "scene": encode_notes(self.annotations[self.scene]), "draft": draft,
                 "report_metadata": self.report_metadata.copy(), "measured_echoes": measured_echoes}
 
     @staticmethod
@@ -5232,12 +5331,17 @@ class Viewer:
                 require(len(identity) <= 1)
                 uid = identity[0] if identity else None
                 require(uid is None or isinstance(uid, str) and bool(uid))
-                require(kind in ("선", "사각형", "원", "문자", "거리 치수", "연결선"))
+                require(kind in ("선", "사각형", "원", "문자", "거리 치수", "연결선", "결함선"))
                 if kind == "연결선":
                     require(2 <= len(content) <= 2000)
                     content = tuple(map(point, content))
                 else:
                     require(isinstance(content, str))
+                    if kind == "결함선":
+                        width, separator, depth = content.partition(":")
+                        number(float(width), 1, 30)
+                        if separator:
+                            number(float(depth), 0, MAX_PIECE_THICKNESS)
                 result.append(Drawing((kind, point(a), point(b), content), uid))
             return result
 
@@ -5249,7 +5353,7 @@ class Viewer:
         require(isinstance(piece["material"], str) and bool(piece["material"].strip()))
         number(piece["piece_length"], 1 if pipe else 160, 10000 if pipe else 1000)
         number(piece["piece_width"], .000001, 10000)
-        number(piece["thickness"], 0.01 if pipe else 5, 1000 if pipe else 30)
+        number(piece["thickness"], 0.01 if pipe else 5, MAX_PIECE_THICKNESS)
         if piece["piece_shape"] == T_SHAPE:
             dimensions = piece.get("t_dimensions")
             require(isinstance(dimensions, (tuple, list)) and len(dimensions) == len(T_DIMENSIONS))
@@ -5401,7 +5505,8 @@ class Viewer:
                     next_probe=integer(data["next_probe"], len(probes) + 1, 1000000),
                     show_auto_reinforcement=flag(data["show_auto_reinforcement"]),
                     show_probe_index=flag(data["show_probe_index"]), section=notes(data["section"]),
-                    plan=notes(data["plan"]), draft=draft, report_metadata=metadata, measured_echoes=measured_echoes)
+                    plan=notes(data["plan"]), scene=notes(data.get("scene", [])), draft=draft,
+                    report_metadata=metadata, measured_echoes=measured_echoes)
 
     def restore_project(self, data):
         self.manual_cap_draft = None
@@ -5440,6 +5545,7 @@ class Viewer:
         self.next_probe = data["next_probe"]
         self.annotations[self.canvas] = data["section"][:]
         self.annotations[self.plan] = data["plan"][:]
+        self.annotations[self.scene] = data["scene"][:]
         self.annotation_history = []
         self.draw_tool.set("선택")
         self.tabs.select(self.canvas)
@@ -6124,6 +6230,40 @@ class Viewer:
     def start_orbit(self, event):
         self.drag_origin = (event.x, event.y)
 
+    def scene_click(self, event):
+        self.drag_origin = None
+        tool = self.draw_tool.get()
+        if tool == "화면 이동":
+            self.start_orbit(event)
+            return
+        if tool not in ("선택", "결함선", "문자", "거리 치수"):
+            self.drawing_status.configure(text="3D 보기에서는 결함선, 문자, 거리 치수를 넣을 수 있습니다.")
+            return
+        if self.scene_annotation_projection is None or abs(sin(self.pitch)) < 0.05:
+            if tool == "선택":
+                self.start_orbit(event)
+            else:
+                self.drawing_status.configure(text="오른쪽 버튼으로 돌려 시험체 윗면이 보이게 하세요.")
+            return
+        self.annotation_click(event)
+        if tool == "선택" and self.annotation_drag is None:
+            self.start_orbit(event)
+
+    def scene_drag(self, event):
+        if self.annotation_drag and self.scene_annotation_projection is not None and abs(sin(self.pitch)) >= 0.05:
+            self.drag_annotation(event)
+        else:
+            self.orbit(event)
+
+    def preview_scene_annotation(self, event):
+        canvas = self.scene
+        canvas.delete("annotation_preview")
+        if (self.annotation_start and self.annotation_start[0] is canvas
+                and self.scene_annotation_projection is not None and abs(sin(self.pitch)) >= 0.05):
+            point = self.constrain_point(canvas, self.annotation_point(event))
+            draft = (self.draw_tool.get(), self.annotation_start[1], point, "")
+            self.paint_annotation(canvas, draft, "#64748b", ("annotation_preview",))
+
     def scene_wheel(self, event):
         steps = (1 if event.num == 4 else -1) if event.num in (4, 5) else event.delta / 120
         self.zoom_view(self.scene, 1.2 ** steps)
@@ -6146,6 +6286,7 @@ class Viewer:
     def draw_scene(self, _event=None):
         canvas = self.scene
         canvas.delete("all")
+        self.scene_annotation_projection = None
         width, height = canvas.winfo_width(), canvas.winfo_height()
         if min(width, height) < 100:
             return
@@ -6176,6 +6317,10 @@ class Viewer:
             across = cy * x - sy * z
             away = sy * x + cy * z
             return width / 2 + across * scale, height / 2 + (depth * cp - away * sp) * scale
+
+        ox, oy = project(0, 0, 0)
+        self.scene_annotation_projection = (ox, oy, cy * scale, -sy * sp * scale,
+                                            -sy * scale, -cy * sp * scale, cp * scale)
 
         def line(vertices, **style):
             canvas.create_line(*(pixel for vertex in vertices for pixel in project(*vertex)), **style)
@@ -6259,6 +6404,7 @@ class Viewer:
                                    text=f"루트 간격 {gap:.2f} mm", tags=("root_gap",))
 
         root_summaries = []
+        show_beams = self.show_scene_beams.get()
         check_root = not outline and not (incline or left_incline)
         for offset, enabled, color, direction, kind, label, scan_z, hardware, beamsets in self.visible_probes():
             if hardware.get("side_mount"):
@@ -6277,7 +6423,7 @@ class Viewer:
                                direct_only=self.direct_only)
             matching_wave = self.probe_wave_matches(hardware)
             if hardware["show_wedge"]:
-                if (enabled.get() or conventional) and matching_wave:
+                if (conventional or (show_beams and enabled.get())) and matching_wave:
                     rays = list(probe_rays(x, direction, kind, color, thickness, incline, edge,
                                            include_sweep_edges=True, beamsets=beamsets, **ray_options))
                 entry_u = (rays[0][1][1][0] - x) * direction if conventional and rays else None
@@ -6302,7 +6448,7 @@ class Viewer:
                 canvas.create_text(*project(label_x, surface(label_x) - label_height - 5, center_z),
                                    text=self.probe_display_label(kind, label, hardware, beamsets),
                                    fill="#18283c", tags=("probe_label",))
-            if enabled.get() and hardware["show_wedge"] and matching_wave:
+            if show_beams and enabled.get() and hardware["show_wedge"] and matching_wave:
                 for ray_color, ray in rays:
                     line([(px, depth, center_z) for px, depth in ray], fill=ray_color, width=2, tags=("scene_beam",))
                 if check_root and kind not in ("일반 UT", "TOFD"):
@@ -6337,8 +6483,9 @@ class Viewer:
                             summary += f"   /   저면 반사 {describe(reflected)}"
                         root_summaries.append(summary)
         title = "파이프 · 원주 맞대기 용접 · " if radius else ""
-        mode = " · 직사빔" if self.direct_only else ""
-        canvas.create_text(12, 12, text=title + "드래그 회전 · 휠 확대/축소 · PA 빔셋별 최저·중간·최고 표시각" + mode,
+        beam_hint = " · PA 빔셋별 최저·중간·최고 표시각" if show_beams else ""
+        mode = " · 직사빔" if show_beams and self.direct_only else ""
+        canvas.create_text(12, 12, text=title + "우클릭 드래그 회전 · 휠 확대/축소" + beam_hint + mode,
                            anchor="nw", fill="#334155")
         if root_summaries:
             legend = "루트 통과 직사빔" if self.direct_only else "루트 통과 중심선 · 직접 실선 / 반사 점선"
@@ -6347,6 +6494,7 @@ class Viewer:
         notice = self.wedge_wave_notice()
         if notice:
             canvas.create_text(12, height - 12, text=notice, anchor="sw", fill="#9a3412", tags=("wedge_wave_notice",))
+        self.render_annotations(canvas)
 
     def draw_plan(self, _event=None):
         canvas = self.plan

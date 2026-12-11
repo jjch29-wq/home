@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock, patch
 
 from viewer import Beamset, PlateOutline, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays, t_section
 from viewer import A27_DNCR_WEDGE, A27_FD15_WEDGE, A27_FLAT_PRESETS, a27_transverse_axes, valid_element_origin
@@ -240,6 +241,41 @@ class BeamToolImportTests(unittest.TestCase):
         self.assertEqual(weld[-1], (14, 0))
         _, _, bare = t_section(200, 20, (*dimensions[:-1], 0), full_penetration=True)
         self.assertEqual(bare[-1], (10, 0))
+
+    def test_scene_defect_depth_shifts_both_endpoints(self):
+        viewer = Viewer.__new__(Viewer)
+        viewer.scene = Mock()
+        viewer.scene_annotation_projection = (10, 20, 2, 0, 0, -1, 3)
+        viewer.paint_annotation(viewer.scene, ("결함선", (0, 0), (5, 0), "4:8"), "#0f4c81", ())
+        viewer.scene.create_line.assert_called_once_with(
+            10, 44, 20, 44, fill="#dc2626", width=4, tags=(), dash=())
+        self.assertEqual(viewer.scene.create_text.call_args.kwargs["text"], "5.00 mm")
+
+    def test_defect_endpoint_uses_measured_length_and_clicked_direction(self):
+        viewer = Viewer.__new__(Viewer)
+        viewer.root = None
+        with patch("viewer.simpledialog.askfloat", return_value=27):
+            x, z = viewer.ask_defect_endpoint((10, 20), (34, 52))
+        self.assertAlmostEqual(x, 26.2)
+        self.assertAlmostEqual(z, 41.6)
+
+    def test_project_preserves_scene_annotations(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "minimal.ebwk"
+            path.write_text('<Workspace Version="8"/>', encoding="utf-8")
+            project = beamtool_workspace_project(path)
+
+        self.assertEqual(project.pop("scene"), [])
+        self.assertEqual(Viewer.decode_project(project)["scene"], [])
+        annotations = [
+            ("결함선", (0, 15), (0, 30), "5.5"),
+            ("결함선", (0, 15), (0, 30), "5.5:8.0"),
+            ("문자", (4, 15), (4, 15), "결함 1"),
+            ("거리 치수", (8, 15), (8, 30), ""),
+        ]
+        project["scene"] = annotations
+        decoded = Viewer.decode_project(json.loads(json.dumps(project)))
+        self.assertEqual(decoded["scene"], annotations)
 
     def test_access_range_migration_preserves_legacy_exclusions(self):
         xml = """<Workspace Version="8"><Piece Thickness="10" Length="200" Width="100"
