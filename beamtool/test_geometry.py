@@ -1,12 +1,12 @@
 from dataclasses import asdict
-from math import asin, cos, isclose, radians, sin, tan
+from math import asin, cos, hypot, isclose, radians, sin, tan
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from viewer import Beamset, PlateOutline, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays, t_section
+from viewer import Beamset, Drawing, PlateOutline, SideMount, Viewer, WEDGE_FRONT, WedgeProfile, beamtool_workspace_project, face_signature, probe_rays, t_section
 from viewer import A27_DNCR_WEDGE, A27_FD15_WEDGE, A27_FLAT_PRESETS, a27_transverse_axes, valid_element_origin
 
 
@@ -249,7 +249,7 @@ class BeamToolImportTests(unittest.TestCase):
         viewer.paint_annotation(viewer.scene, ("결함선", (0, 0), (5, 0), "4:8"), "#0f4c81", ())
         viewer.scene.create_line.assert_called_once_with(
             10, 44, 20, 44, fill="#dc2626", width=4, tags=(), dash=())
-        self.assertEqual(viewer.scene.create_text.call_args.kwargs["text"], "5.00 mm")
+        viewer.scene.create_text.assert_not_called()
 
     def test_defect_endpoint_uses_measured_length_and_clicked_direction(self):
         viewer = Viewer.__new__(Viewer)
@@ -258,6 +258,53 @@ class BeamToolImportTests(unittest.TestCase):
             x, z = viewer.ask_defect_endpoint((10, 20), (34, 52))
         self.assertAlmostEqual(x, 26.2)
         self.assertAlmostEqual(z, 41.6)
+
+    def test_dimension_endpoint_uses_exact_entered_length(self):
+        viewer = Viewer.__new__(Viewer)
+        viewer.root = None
+        with patch("viewer.simpledialog.askfloat", return_value=24):
+            x, z = viewer.ask_dimension_endpoint((10, 20), (34, 52))
+        self.assertAlmostEqual(hypot(x - 10, z - 20), 24)
+
+    def test_nearby_dimension_resizes_defect_from_its_start(self):
+        defect = Drawing(("결함선", (2, 3), (22, 3), "4:8"))
+        notes = [defect]
+        index = Viewer.nearby_defect(notes, (2, 6), (12, 6))
+        self.assertEqual(index, 0)
+        resized = Viewer.resized_defect(defect, 10)
+        self.assertEqual(resized[1:3], ((2, 3), (12, 3)))
+        self.assertEqual(resized.uid, defect.uid)
+
+    def test_dimension_finds_parallel_defect_at_drawing_offset(self):
+        defect = Drawing(("결함선", (2, 3), (42, 3), "4:8"))
+        self.assertEqual(Viewer.nearby_defect([defect], (2, 28), (25, 28)), 0)
+
+    def test_dimension_link_finds_defect_by_identity(self):
+        defect = Drawing(("결함선", (0, 0), (10, 0), "3:5"))
+        other = Drawing(("결함선", (0, 20), (10, 20), "3:5"))
+        self.assertEqual(Viewer.linked_defect([other, defect], f"defect:{defect.uid}"), 1)
+
+    def test_render_syncs_single_defect_to_unlinked_dimension(self):
+        viewer = Viewer.__new__(Viewer)
+        canvas = Mock()
+        defect = Drawing(("결함선", (2, 3), (42, 3), "4:8"))
+        dimension = Drawing(("거리 치수", (100, 80), (112, 80), ""))
+        viewer.annotations = {canvas: [defect, dimension]}
+        viewer.sync_dimensioned_defects(canvas)
+        self.assertEqual(viewer.annotations[canvas][0][1:3], ((2, 3), (14, 3)))
+        self.assertEqual(viewer.annotations[canvas][1][3], f"defect:{defect.uid}")
+
+    def test_linked_scene_dimension_uses_defect_depth(self):
+        viewer = Viewer.__new__(Viewer)
+        viewer.scene = Mock()
+        viewer.scene_annotation_projection = (10, 20, 2, 0, 0, -1, 3)
+        defect = Drawing(("결함선", (0, 0), (5, 0), "4:8"))
+        dimension = Drawing(("거리 치수", (0, 2), (5, 2), f"defect:{defect.uid}"))
+        viewer.annotations = {viewer.scene: [defect, dimension]}
+        viewer.paint_annotation(viewer.scene, dimension, "#0f4c81", ())
+        viewer.scene.create_line.assert_called_once_with(
+            10, 42, 20, 42, fill="#0f4c81", width=2, arrow="both", tags=())
+        self.assertEqual(viewer.scene.create_text.call_args.args[:2], (15, 35))
 
     def test_project_preserves_scene_annotations(self):
         with TemporaryDirectory() as tmp:

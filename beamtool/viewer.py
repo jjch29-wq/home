@@ -2265,7 +2265,11 @@ class Viewer:
         else:
             start = self.annotation_start[1]
             value = ""
-            if tool == "결함선":
+            if tool == "거리 치수":
+                point = self.ask_dimension_endpoint(start, point)
+                if point is None:
+                    return
+            elif tool == "결함선":
                 point = self.ask_defect_endpoint(start, point)
                 if point is None:
                     return
@@ -2273,8 +2277,17 @@ class Viewer:
                 if value is None:
                     return
             annotation = (tool, start, point, value)
-        self.annotation_history.append((canvas, self.annotations[canvas][:]))
-        self.annotations[canvas].append(Drawing(annotation))
+        notes = self.annotations[canvas]
+        self.annotation_history.append((canvas, notes[:]))
+        if tool == "거리 치수":
+            selected = (self.annotation_selection[1] if self.annotation_selection
+                        and self.annotation_selection[0] is canvas else None)
+            defect_index = self.dimension_defect(notes, start, point, selected=selected)
+            if defect_index is not None:
+                defect = notes[defect_index]
+                notes[defect_index] = self.resized_defect(defect, hypot(point[0] - start[0], point[1] - start[1]))
+                annotation = (tool, start, point, f"defect:{defect.uid}")
+        notes.append(Drawing(annotation))
         self.reset_annotation_tool()
         self.render_annotations(canvas)
 
@@ -2648,14 +2661,20 @@ class Viewer:
             shift = float(depth or 0) * depth_scale if canvas is self.scene else 0
             canvas.create_line(a, b + shift, c, d + shift, fill="#dc2626", width=float(width), tags=tags,
                                dash=(4, 2) if color == "#d97706" else ())
-            if canvas is self.scene and value:
-                canvas.create_text((a + c) / 2, (b + d) / 2 + shift - 7, anchor="s", fill="#b91c1c",
-                                   text=f"{hypot(x2 - x1, y2 - y1):.2f} mm", tags=tags)
         else:
             dimension = kind == "거리 치수"
-            canvas.create_line(a, b, c, d, fill=color, width=2, arrow="both" if dimension else "none", tags=tags)
+            shift = 0
+            if dimension and canvas is self.scene:
+                notes = getattr(self, "annotations", {}).get(canvas, ())
+                defect_index = self.linked_defect(notes, value)
+                if defect_index is not None:
+                    _width, separator, depth = (notes[defect_index][3] or "").partition(":")
+                    if separator:
+                        shift = float(depth or 0) * depth_scale
+            canvas.create_line(a, b + shift, c, d + shift, fill=color, width=2,
+                               arrow="both" if dimension else "none", tags=tags)
             if dimension:
-                canvas.create_text((a + c) / 2, (b + d) / 2 - 7, anchor="s",
+                canvas.create_text((a + c) / 2, (b + d) / 2 + shift - 7, anchor="s",
                                    text=f"{hypot(x2 - x1, y2 - y1):.2f} mm", fill=color, tags=tags)
             elif kind == "선":
                 self.draw_slope_angle(canvas, (a, b), (c, d), tags, show_axes=True)
@@ -2666,6 +2685,7 @@ class Viewer:
         canvas.delete("auto_reinforcement")
         if canvas is self.scene and self.scene_annotation_projection is None:
             return
+        self.sync_dimensioned_defects(canvas)
         for index, annotation in enumerate(self.annotations[canvas]):
             color = "#d97706" if self.annotation_selection == (canvas, index) else "#0f4c81"
             self.paint_annotation(canvas, annotation, color, ("annotation", f"annotation_index_{index}"))
@@ -2807,7 +2827,7 @@ class Viewer:
             canvas, index = self.annotation_selection
             if self.tabs.select() == str(canvas) and 0 <= index < len(self.annotations[canvas]):
                 kind, start, end, vertices = self.annotations[canvas][index]
-                editable = kind in ("사각형", "결함선") or (kind == "선" and start != end)
+                editable = kind in ("사각형", "결함선") or (kind in ("선", "거리 치수") and start != end)
                 if kind == "연결선":
                     xs, ys = zip(*vertices)
                     editable = min(xs) < max(xs) and min(ys) < max(ys)
@@ -2825,6 +2845,91 @@ class Viewer:
         if length is None or not isfinite(length):
             return None
         return x + dx * length / current_length, y + dy * length / current_length
+
+    def ask_dimension_endpoint(self, start, end):
+        x, y = start
+        dx, dy = end[0] - x, end[1] - y
+        current_length = hypot(dx, dy)
+        if not current_length:
+            self.drawing_status.configure(text="치수선 방향을 정할 수 있도록 다른 끝점을 클릭하세요.")
+            return None
+        length = simpledialog.askfloat("치수 길이", "표시할 정확한 길이 (mm)", parent=self.root,
+                                       initialvalue=round(current_length, 2), minvalue=0.01, maxvalue=10000)
+        if length is None or not isfinite(length):
+            return None
+        return x + dx * length / current_length, y + dy * length / current_length
+
+    @staticmethod
+    def resized_defect(defect, length):
+        kind, (x1, y1), (x2, y2), value = defect
+        current = hypot(x2 - x1, y2 - y1)
+        if kind != "결함선" or current <= 1e-9 or length <= 0:
+            return defect
+        scale = length / current
+        end = x1 + (x2 - x1) * scale, y1 + (y2 - y1) * scale
+        return Drawing((kind, (x1, y1), end, value), defect.uid)
+
+    @staticmethod
+    def nearby_defect(notes, start, end, selected=None):
+        if selected is not None and 0 <= selected < len(notes) and notes[selected][0] == "결함선":
+            return selected
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        length = hypot(dx, dy)
+        if length <= 1e-9:
+            return None
+        ux, uy = dx / length, dy / length
+        midpoint = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
+        candidates = []
+        for index, (kind, a, b, _value) in enumerate(notes):
+            if kind != "결함선":
+                continue
+            fx, fy = b[0] - a[0], b[1] - a[1]
+            defect_length = hypot(fx, fy)
+            if defect_length <= 1e-9 or abs(fx * uy - fy * ux) / defect_length > sin(radians(15)):
+                continue
+            defect_midpoint = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            mx, my = defect_midpoint[0] - midpoint[0], defect_midpoint[1] - midpoint[1]
+            perpendicular = abs(mx * uy - my * ux)
+            along = abs(mx * ux + my * uy)
+            score = perpendicular + max(0, along - (length + defect_length) / 2)
+            if perpendicular <= max(30.0, length) and score <= max(50.0, length * 2):
+                candidates.append((score, index))
+        return min(candidates)[1] if candidates else None
+
+    @staticmethod
+    def linked_defect(notes, value):
+        if not isinstance(value, str) or not value.startswith("defect:"):
+            return None
+        uid = value.partition(":")[2]
+        return next((index for index, note in enumerate(notes)
+                     if note.uid == uid and note[0] == "결함선"), None)
+
+    @classmethod
+    def dimension_defect(cls, notes, start, end, value="", selected=None):
+        linked = cls.linked_defect(notes, value)
+        if linked is not None:
+            return linked
+        nearby = cls.nearby_defect(notes, start, end, selected)
+        if nearby is not None:
+            return nearby
+        defects = [index for index, note in enumerate(notes) if note[0] == "결함선"]
+        return defects[0] if len(defects) == 1 else None
+
+    def sync_dimensioned_defects(self, canvas):
+        notes = self.annotations[canvas]
+        for dimension_index, note in enumerate(tuple(notes)):
+            kind, start, end, value = note
+            if kind != "거리 치수":
+                continue
+            defect_index = self.dimension_defect(notes, start, end, value)
+            if defect_index is None:
+                continue
+            defect = notes[defect_index]
+            link = f"defect:{defect.uid}"
+            if value != link:
+                notes[dimension_index] = Drawing((kind, start, end, link), note.uid)
+            length = hypot(end[0] - start[0], end[1] - start[1])
+            notes[defect_index] = self.resized_defect(defect, length)
 
     def ask_defect_style(self, canvas, value="3"):
         width, _, depth = value.partition(":")
@@ -2857,7 +2962,7 @@ class Viewer:
                 notes[index] = Drawing((kind, (x1, y1), end, value), notes[index].uid)
                 self.render_annotations(canvas)
             return
-        if kind not in ("선", "연결선", "사각형"):
+        if kind not in ("선", "거리 치수", "연결선", "사각형"):
             self.drawing_status.configure(text="치수를 조절할 선, 연결선 또는 사각형을 선택하세요.")
             return
         if kind == "연결선":
@@ -2876,7 +2981,7 @@ class Viewer:
         form = ttk.Frame(dialog, padding=12)
         form.pack()
         fields = []
-        dimensions = (("길이 (mm)", line_length),) if kind == "선" else (
+        dimensions = (("길이 (mm)", line_length),) if kind in ("선", "거리 치수") else (
             ("가로 (mm)", abs(x2 - x1)), ("세로 (mm)", abs(y2 - y1)))
         for row, (label, value) in enumerate(dimensions):
             ttk.Label(form, text=label).grid(row=row, column=0, padx=(0, 8), pady=3)
@@ -2894,7 +2999,7 @@ class Viewer:
             except ValueError:
                 messagebox.showerror("치수 확인", "0보다 큰 mm 값을 입력하세요.", parent=dialog)
                 return
-            if kind == "선":
+            if kind in ("선", "거리 치수"):
                 ratio = values[0] / line_length
                 dx, dy = (x2 - x1) * ratio, (y2 - y1) * ratio
                 start, end = ((x2 - dx, y2 - dy), (x2, y2)) if fix_end.get() else ((x1, y1), (x1 + dx, y1 + dy))
@@ -2905,17 +3010,25 @@ class Viewer:
                 y = min(y1, y2) if direction > 0 else max(y1, y2)
                 start, end = (x, y), (x + length, y + direction * height)
             self.annotation_history.append((canvas, self.annotations[canvas][:]))
-            data = ""
+            data = vertices if kind == "거리 치수" else ""
+            if kind == "거리 치수" and self.linked_defect(self.annotations[canvas], data) is None:
+                defect_index = self.dimension_defect(self.annotations[canvas], start, end, data)
+                if defect_index is not None:
+                    data = f"defect:{self.annotations[canvas][defect_index].uid}"
             if kind == "연결선":
                 data = tuple((x + (px - x) * length / (x2 - x1), y + (py - y) * height / (y2 - y1))
                              for px, py in vertices)
                 start, end = data[0], data[-1]
             source = self.annotations[canvas][index]
             self.annotations[canvas][index] = Drawing((kind, start, end, data), getattr(source, "uid", None))
+            defect_index = self.linked_defect(self.annotations[canvas], data)
+            if defect_index is not None:
+                defect = self.annotations[canvas][defect_index]
+                self.annotations[canvas][defect_index] = self.resized_defect(defect, values[0])
             self.render_annotations(canvas)
             dialog.destroy()
 
-        if kind == "선":
+        if kind in ("선", "거리 치수"):
             ttk.Checkbutton(form, text="끝점 고정 (해제 시 시작점 고정)", variable=fix_end).grid(
                 row=2, columnspan=2, sticky="w", pady=4)
         else:
@@ -6392,20 +6505,10 @@ class Viewer:
                     line([(x, surface(x) + depth + cap * (1 - (x / half_span) ** 2), z)
                           for x in (half_span * step / 12 for step in range(-12, 13))],
                          fill=weld_color, tags=("weld_side",))
-        if gap and not outline and not radius:
-            left = project(-half_gap, surface(-half_gap) + thickness, 0)
-            right = project(half_gap, surface(half_gap) + thickness, 0)
-            if abs(right[0] - left[0]) >= 1:
-                y = max(left[1], right[1]) + 15
-                for px, py in (left, right):
-                    canvas.create_line(px, py, px, y + 3, fill=weld_color, tags=("root_gap",))
-                canvas.create_line(left[0], y, right[0], y, fill=weld_color, arrow="both", tags=("root_gap",))
-                canvas.create_text((left[0] + right[0]) / 2, y + 4, anchor="n", fill=weld_color,
-                                   text=f"루트 간격 {gap:.2f} mm", tags=("root_gap",))
-
         root_summaries = []
         show_beams = self.show_scene_beams.get()
         check_root = not outline and not (incline or left_incline)
+        scan_start_markers = []
         for offset, enabled, color, direction, kind, label, scan_z, hardware, beamsets in self.visible_probes():
             if hardware.get("side_mount"):
                 continue
@@ -6448,6 +6551,9 @@ class Viewer:
                 canvas.create_text(*project(label_x, surface(label_x) - label_height - 5, center_z),
                                    text=self.probe_display_label(kind, label, hardware, beamsets),
                                    fill="#18283c", tags=("probe_label",))
+                rear_x = x + direction * (wedge.rear - 8)
+                rear_x = max(left_x, min(right_x, rear_x))
+                scan_start_markers.append((rear_x, center_z, direction))
             if show_beams and enabled.get() and hardware["show_wedge"] and matching_wave:
                 for ray_color, ray in rays:
                     line([(px, depth, center_z) for px, depth in ray], fill=ray_color, width=2, tags=("scene_beam",))
@@ -6482,6 +6588,26 @@ class Viewer:
                         if not self.direct_only:
                             summary += f"   /   저면 반사 {describe(reflected)}"
                         root_summaries.append(summary)
+        if scan_start_markers:
+            marker_color = "#15803d"
+
+            def start_direction_marker(x, marker_z, direction):
+                style = dict(fill=marker_color, width=3, arrow="last", arrowshape=(8, 10, 4),
+                             tags=("scan_start_direction",))
+                origin = project(x, surface(x), marker_z)
+                left_limit, right_limit = self.part_x_limits()
+                weld_x = max(left_limit, min(right_limit, x + direction * 20))
+                lateral_candidates = {max(0, marker_z - 20), min(span, marker_z + 20)} - {marker_z}
+                lateral_z = max(lateral_candidates,
+                                key=lambda candidate: project(x, surface(x), candidate)[0],
+                                default=marker_z)
+                if abs(weld_x - x) >= 2:
+                    canvas.create_line(*origin, *project(weld_x, surface(weld_x), marker_z), **style)
+                if abs(lateral_z - marker_z) >= 2:
+                    canvas.create_line(*origin, *project(x, surface(x), lateral_z), **style)
+
+            for rear_x, marker_z, direction in scan_start_markers:
+                start_direction_marker(rear_x, marker_z, direction)
         title = "파이프 · 원주 맞대기 용접 · " if radius else ""
         beam_hint = " · PA 빔셋별 최저·중간·최고 표시각" if show_beams else ""
         mode = " · 직사빔" if show_beams and self.direct_only else ""
