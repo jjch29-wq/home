@@ -1,0 +1,19 @@
+{
+  "name": "Carom Lab · 당구 경로 연습",
+  "short_name": "Carom Lab",
+  "description": "3쿠션 당구 경로 설계 및 샷 시뮬레이션 연습 앱",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0d2a23",
+  "theme_color": "#12372f",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "당구 경로 연습 앱 실행 (브라우저)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "webbrowser",
+            "args": [
+                "${workspaceFolder}\\billiards-path-trainer\\index.html"
+            ],
+            "python": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+            "cwd": "${workspaceFolder}\\billiards-path-trainer",
+            "console": "integratedTerminal"
+        }
+    ]
+}
+
