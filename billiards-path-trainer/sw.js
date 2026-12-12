@@ -1,8 +1,8 @@
-const CACHE_NAME = "carom-lab-v1";
+const CACHE_NAME = "carom-lab-v2";
 const ASSETS = [
   "./",
   "./index.html",
-  "./style.css?v=5",
+  "./style.css?v=6",
   "./app.js?v=12",
   "./manifest.webmanifest",
   "./icon.svg"
@@ -36,3 +36,4 @@ self.addEventListener("fetch", (event) => {
       .catch(() => caches.match(event.request))
   );
 });
+
