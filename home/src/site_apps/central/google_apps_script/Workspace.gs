@@ -376,6 +376,12 @@ function getProgressSummary(targetDate) {
           date: recDate,
           company: record.company || '한국지역난방공사',
           loc: locStr,
+          // Keep filter keys separate from the display location.  Older mobile
+          // clients and edited rows can have a shortened loc string, while the
+          // DailyUsage columns still contain the authoritative values.
+          section: record.section || '',
+          line: record.line_no || '',
+          line_no: record.line_no || '',
           ndt_type: record.method || 'PAUT',
           work_time: shiftStr === '야간' ? '야간' : '일반',
           material_type: record.pipe || record.item_name || 'Pipe',
@@ -488,7 +494,13 @@ function getProgressSummary(targetDate) {
   var mtDay = resultRows.find(function(r) { return r.comp_key === 'MT_전체(주간)'; }) || {};
   var ptDay = resultRows.find(function(r) { return r.comp_key === 'PT_전체(주간)'; }) || {};
 
-  // 5. 기성 정산 요약 및 세부 레코드 (PC 기성 정산(NDT) + 2026-11-06 이후 신규 구글시트 실시간 일보 자동 병합)
+  // 5. 기성 정산 요약 및 세부 레코드 (PC 기성 스냅샷 + PC 작업/감독일보 WorkLogSync + 구글시트 실시간 일보 자동 병합)
+  var workLogRecords = readWorkLogSyncRecords(targetDate);
+  var workLogDates = {};
+  workLogRecords.forEach(function(rec) {
+    if (rec.date) workLogDates[rec.date] = true;
+  });
+
   var billingList = [];
   var billingSummary = {
     total_amount: 0,
@@ -503,16 +515,23 @@ function getProgressSummary(targetDate) {
     records_count: 0
   };
 
-  // 기존 PC 기성 스냅샷 등록
+  // 기존 PC 기성 스냅샷 등록 (WorkLogSync에 같은 일자가 있으면 최신 PC 작업일보 우선)
   baseBilling.forEach(function(rec) {
-    if (!rec.date || rec.date <= targetDate) {
+    if ((!rec.date || rec.date <= targetDate) && !workLogDates[rec.date]) {
       billingList.push(rec);
     }
   });
 
-  // PC 스냅샷 마감일(2026-11-06) 이후의 신규 구글 시트 실시간 일보만 병합 (중복 방지)
-  liveBillingRecords.forEach(function(rec) {
+  // PC 작업/감독일보 실시간 동기화(WorkLogSync) 레코드 병합 (구간·라인번호 포함)
+  workLogRecords.forEach(function(rec) {
     if (rec.date && rec.date <= targetDate) {
+      billingList.push(rec);
+    }
+  });
+
+  // PC 스냅샷 마감일 이후의 신규 구글 시트 실시간 일보 병합 (WorkLogSync에 이미 있는 일자는 중복 방지)
+  liveBillingRecords.forEach(function(rec) {
+    if (rec.date && rec.date <= targetDate && !workLogDates[rec.date]) {
       billingList.push(rec);
     }
   });
@@ -568,4 +587,57 @@ function getProgressSummary(targetDate) {
       pt_expected: ptDay.expected || '26'
     }
   };
+}
+
+/**
+ * WorkLogSync 시트에서 PC 작업/감독일보 동기화 레코드(구간·라인번호 포함) 읽기
+ */
+function readWorkLogSyncRecords(targetDate) {
+  var sheet = getWorkLogSyncSheet(false);
+  if (!sheet) return [];
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return [];
+  var data = sheet.getRange(2, 1, lastRow - 1, WORK_LOG_SYNC_HEADERS.length).getValues();
+  var out = [];
+  for (var i = 0; i < data.length; i++) {
+    var row = data[i];
+    var rawDate = row[0];
+    var dStr = (rawDate instanceof Date)
+      ? Utilities.formatDate(rawDate, "Asia/Seoul", "yyyy-MM-dd")
+      : String(rawDate || '').trim().substring(0, 10);
+    if (!dStr) continue;
+    if (targetDate && dStr > targetDate) continue;
+    var company = String(row[1] || '한국지역난방공사').trim();
+    var section = String(row[2] || '').trim();
+    var lineNo = String(row[3] || '').trim();
+    var method = String(row[4] || '').trim();
+    var spec = String(row[5] || '').trim();
+    var workTime = String(row[6] || '일반').trim();
+    var qty = safeNum(row[7], 0);
+    var unit = String(row[8] || 'M').trim();
+    var unitPrice = safeNum(row[9], 0);
+    var subtotal = safeNum(row[10], 0);
+    var loc = String(row[11] || '').trim();
+    if (!loc) {
+      loc = '[열수송관] 중앙지사';
+      if (section) loc += ' / ' + section;
+      if (lineNo) loc += ' / ' + lineNo;
+    }
+    out.push({
+      date: dStr,
+      company: company,
+      loc: loc,
+      section: section,
+      line: lineNo,
+      line_no: lineNo,
+      ndt_type: method,
+      work_time: workTime,
+      material_type: spec,
+      qty: qty,
+      unit: unit,
+      unit_price: unitPrice,
+      subtotal: subtotal
+    });
+  }
+  return out;
 }

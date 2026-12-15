@@ -1021,7 +1021,7 @@ class DailyWorkLogTab(ttk.Frame):
         ttk.Label(title_frame, text="2. 비파괴검사결과서", font=("맑은 고딕", 11, "bold")).pack(side="left", padx=(5, 10))
         ttk.Label(
             title_frame,
-            text="※ 셀 클릭 즉시 편집 · Tab/Shift+Tab 칸 이동 · Enter 윗줄 복사 및 다음 줄 이동 · 우클릭 빠른 메뉴",
+            text="※ 셀 클릭 즉시 편집 · Tab/Shift+Tab 이동 · Enter 윗줄 복사 · 선택 행 복사/붙여넣기: Ctrl+Shift+C/V",
             foreground="#555555"
         ).pack(side="left", padx=5)
 
@@ -1043,6 +1043,9 @@ class DailyWorkLogTab(ttk.Frame):
         selection_menu = tk.Menu(selection_button, tearoff=False)
         selection_menu.add_command(label='입력된 행 선택', command=self._select_filled_ndt_rows)
         selection_menu.add_command(label='전체 해제', command=self._clear_ndt_selection)
+        selection_menu.add_separator()
+        selection_menu.add_command(label='선택 행 복사', command=self._copy_selected_ndt_rows)
+        selection_menu.add_command(label='선택 행 붙여넣기', command=self._paste_copied_ndt_rows)
         selection_button.configure(menu=selection_menu)
         selection_button.grid(row=0, column=0, padx=(2, 6), pady=(0, 3), sticky='w')
         self._ndt_selection_menu = selection_menu
@@ -1143,6 +1146,8 @@ class DailyWorkLogTab(ttk.Frame):
         self.ndt_tree.bind('<Button-3>', self._on_ndt_tree_right_click)
         self.ndt_tree.bind('<Configure>', lambda _e: self._reposition_active_cell_editor(), add='+')
         self.ndt_tree.bind('<Escape>', self._on_ndt_escape, add='+')
+        self.ndt_tree.bind('<Control-Shift-C>', lambda _e: (self._copy_selected_ndt_rows(), 'break')[1], add='+')
+        self.ndt_tree.bind('<Control-Shift-V>', lambda _e: (self._paste_copied_ndt_rows(), 'break')[1], add='+')
 
         self._append_ndt_rows(self._initial_ndt_rows)
 
@@ -1382,11 +1387,16 @@ class DailyWorkLogTab(ttk.Frame):
         elif col_name == '라인번호':
             comp = row['업체'].get().strip()
             sec = row['구간'].get().strip()
+            current_line = row['라인번호'].get().strip()
             mapping = getattr(self, 'company_section_mapping', None)
             if mapping and (comp or sec):
-                row['라인번호']['values'] = [''] + get_lines_for_company_and_section(mapping, comp, sec)
+                line_values = get_lines_for_company_and_section(mapping, comp, sec)
+                line_values += [value for value in self.history_lines if value]
             else:
-                row['라인번호']['values'] = self.history_lines
+                line_values = [value for value in self.history_lines if value]
+            # 이미 입력·복원된 라인번호는 현재 업체/구간의 이력 후보에 없더라도
+            # 드롭다운에서 사라지지 않게 보존한다.
+            row['라인번호']['values'] = preserve_current_choice(line_values, current_line)
         elif col_name == '규격':
             self._sync_ndt_spec(row)
 
@@ -1750,6 +1760,8 @@ class DailyWorkLogTab(ttk.Frame):
         self._select_ndt_row(row_entries)
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(label="➕ 10행 추가", command=lambda: self._append_ndt_rows(10, focus=True))
+        menu.add_command(label="📋 선택 행 복사", command=self._copy_selected_ndt_rows)
+        menu.add_command(label="📥 이 행부터 붙여넣기", command=self._paste_copied_ndt_rows)
         menu.add_command(label="🗑️ 선택 행 삭제", command=self._delete_selected_ndt_row)
         menu.add_separator()
         menu.add_command(label="✏️ 라인번호 일괄 변경...", command=self._edit_ndt_lines)
@@ -2036,6 +2048,63 @@ class DailyWorkLogTab(ttk.Frame):
         self._refresh_hot_summary()
         self._clear_ndt_selection()
         messagebox.showinfo('행 삭제', '선택한 행을 삭제하고 나머지 행을 위로 정리했습니다. 상단 저장 버튼을 눌러 주세요.')
+
+    def _copy_selected_ndt_rows(self):
+        """Copy checked NDT rows into an in-app buffer."""
+        self._commit_active_cell_editor()
+        self._hide_active_cell_editor()
+        snapshots = []
+        for index, row in enumerate(self.ndt_grid_entries):
+            if index >= len(self.ndt_selection_vars) or not self.ndt_selection_vars[index].get():
+                continue
+            values = {column: row[column].get() for column in self.ndt_cols}
+            metadata = dict(getattr(row.get('구간정보'), '_rt_retake_meta', {}))
+            snapshots.append({'values': values, 'metadata': metadata})
+        if not snapshots:
+            messagebox.showwarning('선택 행 복사', '복사할 행의 왼쪽 체크박스를 선택하세요.')
+            return
+        self._ndt_row_clipboard = deepcopy(snapshots)
+        messagebox.showinfo('선택 행 복사', f'{len(snapshots)}개 행을 복사했습니다. 붙여넣을 시작 행을 클릭하세요.')
+
+    def _paste_copied_ndt_rows(self):
+        """Paste copied NDT rows starting at the focused row."""
+        snapshots = deepcopy(getattr(self, '_ndt_row_clipboard', []))
+        if not snapshots:
+            messagebox.showwarning('선택 행 붙여넣기', '먼저 왼쪽 체크박스로 행을 선택한 후 [선택 행 복사]를 실행하세요.')
+            return
+        self._commit_active_cell_editor()
+        self._hide_active_cell_editor()
+        focused = getattr(self, 'selected_ndt_row', None)
+        if focused is not None and hasattr(focused, '_row_index'):
+            start = focused._row_index
+        else:
+            start = next((index for index, row in enumerate(self.ndt_grid_entries)
+                          if not any(row[column].get().strip() for column in self.ndt_cols)), 0)
+        self._ensure_ndt_capacity(start + len(snapshots))
+        for offset, snapshot in enumerate(snapshots):
+            row = self.ndt_grid_entries[start + offset]
+            row.begin_batch()
+            try:
+                for column in self.ndt_cols:
+                    row[column].set(snapshot['values'].get(column, ''))
+                section_info = row.get('구간정보')
+                if section_info is not None:
+                    section_info._rt_retake_meta = dict(snapshot.get('metadata', {}))
+                    section_info.apply_layout()
+            finally:
+                row.end_batch()
+            self._sync_rt_row(row)
+        self._clear_ndt_selection()
+        for index in range(start, start + len(snapshots)):
+            self.ndt_selection_vars[index].set(True)
+        self._select_ndt_row(self.ndt_grid_entries[start])
+        self._refresh_ndt_selection_text()
+        self._refresh_hot_summary()
+        self._focus_ndt_cell(start, 'Joint No.')
+        messagebox.showinfo(
+            '선택 행 붙여넣기',
+            f'{len(snapshots)}개 행을 {start + 1}행부터 붙여넣었습니다. 상단 저장 버튼을 눌러 확정하세요.'
+        )
 
     def _compact_ndt_rows(self, deleted_indices):
         # Snapshot before writing: destination widgets may also be source rows.
@@ -3211,6 +3280,11 @@ class DailyWorkLogTab(ttk.Frame):
         self._loaded_log_date = current_date
         self._saved_log_fields = deepcopy({key: value for key, value in data.items() if key != 'process_photos'})
         self._log_baseline = self._capture_log_input()
+        try:
+            from site_apps.central.src.sync_google_sheet import push_work_log_async
+            push_work_log_async(current_date, data)
+        except Exception:
+            pass
 
     def _capture_log_input(self):
         """Capture editable values without saving or including the date selector."""
@@ -3731,4 +3805,16 @@ if __name__ == "__main__":
     tab = DailyWorkLogTab(root)
     tab.pack(fill="both", expand=True)
     root.mainloop()
+
+def preserve_current_choice(values, current):
+    """Keep a restored free-form value available in a filtered dropdown."""
+    choices = []
+    for value in values:
+        value = str(value).strip()
+        if value and value not in choices:
+            choices.append(value)
+    current = str(current or '').strip()
+    if current and current not in choices:
+        choices.insert(0, current)
+    return [''] + choices
 

@@ -104,8 +104,7 @@
         <div>
           <div class="flex items-center justify-between mb-1">
             <label class="block text-xs font-bold text-blue-700">시공사 (기성)</label>
-            <button type="button" id="btn-toggle-custom-company"
-              onclick="promptDirectCompany()"
+            <button type="button" id="btn-toggle-custom-company" onclick="promptDirectCompany()"
               class="text-[11px] text-blue-600 font-semibold hover:underline">
               ✏️ 직접 입력
             </button>
@@ -295,10 +294,14 @@
         <div>
           <label class="block text-[11px] font-bold text-slate-700 mb-1">근무 형태 (계약단가 적용)</label>
           <div class="grid grid-cols-2 gap-2">
-            <button type="button" id="btn-shift-day" class="shift-select-btn py-2 px-3 rounded-xl border text-xs font-black transition flex items-center justify-center gap-1.5 bg-blue-600 text-white border-blue-600 shadow-sm" data-shift="주간">
+            <button type="button" id="btn-shift-day"
+              class="shift-select-btn py-2 px-3 rounded-xl border text-xs font-black transition flex items-center justify-center gap-1.5 bg-blue-600 text-white border-blue-600 shadow-sm"
+              data-shift="주간">
               <span>☀️ 주간 (기본)</span>
             </button>
-            <button type="button" id="btn-shift-night" class="shift-select-btn py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 bg-white text-slate-600 border-slate-200 hover:bg-slate-50" data-shift="야간">
+            <button type="button" id="btn-shift-night"
+              class="shift-select-btn py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+              data-shift="야간">
               <span>🌙 야간 (할증)</span>
             </button>
           </div>
@@ -308,7 +311,9 @@
         <div>
           <div class="flex items-center justify-between mb-1">
             <label class="block text-[11px] font-medium text-slate-500">배관 관경(Size)</label>
-            <span id="pipe-len-hint" class="text-[11px] text-blue-700 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">1개소당 0.8401 M</span>
+            <span id="pipe-len-hint"
+              class="text-[11px] text-blue-700 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">1개소당
+              0.8401 M</span>
           </div>
           <select id="select-pipe"
             class="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500">
@@ -950,15 +955,19 @@
   </main>
 
   <!-- Record Summary Modal -->
-  <div id="modal-record-summary" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm hidden opacity-0 transition-opacity duration-200">
-    <div class="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl text-slate-100 overflow-hidden transform scale-95 transition-transform duration-200" id="modal-record-summary-content">
+  <div id="modal-record-summary"
+    class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm hidden opacity-0 transition-opacity duration-200">
+    <div
+      class="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl text-slate-100 overflow-hidden transform scale-95 transition-transform duration-200"
+      id="modal-record-summary-content">
       <!-- Modal Header -->
       <div class="px-4 py-3 bg-slate-800/90 border-b border-slate-700/80 flex items-center justify-between">
         <div class="flex items-center gap-2">
           <span class="text-base">📋</span>
           <h3 class="font-bold text-sm text-white">작업일보 상세 요약</h3>
         </div>
-        <button type="button" onclick="closeRecordSummaryModal()" class="w-8 h-8 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 flex items-center justify-center transition text-base font-bold">
+        <button type="button" onclick="closeRecordSummaryModal()"
+          class="w-8 h-8 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 flex items-center justify-center transition text-base font-bold">
           ✕
         </button>
       </div>
@@ -970,10 +979,12 @@
 
       <!-- Modal Footer -->
       <div class="px-4 py-3 bg-slate-800/90 border-t border-slate-700/80 flex items-center justify-between gap-2">
-        <button type="button" id="btn-modal-copy" class="flex-1 py-2 px-3 bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold rounded-xl transition flex items-center justify-center gap-1.5 shadow">
+        <button type="button" id="btn-modal-copy"
+          class="flex-1 py-2 px-3 bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold rounded-xl transition flex items-center justify-center gap-1.5 shadow">
           <span>📋</span> <span>이 일보 복사하여 입력</span>
         </button>
-        <button type="button" onclick="closeRecordSummaryModal()" class="py-2 px-4 bg-slate-700 hover:bg-slate-600 active:scale-95 text-slate-200 font-bold rounded-xl transition">
+        <button type="button" onclick="closeRecordSummaryModal()"
+          class="py-2 px-4 bg-slate-700 hover:bg-slate-600 active:scale-95 text-slate-200 font-bold rounded-xl transition">
           닫기
         </button>
       </div>
@@ -1014,6 +1025,23 @@
         console.warn("lucide icons error:", e);
       }
     }
+
+    // Mobile numeric fields: select the existing value on touch/focus so the
+    // next digit replaces 0/current quantity without a separate delete step.
+    function selectNumericInputValue(input) {
+      if (!(input instanceof HTMLInputElement) || input.type !== 'number') return;
+      setTimeout(() => {
+        try { input.select(); } catch (_error) {
+          if (input.value === '0') input.value = '';
+        }
+      }, 0);
+    }
+    document.addEventListener('focusin', event => selectNumericInputValue(event.target));
+    document.addEventListener('pointerup', event => {
+      if (event.target instanceof HTMLInputElement && event.target.type === 'number') {
+        selectNumericInputValue(event.target);
+      }
+    });
 
     const DEFAULT_CONFIG = {
       companies: ["GS네오텍", "다림건설(주)", "한국지역난방공사", "한국지역난방공사 중앙지사"],
@@ -1513,10 +1541,12 @@
             </div>
             <div>
               <label class="block text-[10px] text-slate-400 mb-0.5">산출 수당 (원)</label>
-              <label class="block text-[10px] text-slate-400">일비 (원)</label>
-              <input type="number" min="0" value="${Number(w.meal || 0)}" onchange="updateWorkerField(${idx}, 'meal', this.value)" class="w-full border rounded-lg p-1 text-xs">
-              <input type="text" value="${w.ot}" readonly class="w-full bg-slate-100 border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-black text-blue-800 text-right">
+              <input type="text" value="${w.ot || '0'}" readonly class="w-full bg-slate-100 border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-black text-blue-800 text-right">
             </div>
+          </div>
+          <div class="mt-2">
+            <label class="block text-[10px] text-slate-400 mb-0.5">일비 (원)</label>
+            <input type="number" min="0" value="${Number(w.meal || 0)}" onchange="updateWorkerField(${idx}, 'meal', this.value)" class="w-full bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs text-slate-800 text-right">
           </div>
         `;
         container.appendChild(row);
@@ -1525,7 +1555,12 @@
     }
 
     function updateWorkerField(idx, field, val) {
-      if (workerRows[idx]) workerRows[idx][field] = val;
+      if (workerRows[idx]) {
+        workerRows[idx][field] = val;
+        if (field === 'shift') {
+          onWorkerTimeChange(idx, workerRows[idx].time || '09:00~18:00');
+        }
+      }
     }
 
     function onWorkerTimeChange(idx, timeVal) {
@@ -1672,16 +1707,16 @@
       PAUT: {
         주간: {
           gte300: 201863, // 300A 이상
-          a250:   229489, // 250A
-          a200:   257675, // 200A
-          a150:   286600, // 150A~125A
+          a250: 229489, // 250A
+          a200: 257675, // 200A
+          a150: 286600, // 150A~125A
           lte100: 270981  // 100A 이하
         },
         야간: {
           gte300: 284015,
-          a250:   325451,
-          a200:   367731,
-          a150:   410788,
+          a250: 325451,
+          a200: 367731,
+          a150: 410788,
           lte100: 387359
         }
       },
@@ -2029,6 +2064,9 @@
       if (!r) return;
       try {
         currentEditingRecord = r;
+        // Recent records live on a separate workspace page. Make the populated
+        // edit form visible before scrolling to it.
+        if (typeof workspaceSwitch === 'function') workspaceSwitch('input');
         window.scrollTo({ top: 0, behavior: 'smooth' });
 
         const banner = document.getElementById("edit-banner");
@@ -2095,7 +2133,7 @@
         // Material
         const matSelect = document.getElementById("select-material");
         const customMat = document.getElementById("input-custom-mat");
-        if (r.material && matSelect) {
+        if (selectedMethod === 'RT' && r.material && matSelect) {
           let foundMat = false;
           for (let opt of matSelect.options) {
             if (opt.value === r.material) { foundMat = true; break; }
@@ -2106,6 +2144,9 @@
           } else {
             if (customMat) { customMat.value = r.material; customMat.classList.remove("hidden"); }
           }
+        } else if (selectedMethod !== 'RT') {
+          if (matSelect) matSelect.value = '';
+          if (customMat) { customMat.value = ''; customMat.classList.add('hidden'); }
         }
 
         if (r.applied_code) document.getElementById("select-applied-code").value = r.applied_code;
@@ -2135,7 +2176,7 @@
         if (r.vehicle_note) document.getElementById("input-vehicle-note").value = r.vehicle_note;
         if (r.note) document.getElementById("input-note").value = r.note;
 
-        restoreMaterialConnection(r.material_id || '');
+        restoreMaterialConnection(selectedMethod === 'RT' ? (r.material_id || '') : '');
 
         // RTK
         const rtkFields = ['rtk-center-miss', 'rtk-density', 'rtk-marking-miss', 'rtk-film-mark', 'rtk-handling', 'rtk-complaint', 'rtk-etc', 'rtk-code-nonconformance', 'rtk-retest'];
