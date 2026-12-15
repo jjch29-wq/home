@@ -6,6 +6,7 @@
   td.loc-cell::-webkit-scrollbar {
     height: 3px;
   }
+
   td.loc-cell::-webkit-scrollbar-thumb {
     background: #38bdf8;
     border-radius: 2px;
@@ -739,7 +740,8 @@
         }
 
         function getRecordSection(r) {
-          if (r.section) return String(r.section).trim();
+          const explicitSection = r.section || r.section_no || r['구간'];
+          if (explicitSection) return String(explicitSection).trim();
           const loc = r.loc || '';
           const m = loc.match(/(Sec\.?\s*[0-9]+(?:-[0-9]+)?)/i);
           if (m) return m[1].replace(/\s+/g, ' ');
@@ -748,14 +750,27 @@
           return '';
         }
 
+        function isNonLineLabel(val) {
+          const s = String(val || '').trim();
+          if (!s) return true;
+          return /^\[(?:열수송관|열배관|플랜트(?:\([^)]*\))?|핫태핑|PAD(?:\([^)]*\))?)\]/i.test(s);
+        }
+
         function getRecordLine(r) {
-          if (r.line) return String(r.line).trim();
+          const explicitLine = r.line || r.line_no || r.lineNo || r['라인번호'];
+          if (explicitLine) {
+            const cleaned = String(explicitLine).trim();
+            if (!isNonLineLabel(cleaned)) return cleaned;
+          }
           const loc = r.loc || '';
           const parts = loc.split('/').map(p => p.trim());
           if (parts.length >= 3) {
-            return parts.slice(2).join(' / ').replace(/\s*\([^)]*\)\s*$/, '').trim();
+            const candidate = parts.slice(2).join(' / ').replace(/\s*\([^)]*\)\s*$/, '').trim();
+            if (!isNonLineLabel(candidate)) return candidate;
           }
-          return loc.trim();
+          // A site/work-category label is not a line number. Records without
+          // an explicit line must not pollute the line-number filter.
+          return '';
         }
 
         function updateBillingSectionOptions(preserveVal) {
@@ -770,7 +785,7 @@
             const sec = getRecordSection(r);
             if (sec && !matchingSecs.includes(sec)) matchingSecs.push(sec);
           });
-          matchingSecs.sort((a, b) => (a === '전체' ? -1 : b === '전체' ? 1 : a.localeCompare(b, undefined, {numeric: true})));
+          matchingSecs.sort((a, b) => (a === '전체' ? -1 : b === '전체' ? 1 : a.localeCompare(b, undefined, { numeric: true })));
 
           secSelect.innerHTML = matchingSecs.map(s => `<option value="${s}">${s}</option>`).join('');
           secSelect.value = matchingSecs.includes(prevVal) ? prevVal : '전체';
@@ -793,7 +808,7 @@
             const line = getRecordLine(r);
             if (line && !matchingLines.includes(line)) matchingLines.push(line);
           });
-          matchingLines.sort((a, b) => (a === '전체' ? -1 : b === '전체' ? 1 : a.localeCompare(b, undefined, {numeric: true})));
+          matchingLines.sort((a, b) => (a === '전체' ? -1 : b === '전체' ? 1 : a.localeCompare(b, undefined, { numeric: true })));
 
           lineSelect.innerHTML = matchingLines.map(l => `<option value="${l}">${l}</option>`).join('');
           lineSelect.value = matchingLines.includes(prevVal) ? prevVal : '전체';
@@ -847,7 +862,7 @@
           }
         }
 
-        window.showBillingLocModal = function(date, comp, loc) {
+        window.showBillingLocModal = function (date, comp, loc) {
           let modal = document.getElementById('modal-billing-loc-popup');
           if (!modal) {
             modal = document.createElement('div');

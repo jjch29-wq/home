@@ -139,7 +139,10 @@ function doPost(e) {
     }
 
     var action = payload.action || 'save';
-    if (action === 'batch_sync' || action === 'batch') {
+    if (action === 'sync_work_log') {
+      var res = syncWorkLogRecords(payload);
+      return createJsonResponse(res);
+    } else if (action === 'batch_sync' || action === 'batch') {
       var res = batchSyncRecords(payload);
       return createJsonResponse(res);
     } else if (action === 'update' || action === 'updateRecord' || (payload.id !== undefined && payload.is_update)) {
@@ -184,6 +187,92 @@ function getDailyUsageSheet() {
   var missing=HEADERS.filter(function(name){return current.indexOf(name)<0;});
   if(missing.length)sheet.getRange(1,current.length+1,1,missing.length).setValues([missing]);
   return sheet;
+}
+
+var WORK_LOG_SYNC_HEADERS = [
+  'Date', '업체', '구간', '라인번호', '검사방법', '규격',
+  '근무구분', '수량', '단위', '단가', '공급가액', '비고', 'UpdatedAt'
+];
+
+/**
+ * PC 작업/감독일보 실시간 동기화용 'WorkLogSync' 시트 획득 또는 자동 생성
+ */
+function getWorkLogSyncSheet(createIfMissing) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName("WorkLogSync");
+  if (!sheet) {
+    if (!createIfMissing) return null;
+    sheet = ss.insertSheet("WorkLogSync");
+    sheet.appendRow(WORK_LOG_SYNC_HEADERS);
+    sheet.getRange(1, 1, 1, WORK_LOG_SYNC_HEADERS.length).setFontWeight("bold").setBackground("#e8f0fe");
+    sheet.setFrozenRows(1);
+  } else if (sheet.getLastRow() === 0 && createIfMissing) {
+    sheet.appendRow(WORK_LOG_SYNC_HEADERS);
+    sheet.getRange(1, 1, 1, WORK_LOG_SYNC_HEADERS.length).setFontWeight("bold").setBackground("#e8f0fe");
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+/**
+ * PC 작업/감독일보에서 전송된 특정 일자의 구간·라인·물량·기성 내역을 WorkLogSync 시트에 덮어쓰기 동기화
+ */
+function syncWorkLogRecords(payload) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var targetDate = String((payload && payload.date) || '').trim();
+    if (!targetDate) {
+      return { status: 'error', detail: 'date is required' };
+    }
+    var records = (payload && Array.isArray(payload.records)) ? payload.records : [];
+    var sheet = getWorkLogSyncSheet(true);
+    var lastRow = sheet.getLastRow();
+
+    var keptRows = [];
+    if (lastRow > 1) {
+      var existing = sheet.getRange(2, 1, lastRow - 1, WORK_LOG_SYNC_HEADERS.length).getValues();
+      for (var i = 0; i < existing.length; i++) {
+        var rowDate = existing[i][0];
+        var dStr = (rowDate instanceof Date)
+          ? Utilities.formatDate(rowDate, "Asia/Seoul", "yyyy-MM-dd")
+          : String(rowDate || '').trim().substring(0, 10);
+        if (dStr !== targetDate) {
+          keptRows.push(existing[i]);
+        }
+      }
+    }
+
+    var nowStr = Utilities.formatDate(new Date(), "Asia/Seoul", "yyyy-MM-dd HH:mm:ss");
+    var newRows = records.map(function(r) {
+      return [
+        targetDate,
+        String(r.company || ''),
+        String(r.section || ''),
+        String(r.line_no || r.line || ''),
+        String(r.ndt_type || r.method || ''),
+        String(r.material_type || r.spec || ''),
+        String(r.work_time || '일반'),
+        safeNum(r.qty, 0),
+        String(r.unit || 'M'),
+        safeNum(r.unit_price, 0),
+        safeNum(r.subtotal, 0),
+        String(r.loc || ''),
+        nowStr
+      ];
+    });
+
+    var finalRows = keptRows.concat(newRows);
+    if (lastRow > 1) {
+      sheet.getRange(2, 1, lastRow - 1, WORK_LOG_SYNC_HEADERS.length).clearContent();
+    }
+    if (finalRows.length > 0) {
+      sheet.getRange(2, 1, finalRows.length, WORK_LOG_SYNC_HEADERS.length).setValues(finalRows);
+    }
+    return { status: 'success', date: targetDate, synced: newRows.length };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**

@@ -475,6 +475,18 @@ def push_batch_to_web_app(
     for u in (updates or []):
         u_time = str(u.get("EntryTime", "")).split(".")[0].strip()
         res_upd = push_record_to_web_app(u, action="update", original_entry_time=u_time, web_app_url=target_url)
+        # Some deployed Apps Script versions cannot resolve ClientRequestID even
+        # though the fetched cloud row contains it. Retry the same known cloud
+        # row by EntryTime, but never turn a failed update into a blind insert.
+        detail = str(res_upd.get("message") or res_upd.get("detail") or "")
+        if (res_upd.get("status") != "success"
+                and "수정할 일보 내역을 찾을 수 없습니다" in detail
+                and _client_request_id(u)):
+            by_time = dict(u)
+            by_time["ClientRequestID"] = ""
+            res_upd = push_record_to_web_app(
+                by_time, action="update", original_entry_time=u_time, web_app_url=target_url
+            )
         if res_upd.get("status") == "success":
             updated_cnt += 1
         else:
@@ -500,6 +512,19 @@ def push_batch_to_web_app(
             else f"동기화 완료 (추가: {saved_cnt}건, 수정: {updated_cnt}건, 삭제: {deleted_cnt}건)"
         )
     }
+
+
+def record_for_cloud_update(local_record, cloud_record):
+    """Address an update with the identifier that actually exists in cloud."""
+    update = dict(local_record)
+    cloud_entry_time = cloud_record.get("EntryTime")
+    if cloud_entry_time is not None and not pd.isna(cloud_entry_time):
+        update["EntryTime"] = cloud_entry_time
+    cloud_client_id = _client_request_id(cloud_record)
+    # Never send a stale local ID. An empty ID intentionally makes the web app
+    # fall back to the cloud row's EntryTime.
+    update["ClientRequestID"] = cloud_client_id
+    return update
 
 def two_way_reconcile_with_web_app(
     inventory_path: Optional[Path] = None,
@@ -759,7 +784,7 @@ def two_way_reconcile_with_web_app(
                     if is_modified:
                         has_unique_id = bool(_client_request_id(r) and _client_request_id(r) == _client_request_id(cr))
                         if has_unique_id or len(cloud_groups.get(tk, [])) == 1:
-                            to_push_updates.append(r)
+                            to_push_updates.append(record_for_cloud_update(r, cr))
                         else:
                             sync_conflicts += 1
                 else:
@@ -1037,6 +1062,208 @@ def _sync_all_central_sources() -> Dict[str, Any]:
         "last_success_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S") if mobile_synced and not errors else "",
         "message": summary_msg
     }
+
+
+_WORK_LOG_SIZE_LENGTH = {
+    '1100A': 3.511,  '1000A': 3.1919, '900A': 2.8727, '850A': 2.7131,
+    '800A':  2.5535, '750A':  2.3939, '700A': 2.2343, '650A': 2.0747,
+    '600A':  1.9151, '550A':  1.7555, '500A': 1.5959, '450A': 1.4363,
+    '400A':  1.2767, '350A':  1.1172, '300A': 1.0006, '250A': 0.8401,
+    '200A':  0.6795, '150A':  0.519,  '125A': 0.4392, '100A': 0.3591,
+    '80A':   0.2799, '65A':   0.2397, '50A':  0.1901, '40A':  0.1527,
+    '32A':   0.1341, '25A':   0.1068, '20A':  0.0855,
+}
+
+
+def _classify_paut_material_key(pipe_num: int) -> str:
+    if pipe_num >= 300:
+        return "PAUT_300A 이상"
+    if pipe_num == 250:
+        return "PAUT_250A"
+    if pipe_num == 200:
+        return "PAUT_200A"
+    if pipe_num >= 125:
+        return "PAUT_150A-125A"
+    return "PAUT_100A 이하"
+
+
+def build_work_log_sync_records(date_str: str, day_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Convert a PC daily work log day entry into grouped billing/filter records for GAS WorkLogSync."""
+    import re
+    from .services.ndt_calculator import calculate_billing
+
+    ndt_rows = (day_data or {}).get("ndt_results") or []
+    if not ndt_rows:
+        return []
+
+    mat_costs: Dict[str, Any] = {}
+    labor_costs: Dict[str, Any] = {}
+    cfg_file = Path(__file__).resolve().parent / "config.json"
+    if cfg_file.exists():
+        try:
+            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+            mat_costs = cfg.get("MATERIAL_COST") or {}
+            labor_costs = cfg.get("LABOR_COST") or {}
+        except Exception:
+            pass
+
+    grouped: Dict[Tuple[str, str, str, str, str, str], Dict[str, Any]] = {}
+    for row in ndt_rows:
+        if not isinstance(row, dict):
+            continue
+        method = str(row.get("검사방법") or "").strip().upper()
+        if method not in ("PAUT", "RT", "MT", "PT", "UT"):
+            continue
+        company = str(row.get("업체") or "").strip() or "한국지역난방공사"
+        section = str(row.get("구간") or "").strip()
+        line_no = str(row.get("라인번호") or "").strip()
+        work_time = "야간" if "야간" in str(row.get("근무구분") or "") else "일반"
+        spec_str = str(row.get("규격") or "").strip()
+
+        pipe_match = re.search(r"(\d+)\s*A", line_no, re.IGNORECASE) or re.search(r"(\d+)\s*A", spec_str, re.IGNORECASE)
+        pipe_num = int(pipe_match.group(1)) if pipe_match else 0
+        pipe_key = f"{pipe_num}A" if pipe_num else ""
+
+        if method == "RT":
+            try:
+                qty = float(str(row.get("RT_OR") or "0").replace(",", "") or 0)
+            except ValueError:
+                qty = 0.0
+            unit = "매"
+            mat_key = 'RT_3 1/3 x 6"' if "6" in spec_str else 'RT_3 1/3 x 12"'
+        else:
+            qty = 0.0
+            work_cat = str(row.get("작업구분") or "").strip()
+            if work_cat == "핫태핑":
+                try:
+                    from .hot_tapping import inspection_length
+                    qty = float(inspection_length(row))
+                except Exception:
+                    qty = 0.0
+            if qty <= 0 and pipe_key in _WORK_LOG_SIZE_LENGTH:
+                qty = _WORK_LOG_SIZE_LENGTH[pipe_key]
+            if qty <= 0:
+                try:
+                    qty = float(str(row.get("검사량") or "0").replace(",", "") or 0)
+                except ValueError:
+                    qty = 0.0
+            unit = "M"
+            if method == "PAUT":
+                mat_key = _classify_paut_material_key(pipe_num or 300)
+            elif method == "MT":
+                mat_key = "MT_MT"
+            elif method == "PT":
+                mat_key = "PT_PT"
+            else:
+                mat_key = f"{method}_{pipe_key or 'STD'}"
+
+        if qty <= 0 and not section and not line_no:
+            continue
+
+        key = (company, section, line_no, method, work_time, mat_key)
+        bucket = grouped.get(key)
+        if bucket is None:
+            loc_parts = ["[열수송관] 중앙지사"]
+            if section:
+                loc_parts.append(section)
+            if line_no:
+                loc_parts.append(line_no)
+            bucket = {
+                "date": date_str,
+                "company": company,
+                "section": section,
+                "line_no": line_no,
+                "ndt_type": method,
+                "work_time": work_time,
+                "material_type": mat_key,
+                "qty": 0.0,
+                "unit": unit,
+                "unit_price": 0,
+                "subtotal": 0,
+                "loc": " / ".join(loc_parts),
+            }
+            grouped[key] = bucket
+        bucket["qty"] += qty
+
+    results: List[Dict[str, Any]] = []
+    for bucket in grouped.values():
+        qty_val = round(bucket["qty"], 4)
+        bucket["qty"] = qty_val
+        if mat_costs and labor_costs and bucket["ndt_type"] in ("PAUT", "RT", "MT", "PT"):
+            try:
+                calc = calculate_billing(
+                    quantity=qty_val,
+                    adjusted_quantity=qty_val,
+                    material_key=bucket["material_type"],
+                    ndt_type=bucket["ndt_type"],
+                    location="열배관",
+                    work_time=bucket["work_time"],
+                    material_costs=mat_costs,
+                    labor_costs=labor_costs,
+                    overhead_rate=1.1,
+                    technical_fee_rate=0.2,
+                )
+                bucket["unit_price"] = int(calc.get("unit_price") or 0)
+                bucket["subtotal"] = int(calc.get("supply_amount") or round(qty_val * bucket["unit_price"]))
+            except Exception:
+                pass
+        results.append(bucket)
+    return results
+
+
+def push_work_log_to_web_app(
+    date_str: str,
+    day_data: Dict[str, Any],
+    web_app_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Push a PC daily work log day (section/line_no/qty/billing) to GAS WorkLogSync."""
+    if is_development():
+        return disabled_sync_result()
+    url = (web_app_url or "").strip()
+    if not url:
+        url = str(load_sync_config().get("web_app_url") or "").strip()
+    if not url:
+        return {"status": "skipped", "message": "Google 웹 앱 URL이 설정되지 않았습니다."}
+
+    records = build_work_log_sync_records(date_str, day_data)
+    payload = json.dumps(
+        {"action": "sync_work_log", "date": date_str, "records": records},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "Central-Office-PC/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return {"status": "ok", "raw": raw[:200]}
+
+
+def push_work_log_async(date_str: str, day_data: Dict[str, Any]) -> None:
+    """Fire-and-forget background push of PC work log to mobile GAS WorkLogSync."""
+    if is_development():
+        return
+    from threading import Thread
+    from copy import deepcopy
+
+    snapshot = deepcopy(day_data)
+
+    def _worker():
+        try:
+            push_work_log_to_web_app(date_str, snapshot)
+        except Exception as exc:
+            logger.debug("WorkLogSync background push skipped/failed: %s", exc)
+
+    Thread(target=_worker, daemon=True).start()
+
 
 if __name__ == "__main__":
     import sys
