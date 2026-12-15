@@ -348,7 +348,9 @@ class DailyWorkLogExporter:
         ws.print_area = f'A1:T{start_row + total_rows - 1}'
         ws.print_title_rows = '30:31'
         ws.print_options.horizontalCentered = True
-        ws.print_options.verticalCentered = True
+        # Keep continuation rows at the top of each printed page.  Vertical
+        # centering pushes a short final page into the middle of the sheet.
+        ws.print_options.verticalCentered = False
         
         # Header/Footer (Auto Page Numbering)
         ws.oddHeader.right.text = "Page &P of &N"
@@ -357,7 +359,9 @@ class DailyWorkLogExporter:
         # Margins
         ws.page_margins.left = 0.5
         ws.page_margins.right = 0.5
-        ws.page_margins.top = 0.4
+        # Leave enough room between the right header and the repeated table
+        # header on continuation pages.
+        ws.page_margins.top = 0.65
         ws.page_margins.bottom = 0.4
         ws.page_margins.header = 0.3
 
