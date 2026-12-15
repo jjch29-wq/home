@@ -1,0 +1,30 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Build and packaging output
+.personal-build/
+build/
+dist/
+
+# Local runtime and synchronization data
+home/
+.work-sync/
+.sync-backups/
+
+# Generated reports, previews, and temporary artifacts
+output/
+outputs/
+tmp/
+
+# Local Central snapshots and operational backups
+.central-baseline-*/
+.central-dev-ui-*/
+.central-operational-backup-*/
+.central-stable-validation-*/
+
+# Tool binaries generated or downloaded locally
+tools/*.exe
