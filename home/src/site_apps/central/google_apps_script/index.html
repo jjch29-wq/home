@@ -104,9 +104,9 @@
         <div>
           <div class="flex items-center justify-between mb-1">
             <label class="block text-xs font-bold text-blue-700">시공사 (기성)</label>
-            <button type="button" id="btn-toggle-custom-company" onclick="promptDirectCompany()"
+            <button type="button" id="btn-manage-companies" onclick="openCompanyManagerModal()"
               class="text-[11px] text-blue-600 font-semibold hover:underline">
-              ✏️ 직접 입력
+              ⚙ 편집
             </button>
           </div>
           <select id="select-company"
@@ -114,8 +114,6 @@
             onchange="handleContractorChange(this, true)">
             <option value="GS네오텍" selected>GS네오텍</option>
             <option value="다림건설(주)">다림건설(주)</option>
-            <option value="한국지역난방공사">한국지역난방공사</option>
-            <option value="한국지역난방공사 중앙지사">한국지역난방공사 중앙지사</option>
             <option value="__direct__">✏️ 직접 입력...</option>
           </select>
           <div id="wrap-company-direct" class="hidden mt-1.5 flex gap-1.5">
@@ -1031,7 +1029,7 @@
     });
 
     const DEFAULT_CONFIG = {
-      companies: ["GS네오텍", "다림건설(주)", "한국지역난방공사", "한국지역난방공사 중앙지사"],
+      companies: ["GS네오텍", "다림건설(주)"],
       loc_types: ["열수송관", "핫태핑", "PAD(C심)", "PAD(L심)", "PAD(CAP)"],
       users: [
         "계장 박상태", "계장 박재욱", "계장 손주연", "계장 이경재", "계장 이은수", "계장 이준우", "계장 장승대", "계장 한지원",
@@ -1377,20 +1375,8 @@
           vehSelect.innerHTML = appConfig.vehicles.map(v => `<option value="${v}">${v}</option>`).join("");
         }
 
-        // Companies (시공사)
-        const compSelect = document.getElementById("select-company");
-        if (compSelect && appConfig.companies) {
-          const currentVal = compSelect.value;
-          const comps = appConfig.companies;
-          let opts = comps.map(c => `<option value="${c}">${c}</option>`).join("");
-          opts += '<option value="__direct__">✏️ 직접 입력...</option>';
-          compSelect.innerHTML = opts;
-          if (currentVal && Array.from(compSelect.options).some(o => o.value === currentVal)) {
-            compSelect.value = currentVal;
-          } else if (comps.includes("GS네오텍")) {
-            compSelect.value = "GS네오텍";
-          }
-        }
+        // Companies (시공사 - 기본 GS네오텍, 다림건설(주) + 사용자 편집 목록 유지)
+        renderCompanySelectOptions();
 
         if (workerRows.length === 0) {
           initDefaultWorkers();
@@ -1416,6 +1402,163 @@
       renderWorkers();
     }
 
+    const CONTRACTORS_STORAGE_KEY = "central_mobile_contractors_v1";
+    const DEFAULT_CONTRACTORS = ["GS네오텍", "다림건설(주)"];
+
+    function loadContractorsList() {
+      try {
+        const raw = localStorage.getItem(CONTRACTORS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed.map(c => String(c || "").trim()).filter(Boolean);
+          }
+        }
+      } catch (e) {}
+      return DEFAULT_CONTRACTORS.slice();
+    }
+
+    function saveContractorsList(list) {
+      const cleaned = [];
+      (list || []).forEach(c => {
+        const v = String(c || "").trim();
+        if (v && v !== "__direct__" && !cleaned.includes(v)) cleaned.push(v);
+      });
+      const finalList = cleaned.length > 0 ? cleaned : DEFAULT_CONTRACTORS.slice();
+      try {
+        localStorage.setItem(CONTRACTORS_STORAGE_KEY, JSON.stringify(finalList));
+      } catch (e) {}
+      if (appConfig) appConfig.companies = finalList.slice();
+      return finalList;
+    }
+
+    function renderCompanySelectOptions(preferredVal) {
+      const compSelect = document.getElementById("select-company");
+      if (!compSelect) return;
+      const prevVal = preferredVal || compSelect.value;
+      const comps = loadContractorsList();
+      if (appConfig) appConfig.companies = comps.slice();
+      let opts = comps.map(c => `<option value="${c}">${c}</option>`).join("");
+      opts += '<option value="__direct__">✏️ 직접 입력...</option>';
+      compSelect.innerHTML = opts;
+      if (prevVal && prevVal !== "__direct__" && comps.includes(prevVal)) {
+        compSelect.value = prevVal;
+      } else if (comps.length > 0) {
+        compSelect.value = comps[0];
+      }
+    }
+
+    function openCompanyManagerModal() {
+      const existing = document.getElementById("company-manager-overlay");
+      if (existing) existing.remove();
+
+      const overlay = document.createElement("div");
+      overlay.id = "company-manager-overlay";
+      overlay.className = "fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4";
+      overlay.innerHTML = `
+        <div class="w-full max-w-sm rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 overflow-hidden">
+          <div class="flex items-center justify-between px-4 py-3 bg-slate-50 border-b border-slate-200">
+            <h3 class="text-sm font-bold text-slate-800">시공사 목록 편집</h3>
+            <button type="button" id="btn-close-comp-mgr" class="text-slate-400 hover:text-slate-700 text-lg leading-none">&times;</button>
+          </div>
+          <div class="p-4 space-y-3">
+            <div class="flex gap-1.5">
+              <input type="text" id="input-new-contractor" placeholder="새 시공사명 입력"
+                class="flex-1 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              <button type="button" id="btn-add-contractor"
+                class="px-3 py-1.5 bg-blue-600 text-white text-xs font-bold rounded-lg hover:bg-blue-700">추가</button>
+            </div>
+            <div id="contractor-mgr-list" class="max-h-60 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl"></div>
+            <div class="flex items-center justify-between pt-1">
+              <button type="button" id="btn-reset-contractors" class="text-[11px] text-slate-500 hover:underline">기본값 복원</button>
+              <button type="button" id="btn-done-comp-mgr" class="px-3.5 py-1.5 bg-slate-800 text-white text-xs font-bold rounded-lg">완료</button>
+            </div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const listEl = overlay.querySelector("#contractor-mgr-list");
+      const newInp = overlay.querySelector("#input-new-contractor");
+
+      function renderRows() {
+        const items = loadContractorsList();
+        listEl.innerHTML = "";
+        items.forEach((name, idx) => {
+          const row = document.createElement("div");
+          row.className = "flex items-center justify-between gap-2 px-3 py-2 text-xs";
+          const label = document.createElement("span");
+          label.className = "font-semibold text-slate-800 truncate flex-1";
+          label.textContent = name;
+
+          const btns = document.createElement("div");
+          btns.className = "flex items-center gap-1.5 shrink-0";
+
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-semibold text-[11px]";
+          editBtn.textContent = "수정";
+          editBtn.onclick = () => {
+            const renamed = prompt("시공사명을 수정하세요:", name);
+            if (!renamed || !renamed.trim()) return;
+            const cur = loadContractorsList();
+            cur[idx] = renamed.trim();
+            saveContractorsList(cur);
+            renderCompanySelectOptions(renamed.trim());
+            renderRows();
+          };
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "px-2 py-1 bg-red-50 hover:bg-red-100 text-red-600 rounded font-semibold text-[11px]";
+          delBtn.textContent = "삭제";
+          delBtn.onclick = () => {
+            const cur = loadContractorsList();
+            if (cur.length <= 1) {
+              showToast("최소 1개 이상의 시공사가 필요합니다.");
+              return;
+            }
+            cur.splice(idx, 1);
+            saveContractorsList(cur);
+            renderCompanySelectOptions();
+            renderRows();
+          };
+
+          btns.append(editBtn, delBtn);
+          row.append(label, btns);
+          listEl.appendChild(row);
+        });
+      }
+
+      const addNow = () => {
+        const v = (newInp.value || "").trim();
+        if (!v) return;
+        const cur = loadContractorsList();
+        if (!cur.includes(v)) cur.push(v);
+        saveContractorsList(cur);
+        renderCompanySelectOptions(v);
+        newInp.value = "";
+        renderRows();
+      };
+
+      overlay.querySelector("#btn-add-contractor").onclick = addNow;
+      newInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addNow(); } });
+      overlay.querySelector("#btn-reset-contractors").onclick = () => {
+        saveContractorsList(DEFAULT_CONTRACTORS);
+        renderCompanySelectOptions(DEFAULT_CONTRACTORS[0]);
+        renderRows();
+        showToast("시공사 목록을 기본값으로 복원했습니다.");
+      };
+      const close = () => { overlay.remove(); if (window.workspacePersist) workspacePersist(); };
+      overlay.querySelector("#btn-close-comp-mgr").onclick = close;
+      overlay.querySelector("#btn-done-comp-mgr").onclick = close;
+      overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+
+      renderRows();
+      setTimeout(() => newInp.focus(), 100);
+    }
+    window.openCompanyManagerModal = openCompanyManagerModal;
+
     function promptDirectCompany() {
       const compSelect = document.getElementById("select-company");
       const current = (compSelect && compSelect.value !== "__direct__") ? compSelect.value : "";
@@ -1434,32 +1577,19 @@
     function registerNewCompany(val) {
       val = (val || "").trim();
       if (!val || val === "__direct__") return;
-      const compSelect = document.getElementById("select-company");
-      if (!compSelect) return;
-
-      let existingOpt = Array.from(compSelect.options).find(o => o.value.toLowerCase() === val.toLowerCase());
-      if (existingOpt) {
-        compSelect.value = existingOpt.value;
-      } else {
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = val;
-        const directOpt = compSelect.querySelector('option[value="__direct__"]');
-        if (directOpt) compSelect.insertBefore(opt, directOpt);
-        else compSelect.appendChild(opt);
-        compSelect.value = val;
+      const cur = loadContractorsList();
+      if (!cur.some(c => c.toLowerCase() === val.toLowerCase())) {
+        cur.push(val);
+        saveContractorsList(cur);
       }
-
-      if (appConfig && appConfig.companies && !appConfig.companies.includes(compSelect.value)) {
-        appConfig.companies.push(compSelect.value);
-      }
+      renderCompanySelectOptions(val);
 
       const wrap = document.getElementById("wrap-company-direct");
       const inp = document.getElementById("input-company-direct");
       if (inp) inp.value = "";
       if (wrap) wrap.classList.add("hidden");
 
-      showToast(`시공사 '${compSelect.value}' 등록 완료`);
+      showToast(`시공사 '${val}' 등록 완료`);
       if (window.workspacePersist) workspacePersist();
     }
     window.registerNewCompany = registerNewCompany;
