@@ -3458,6 +3458,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         # 8. 데이터프레임 업데이트
         if records_to_save:
+            # Runtime imports or legacy workbooks can reintroduce headers that
+            # differ only by whitespace.  Normalize once more at the mutation
+            # boundary so pandas concat always receives a unique column index.
+            from site_apps.central.src.services.data_loader import normalize_and_coalesce_columns
+            self.daily_usage_df = normalize_and_coalesce_columns(self.daily_usage_df)
             self.daily_usage_df = pd.concat([self.daily_usage_df, pd.DataFrame(records_to_save)], ignore_index=True)
             
             # 리스트 명단 자동 추가 (Master List 관리)

@@ -8,11 +8,59 @@ from datetime import datetime
 import traceback
 import tkinter as tk
 from tkinter import messagebox
+import re
 
 logger = logging.getLogger(__name__)
 
+
+def normalize_and_coalesce_columns(df):
+    """Normalize legacy headers and merge columns that collapse to one name.
+
+    Some workbooks contain both spaced and unspaced variants of a header.  Once
+    whitespace is removed those columns have the same label, and pandas refuses
+    to reindex them during a later concat.  Preserve the left-most non-empty
+    value from every duplicate instead of dropping either column blindly.
+    """
+    if df is None:
+        return df
+
+    df = df.copy()
+    df.columns = [re.sub(r'\s+', '', str(column)) for column in df.columns]
+
+    rename_map = {}
+    for column in df.columns:
+        text = str(column)
+        if 'ǰ' in text:
+            rename_map[column] = '품목명'
+        elif '𵨸' in text:
+            rename_map[column] = '모델명'
+        elif 'â' in text:
+            rename_map[column] = '창고'
+        elif '˻' in text:
+            rename_map[column] = '검사량' if ('緮' in text or '量' in text) else '검사방법'
+        elif 'ܰ' in text:
+            rename_map[column] = '단가'
+        elif 'ȸڵ' in text:
+            rename_map[column] = '회사코드'
+    if rename_map:
+        df.rename(columns=rename_map, inplace=True)
+
+    duplicate_names = df.columns[df.columns.duplicated(keep=False)].unique().tolist()
+    if not duplicate_names:
+        return df
+
+    result = df.loc[:, ~df.columns.duplicated()].copy()
+    for name in duplicate_names:
+        candidates = df.loc[:, df.columns == name]
+        merged = candidates.iloc[:, 0].copy()
+        for position in range(1, candidates.shape[1]):
+            missing = merged.isna() | merged.astype(str).str.strip().eq('')
+            merged = merged.where(~missing, candidates.iloc[:, position])
+        result[name] = merged
+    logger.warning("Merged duplicate normalized columns: %s", duplicate_names)
+    return result
+
 def load_data_impl(self):
-    import re
     import hashlib
     self._inventory_load_failed = False
     # Keep the version read by this editor; never silently overwrite a newer file.
@@ -22,27 +70,7 @@ def load_data_impl(self):
     except FileNotFoundError:
         self._inventory_version = (os.path.abspath(self.db_path), None)
     def normalize_cols(df):
-        if df is not None and not df.empty:
-            # 1. Standardize whitespace and handle numeric column names
-            df.columns = [re.sub(r'\s+', '', str(c)) for c in df.columns]
-            
-            # 2. [ROBUST] Fallback mapping for common garbled column names
-            # Instead of a complex map, we focus on the most critical ones using partial matches
-            new_cols = {}
-            for col in df.columns:
-                c = str(col)
-                if 'ǰ' in c: new_cols[col] = '품목명'
-                elif '𵨸' in c: new_cols[col] = '모델명'
-                elif 'â' in c: new_cols[col] = '창고'
-                elif '˻' in c: 
-                    if '緮' in c or '量' in c: new_cols[col] = '검사량'
-                    else: new_cols[col] = '검사방법'
-                elif 'ܰ' in c: new_cols[col] = '단가'
-                elif 'ȸڵ' in c: new_cols[col] = '회사코드'
-            
-            if new_cols:
-                df.rename(columns=new_cols, inplace=True)
-        return df
+        return normalize_and_coalesce_columns(df)
 
     try:
         logger.debug("Loading data from %s...", self.db_path)
@@ -534,8 +562,8 @@ def load_data_impl(self):
     for df_attr in ['materials_df', 'transactions_df', 'daily_usage_df', 'budget_df']:
         if hasattr(self, df_attr):
             df = getattr(self, df_attr)
-            if df is not None and not df.empty:
-                df.columns = [re.sub(r'\s+', '', str(c)) for c in df.columns]
+            if df is not None:
+                df = normalize_and_coalesce_columns(df)
                 ghost_cols = [
                     c for c in df.columns
                     if str(c).startswith('Unnamed:')
@@ -588,7 +616,7 @@ def save_data_impl(self, require_primary=True):
                             ('Budget', 'budget_df'), ('Settings', 'settings_df')):
             if not hasattr(self, attr):
                 continue
-            frame = getattr(self, attr).copy(deep=True)
+            frame = normalize_and_coalesce_columns(getattr(self, attr).copy(deep=True))
             if 'MaterialID' in frame:
                 def normalize(value):
                     if pd.isna(value) or not str(value).strip(): return value
