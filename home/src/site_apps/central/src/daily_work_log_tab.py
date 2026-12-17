@@ -2260,7 +2260,12 @@ class DailyWorkLogTab(ttk.Frame):
 
                 copy_columns = ['업체', '공사구분', '검사방법', '구간', '작업구분', '핫태핑개소', '핫태핑차수', '핫태핑개소수', '라인번호', '관경', '두께', '용접사', '구간정보', '결과', '규격', '근무구분']
                 if getattr(self, '_is_smb_profile', False):
-                    copy_columns = ['업체', '공사명', '검사방법', '품명', '라인번호', '재질', '관경', '두께', '규격']
+                    # The lightweight SMB result sheet promises to copy the
+                    # entire row on Enter.  Keep this tied to the displayed
+                    # columns so newly added SMB fields are not silently left
+                    # behind.  Joint No. is already incremented above when it
+                    # has a numeric suffix; non-numbered identifiers are copied.
+                    copy_columns = list(self.ndt_cols)
                 for col in copy_columns:
                     if col == '규격' and r['검사방법'].get().strip().upper() != prev_row['검사방법'].get().strip().upper():
                         continue

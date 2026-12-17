@@ -20,6 +20,18 @@ from site_apps.central.src.services.inspection_quantity import (
 )
 
 
+def smb_company_site_selection(company, current_site, previous_auto_site, sites):
+    """Mirror an SMB contractor into the site list without replacing a custom site."""
+    company = str(company or '').strip()
+    current_site = str(current_site or '').strip()
+    previous_auto_site = str(previous_auto_site or '').strip()
+    updated_sites = list(dict.fromkeys(
+        str(site).strip() for site in [*(sites or ()), company] if str(site).strip()
+    ))
+    selected_site = company if company and (not current_site or current_site == previous_auto_site) else current_site
+    return selected_site, updated_sites
+
+
 def format_crew_hours(hours):
     if not hours:
         return ""
@@ -273,6 +285,19 @@ def setup_daily_usage_tab_impl(self):
 
     def _on_daily_company_selected(event=None):
         comp = self.cb_daily_company.get().strip()
+        if is_smb and comp and comp != '전체':
+            selected_site, updated_sites = smb_company_site_selection(
+                comp,
+                self.cb_daily_site.get(),
+                getattr(self, '_last_smb_auto_site', ''),
+                self.sites,
+            )
+            if updated_sites != self.sites:
+                self.sites[:] = updated_sites
+                self.refresh_ui_for_list_change('sites')
+            if selected_site != self.cb_daily_site.get().strip():
+                self.cb_daily_site.set(selected_site)
+            self._last_smb_auto_site = comp
         if not comp or comp == '전체':
             self.cb_daily_site['values'] = self.sites
         elif hasattr(self, 'daily_usage_df') and not self.daily_usage_df.empty:
@@ -281,7 +306,10 @@ def setup_daily_usage_tab_impl(self):
             if co_col and site_col:
                 matched_sites = sorted(set(self.daily_usage_df[self.daily_usage_df[co_col] == comp][site_col].dropna().astype(str).str.strip().unique()))
                 matched_sites = [s for s in matched_sites if s and s != 'nan']
-                self.cb_daily_site['values'] = matched_sites or self.sites
+                site_values = matched_sites or self.sites
+                if is_smb and comp:
+                    site_values = sorted(set(site_values) | {comp})
+                self.cb_daily_site['values'] = site_values
             else:
                 self.cb_daily_site['values'] = self.sites
         else:
@@ -1223,7 +1251,7 @@ def setup_daily_usage_tab_impl(self):
     if is_smb:
         from site_apps.central.src.views.daily_contract_rates import daily_contracts
         from site_apps.central.src.services.common_inspection_items import item_key
-        from site_apps.central.src.services.work_history_rates import _client_key
+        from site_apps.central.src.services.work_history_rates import _client_key, _client_matches
         from site_apps.central.src.services.report_catalog_service import load_report_catalog, report_item_names
 
         def _report_names():
@@ -1250,8 +1278,9 @@ def setup_daily_usage_tab_impl(self):
                     method_rows = history.loc[
                         history["검사방법"].fillna("").astype(str).str.strip().str.upper().eq(method)
                     ]
-                    companies = method_rows["업체명"].fillna("").map(_client_key)
-                    history_names = method_rows.loc[companies.eq(company_key), "검사품명"].dropna().tolist()
+                    companies = method_rows["업체명"].fillna("")
+                    matches = companies.map(lambda value: _client_matches(value, company_key))
+                    history_names = method_rows.loc[matches, "검사품명"].dropna().tolist()
             candidates = {}
             for name in (*names, *contract_names, *history_names):
                 key = item_key(name)

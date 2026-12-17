@@ -16,6 +16,30 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+
+_INOUT_CHEMICAL_ALIASES = {
+    '세척제': ('세척제', '세척액'),
+    '침투제': ('침투제', '침투액'),
+    '현상제': ('현상제', '현상액'),
+    '백색페인트': ('백색페인트', '백색자분', '자분페인트'),
+    '흑색자분': ('흑색자분', '흑색자분액'),
+}
+
+
+def inout_chemical_quantities(material_name, material_info, quantity):
+    """Place an MT/PT transaction quantity in its named chemical column."""
+    details = material_info or {}
+    labels = (
+        details.get('모델명', ''), details.get('품목명', material_name),
+        details.get('규격', ''), material_name,
+    )
+    combined = ' '.join(str(value).replace(' ', '') for value in labels if pd.notna(value))
+    for chemical, aliases in _INOUT_CHEMICAL_ALIASES.items():
+        if any(alias.replace(' ', '') in combined for alias in aliases):
+            return {f'NDT_{chemical}': quantity}
+    return {}
+
+
 class InoutViewMixin:
     """입출고 탭 UI 배치, 자재 등록, 입출고 내역 추가/수정/삭제 관리 Mixin"""
     def setup_inout_tab(self):
@@ -1277,6 +1301,9 @@ class InoutViewMixin:
                     is_con = self._is_consumable_material(mat_name, '')
                     mat_col = mat_name if is_con else "-"
                     eq_col = "-" if is_con else mat_name
+                    chemical_quantities = inout_chemical_quantities(
+                        mat_name, mat_info, row.get('Quantity', 0),
+                    )
 
                     # [NEW] Deduplication: Skip auto-generated transactions that are already covered by DAILY usage entries
                     # This removes the "50 vs -50" duplication while keeping the richer DAILY info.
@@ -1293,7 +1320,8 @@ class InoutViewMixin:
                         'SN': mat_info.get('SN', ''),
                         '규격': mat_info.get('규격', ''),
                         'MaterialID': mat_id,
-                        'Quantity': row.get('Quantity', 0),
+                        'Quantity': 0 if chemical_quantities else row.get('Quantity', 0),
+                        **chemical_quantities,
                         'Warehouse': row.get('Warehouse', ''),
                         'User': row.get('User', ''),
                         'Note': row.get('Note', ''),

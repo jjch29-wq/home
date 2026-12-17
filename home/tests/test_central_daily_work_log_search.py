@@ -5,6 +5,7 @@ import sys
 import tempfile
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 
@@ -476,6 +477,44 @@ class CentralDailyWorkLogSearchTests(unittest.TestCase):
                 self.assertEqual(tab.ndt_grid_entries[2]["RT_OR"].get(), "3")
                 self.assertEqual(tab.ndt_grid_entries[2]["RT_RE"].get(), "1")
                 self.assertEqual(tab.ndt_grid_entries[2]["결과"].get(), "불합격")
+
+    def test_smb_enter_copies_every_visible_column_and_increments_numbered_part(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "daily_work_history.json"
+            smb_profile = SimpleNamespace(site_type="smb_general")
+            with (
+                patch("site_apps.central.src.daily_work_log_tab.get_history_path", return_value=str(path)),
+                patch("site_apps.central.src.site_profile.get_active_profile", return_value=smb_profile),
+            ):
+                tab = DailyWorkLogTab(self.root)
+                source = tab.ndt_grid_entries[0]
+                expected = {
+                    "업체": "압감속기",
+                    "공사명": "정기검사",
+                    "검사방법": "MT",
+                    "품명": "EXCITER 206/208",
+                    "라인번호": "DWG-01",
+                    "Joint No.": "PART-01",
+                    "재질": "SCM415",
+                    "관경": "Ø300×90×50",
+                    "두께": "N/A",
+                    "규격": "KS D 0213",
+                    "결과": "합격",
+                    "분류": "1",
+                    "구간정보": "관련지시 없음",
+                    "수량": "6",
+                }
+                for column, value in expected.items():
+                    source[column].set(value)
+
+                tab._open_cell_editor(1, "Joint No.")
+                tab._on_editor_return(None)
+
+                copied = tab.ndt_grid_entries[1]
+                self.assertEqual(copied["Joint No."].get(), "PART-02")
+                for column, value in expected.items():
+                    if column != "Joint No.":
+                        self.assertEqual(copied[column].get(), value, column)
 
     def test_work_log_frame_sash_left_hide_and_col_widths_persist_across_restart(self):
         from types import SimpleNamespace

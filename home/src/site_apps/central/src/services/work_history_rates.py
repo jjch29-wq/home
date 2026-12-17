@@ -20,6 +20,22 @@ def _client_key(value):
     return name.strip()
 
 
+def _client_matches(left, right):
+    """Match a managed client label to its work-history company label.
+
+    Some managed labels intentionally omit the common ``제작소`` suffix used
+    in the source ledger.  Only that whole suffix is optional; arbitrary
+    substring matches remain disallowed so similarly named clients do not mix.
+    """
+    left_key = _client_key(left)
+    right_key = _client_key(right)
+    if not left_key or not right_key:
+        return False
+    if left_key == right_key:
+        return True
+    return left_key.removesuffix("제작소") == right_key.removesuffix("제작소")
+
+
 _DIAMETER_BANDS = (
     ("UJOINT-D-LT200", "D200 미만", {"D200미만", "D150"}),
     ("UJOINT-D-200-299", "D200 이상 ~ D300 미만", {"D200", "D200~300", "D200~D300"}),
@@ -110,7 +126,7 @@ def read_work_history(path, client_name):
             used_indices = indices + [index for index in (item_index, detail_index, trip_index) if index is not None]
             for row in sheet.iter_rows(min_row=2, max_col=max(used_indices) + 1, values_only=True):
                 day, name, job, method, spec, unit, price = (row[index] for index in indices)
-                if _client_key(name) != client:
+                if not _client_matches(name, client):
                     continue
                 latest = day.strftime("%Y-%m-%d") if isinstance(day, date) else ""
                 if trip_index is not None:

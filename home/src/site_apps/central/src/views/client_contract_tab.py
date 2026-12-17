@@ -10,6 +10,8 @@ import tkinter as tk
 from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from tkcalendar import DateEntry
+
 from site_apps.central.src.services.client_contract_store import (
     CONTRACT_TYPE_LABELS,
     delete_client,
@@ -425,10 +427,52 @@ class ClientContractTab(ttk.Frame):
         ttk.Label(top, text="계약유형:").grid(row=0, column=2, sticky="w", pady=3)
         ttk.Combobox(top, textvariable=type_var, values=type_labels, state="readonly", width=16).grid(row=0, column=3, sticky="ew", padx=4, pady=3)
 
+        def date_picker(parent, variable):
+            initial_text = variable.get().strip()
+            picker_kwargs = {}
+            if initial_text:
+                try:
+                    parsed = datetime.strptime(initial_text, "%Y-%m-%d").date()
+                    picker_kwargs = {
+                        "year": parsed.year,
+                        "month": parsed.month,
+                        "day": parsed.day,
+                    }
+                except ValueError:
+                    picker_kwargs = {}
+
+            row = ttk.Frame(parent)
+            picker = DateEntry(
+                row,
+                textvariable=variable,
+                width=12,
+                date_pattern="yyyy-mm-dd",
+                locale="ko_KR",
+                state="readonly",
+                showweeknumbers=True,
+                **picker_kwargs,
+            )
+            picker.configure(validate="none")
+            picker.pack(side="left", fill="x", expand=True)
+
+            def clear_date():
+                picker._top_cal.withdraw()
+                picker._set_text("")
+                variable.set("")
+
+            ttk.Button(row, text="지우기", width=5, command=clear_date).pack(side="left", padx=(4, 0))
+            if not initial_text:
+                picker._set_text("")
+                variable.set("")
+            elif not picker_kwargs:
+                picker._set_text(initial_text)
+                variable.set(initial_text)
+            return row
+
         ttk.Label(top, text="시작일:").grid(row=1, column=0, sticky="w", pady=3)
-        ttk.Entry(top, textvariable=start_var, width=16).grid(row=1, column=1, sticky="ew", padx=4, pady=3)
+        date_picker(top, start_var).grid(row=1, column=1, sticky="ew", padx=4, pady=3)
         ttk.Label(top, text="종료일:").grid(row=1, column=2, sticky="w", pady=3)
-        ttk.Entry(top, textvariable=end_var, width=16).grid(row=1, column=3, sticky="ew", padx=4, pady=3)
+        date_picker(top, end_var).grid(row=1, column=3, sticky="ew", padx=4, pady=3)
 
         ttk.Label(top, text="계약총액:").grid(row=2, column=0, sticky="w", pady=3)
         ttk.Entry(top, textvariable=budget_var, width=16).grid(row=2, column=1, sticky="ew", padx=4, pady=3)
@@ -565,12 +609,16 @@ class ClientContractTab(ttk.Frame):
         candidates = recommend_diameter_rates(client_name, candidates) + candidates
         preview = tk.Toplevel(parent)
         preview.title(f"작업내역서 단가 후보 - {client_name}")
-        preview.geometry("1240x530")
+        preview.geometry("1240x640")
+        preview.minsize(920, 480)
         preview.transient(parent)
         preview.protocol("WM_DELETE_WINDOW", preview.destroy)
         frame = ttk.Frame(preview, padding=10)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text=f"{len(candidates):,}개 후보 · Ctrl/Shift로 선택하고 계약 저장을 눌러 확정하세요.").pack(anchor="w")
+        ttk.Label(
+            frame,
+            text=f"{len(candidates):,}개 후보 · Ctrl/Shift로 선택 후 [선택 항목 추가]를 누르고, 계약 저장으로 확정하세요.",
+        ).pack(anchor="w")
         if trip_history["fees"]:
             trip_frame = ttk.LabelFrame(frame, text="출장비 후보", padding=6)
             trip_frame.pack(fill="x", pady=(6, 0))
@@ -597,6 +645,12 @@ class ClientContractTab(ttk.Frame):
                 text=f'공백 {trip_history["blank_rows"]:,}행 · 같은 날 출장비가 여러 행에 기록된 날짜 '
                      f'{trip_history["multiple_rows_days"]:,}일 · 방문별 부과 기준 확인',
             ).pack(side="left")
+
+        action_bar = ttk.Frame(frame)
+        action_bar.pack(side="bottom", fill="x")
+        detail_text = tk.Text(frame, height=4, wrap="word", state="disabled")
+        detail_text.pack(side="bottom", fill="x", pady=(0, 8))
+
         list_frame = ttk.Frame(frame)
         list_frame.pack(fill="both", expand=True, pady=8)
         columns = ("job", "item", "detail", "method", "spec", "unit", "price", "count", "latest")
@@ -618,9 +672,6 @@ class ClientContractTab(ttk.Frame):
                 item["method"], item["spec"], item["unit"],
                 f'{item["price"]:,}', item["count"], item["latest"],
             ))
-
-        detail_text = tk.Text(frame, height=4, wrap="word", state="disabled")
-        detail_text.pack(fill="x", pady=(0, 8))
 
         def show_detail(_event=None):
             selected = tree.selection()
@@ -653,8 +704,8 @@ class ClientContractTab(ttk.Frame):
             rate_text.insert("end-1c", ("\n" if current and not current.endswith("\n") else "") + "\n".join(lines))
             preview.destroy()
 
-        ttk.Button(frame, text="선택 항목 추가", command=apply_selected).pack(side="right")
-        ttk.Button(frame, text="취소", command=preview.destroy).pack(side="right", padx=6)
+        ttk.Button(action_bar, text="선택 항목 추가", command=apply_selected, style="Primary.TButton").pack(side="right")
+        ttk.Button(action_bar, text="취소", command=preview.destroy).pack(side="right", padx=6)
         preview.wait_visibility()
         preview.grab_set()
         parent.wait_window(preview)
@@ -1303,7 +1354,7 @@ class ClientContractTab(ttk.Frame):
 
         win = tk.Toplevel(self)
         win.title("📚 기존 성적서 품목·사양 카탈로그")
-        win.geometry("1040x580")
+        win.geometry("1240x620")
         win.transient(self.winfo_toplevel())
 
         top = ttk.Frame(win, padding=8)
@@ -1355,19 +1406,23 @@ class ClientContractTab(ttk.Frame):
         )
         ttk.Label(win, text=meta_text, foreground="#475569").pack(anchor="w", padx=10, pady=(0, 4))
 
-        cols = ("corp", "client", "customer", "item", "material", "thickness", "method", "standard", "latest_no", "count")
-        frame = ttk.Frame(win, padding=(8, 0, 8, 8))
+        cols = (
+            "corp", "client", "customer", "item", "ident",
+            "material", "thickness", "method", "standard", "latest_no", "count",
+        )
+        frame = ttk.Frame(win, padding=(8, 0, 8, 6))
         frame.pack(fill="both", expand=True)
         tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse")
         headers = [
-            ("corp", "법인", 75),
-            ("client", "거래처", 125),
-            ("customer", "발주처", 130),
+            ("corp", "법인", 70),
+            ("client", "거래처", 115),
+            ("customer", "발주처", 140),
             ("item", "품명/공사명", 180),
+            ("ident", "확인번호/검사부품", 210),
             ("material", "재질", 95),
-            ("thickness", "두께", 65),
+            ("thickness", "두께", 60),
             ("method", "방법", 55),
-            ("standard", "규격", 65),
+            ("standard", "규격", 60),
             ("latest_no", "최근 발행번호", 165),
             ("count", "건수", 50),
         ]
@@ -1375,15 +1430,57 @@ class ClientContractTab(ttk.Frame):
             tree.heading(cid, text=text)
             tree.column(cid, width=width, anchor="center" if cid in ("corp", "method", "standard", "thickness", "count") else "w")
         yscroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=yscroll.set)
-        yscroll.pack(side="right", fill="y")
-        tree.pack(fill="both", expand=True)
+        xscroll = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        tree.grid(row=0, column=0, sticky="nsew")
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
 
+        detail_var = tk.StringVar()
+        ttk.Label(win, textvariable=detail_var, foreground="#0f172a", wraplength=1200, justify="left").pack(
+            anchor="w", padx=10, pady=(0, 2),
+        )
         status_var = tk.StringVar()
         ttk.Label(win, textvariable=status_var, foreground="#334155").pack(anchor="w", padx=10, pady=(0, 8))
 
+        displayed_items = []
+
+        def _format_ident_text(it):
+            idents = [str(v).strip() for v in (it.get("ident_nos") or []) if str(v).strip()]
+            if idents:
+                return ", ".join(idents)
+            dwg = str(it.get("dwg_no") or "").strip()
+            return "" if dwg.upper() in ("", "N/A", "NA", "-") else dwg
+
+        def _on_select(_event=None):
+            sel = tree.selection()
+            if not sel:
+                detail_var.set("")
+                return
+            it = displayed_items[int(sel[0])]
+            parts = []
+            if it.get("project_name"):
+                parts.append(f"공사명: {it['project_name']}")
+            if it.get("item_name"):
+                parts.append(f"품명: {it['item_name']}")
+            ident_str = _format_ident_text(it)
+            if ident_str:
+                parts.append(f"확인번호/검사부품: {ident_str}")
+            specs = [s for _, s in (it.get("item_specs") or []) if str(s or "").strip()]
+            if not specs and str(it.get("size") or "").strip():
+                specs = [str(it["size"]).strip()]
+            if specs:
+                parts.append("치수: " + ", ".join(dict.fromkeys(specs)))
+            detail_var.set(" · ".join(parts))
+
+        tree.bind("<<TreeviewSelect>>", _on_select)
+
         def refresh_list(*_):
             tree.delete(*tree.get_children())
+            displayed_items.clear()
+            detail_var.set("")
             c_sel = "" if c_var.get().strip() in ("", "전체") else c_var.get().strip()
             matched = search_catalog_items(
                 catalog,
@@ -1392,15 +1489,21 @@ class ClientContractTab(ttk.Frame):
                 method=m_var.get(),
                 only_from_report=not include_ledger_var.get(),
             )
-            for it in matched[:500]:
+            displayed_items.extend(matched[:500])
+            for idx, it in enumerate(displayed_items):
+                item_label = it.get("item_name") or it.get("project_name") or ""
+                if it.get("project_name") and it.get("item_name") and it["project_name"] != it["item_name"]:
+                    item_label = f"{it['item_name']} ({it['project_name']})"
                 tree.insert(
                     "",
                     "end",
+                    iid=str(idx),
                     values=(
                         it.get("corp", ""),
                         it.get("client", ""),
                         it.get("customer", ""),
-                        it.get("item_name", ""),
+                        item_label,
+                        _format_ident_text(it),
                         it.get("material", ""),
                         it.get("thickness", ""),
                         it.get("method", ""),
@@ -1409,7 +1512,7 @@ class ClientContractTab(ttk.Frame):
                         it.get("count", 0),
                     ),
                 )
-            status_var.set(f"표시: {min(len(matched), 500)} / 검색 결과 {len(matched)}건")
+            status_var.set(f"표시: {len(displayed_items)} / 검색 결과 {len(matched)}건")
 
         c_var.trace_add("write", refresh_list)
         q_var.trace_add("write", refresh_list)

@@ -16,6 +16,7 @@ from typing import Any
 
 import openpyxl
 from openpyxl.utils.cell import range_boundaries
+from site_apps.central.src.services.report_inspection import inspector_name
 
 
 def split_procedure_revision(code):
@@ -376,8 +377,9 @@ def _copy_result_page(wb, cover, page_number):
     return page
 
 
-def _number_pages(wb):
+def _number_pages(wb, total_pages=None):
     pages = wb.worksheets
+    total = len(pages) if total_pages is None else int(total_pages)
     for number, page in enumerate(pages, 1):
         for row in page.iter_rows(max_row=5):
             if not any(str(cell.value or "").strip().casefold() == "page" for cell in row):
@@ -387,13 +389,26 @@ def _number_pages(wb):
                 value = str(cell.value).strip().casefold()
                 if value == "of" and 0 < index < len(cells) - 1:
                     cells[index - 1].value = number
-                    cells[index + 1].value = len(pages)
+                    cells[index + 1].value = total
                     break
                 if re.fullmatch(r"\d+\s+of", value) and index + 1 < len(cells):
                     cell.value = f"{number}    of"
-                    cells[index + 1].value = len(pages)
+                    cells[index + 1].value = total
                     break
             break
+
+
+def update_report_page_total(report_path, total_pages):
+    """Update an already generated report so its ``of`` value includes photo pages."""
+    report_path = Path(report_path)
+    workbook = openpyxl.load_workbook(report_path)
+    try:
+        report_pages = len(workbook.worksheets)
+        _number_pages(workbook, total_pages=total_pages)
+        workbook.save(report_path)
+        return report_pages
+    finally:
+        workbook.close()
 
 
 def registered_mt_photos(rows, history_path):
@@ -774,7 +789,7 @@ def fill_smb_label_template(
                 next_label = re.sub(r"\s+", "", _cell_text(ws, row + 1, col)).rstrip(":：")
                 if next_label in korean:
                     position = (row + 1, col)
-                name = str(meta.get(key) or "").strip()
+                name = inspector_name(meta.get(key))
                 compact_name = re.sub(r"\s+", "", name)
                 if re.fullmatch(r"[가-힣]{2,5}", compact_name):
                     name = " ".join(compact_name)

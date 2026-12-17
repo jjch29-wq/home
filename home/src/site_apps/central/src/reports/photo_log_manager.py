@@ -18,6 +18,21 @@ SRC_ROOT = str(Path(__file__).resolve().parents[4])
 DEFAULT_SITCO_LOGO_B64 = ""
 
 
+def build_photo_log_page_header(top_margin: float, total_pages: str = "") -> tuple[str, float]:
+    """Return (header_text, header_margin_in) positioned cleanly above the top table border."""
+    total_token = str(total_pages).strip()
+    total_expr = total_token if total_token.isdigit() else "&N"
+    base_header = f'&"바탕"&10Page   &P   of   {total_expr}'
+    header_text = "&R" + base_header + ("\xa0" * 2)
+    try:
+        top = float(top_margin)
+    except (TypeError, ValueError):
+        top = 0.5
+    # 10pt single-line header takes ~0.18in; place it 0.23in above top margin so it never overlaps row 0.
+    header_margin = max(0.08, round(top - 0.23, 2))
+    return header_text, header_margin
+
+
 class PhotoLogMixin:
     # --- PHOTO LOG UI & LOGIC ---
     def _setup_photo_log_ui(self, parent):
@@ -203,7 +218,7 @@ class PhotoLogMixin:
         btn_photo_gen.bind("<Leave>", lambda e, b=btn_photo_gen: b.configure(bg="#2563eb"))
 
         btn_photo_daily = tk.Button(
-            photo_action_bar, text="📋 작업일보 사진 불러오기", command=self._import_daily_work_photos,
+            photo_action_bar, text="📋 비파괴검사결과서 사진 불러오기", command=self._import_daily_work_photos,
             font=("Malgun Gothic", 9, "bold"), bg="#f8fafc", fg="#334155",
             activebackground="#e2e8f0", activeforeground="#1e293b",
             relief="solid", bd=1, cursor="hand2", padx=10, pady=5
@@ -417,7 +432,7 @@ class PhotoLogMixin:
         return legacy_ids.get(welder_id, welder_id)
 
     def _select_daily_work_photos(self, history, inspect_type, preferred_date):
-        """작업일보 사진의 날짜/관경/Joint 정보를 보여주고 복수 선택한다."""
+        """비파괴검사결과서 사진의 날짜/관경/Joint 정보를 보여주고 복수 선택한다."""
         allowed_all = inspect_type in {"NDT", "기타 (직접 입력)".upper()}
         candidates = []
         for date_str in sorted(history):
@@ -454,12 +469,12 @@ class PhotoLogMixin:
 
         if not candidates:
             messagebox.showinfo(
-                "저장 사진 없음", f"저장된 {inspect_type} 작업일보 사진이 없습니다."
+                "저장 사진 없음", f"저장된 {inspect_type} 비파괴검사결과서 사진이 없습니다."
             )
             return []
 
         dialog = tk.Toplevel(self.root)
-        dialog.title("작업일보 사진 선택")
+        dialog.title("비파괴검사결과서 사진 선택")
         screen_width = dialog.winfo_screenwidth()
         screen_height = dialog.winfo_screenheight()
         dialog_width = min(940, max(760, screen_width - 80))
@@ -592,7 +607,7 @@ class PhotoLogMixin:
         return result['photos']
 
     def _import_daily_work_photos(self):
-        """현재 프로필의 작업일보에서 검사종류에 맞는 사진을 추가한다."""
+        """현재 프로필의 비파괴검사결과서에서 검사종류에 맞는 사진을 추가한다."""
         from site_apps.central.src.site_profile import get_active_profile
         from site_apps.central.src.data_sync import get_history_path
 
@@ -621,8 +636,8 @@ class PhotoLogMixin:
         history_path = self._central_daily_history_path() if profile.is_central else get_history_path()
         if not history_path or not os.path.isfile(history_path):
             messagebox.showwarning(
-                "작업일보 없음",
-                "현재 프로필의 작업일보 저장 파일을 찾을 수 없습니다.\n"
+                "비파괴검사결과서 없음",
+                "현재 프로필의 비파괴검사결과서 저장 파일을 찾을 수 없습니다.\n"
                 f"확인 경로: {history_path or '(경로 확인 실패)'}",
             )
             return
@@ -632,7 +647,7 @@ class PhotoLogMixin:
                 history = json.load(history_file)
         except (OSError, json.JSONDecodeError) as exc:
             messagebox.showerror(
-                "불러오기 오류", f"작업일보를 읽을 수 없습니다.\n{exc}"
+                "불러오기 오류", f"비파괴검사결과서를 읽을 수 없습니다.\n{exc}"
             )
             return
 
@@ -715,7 +730,7 @@ class PhotoLogMixin:
             if len(missing_files) > 5:
                 summary += f"\n외 {len(missing_files) - 5}장"
         self.log(f"[PhotoLog] 작업일보 연동: {summary.replace(chr(10), ' / ')}")
-        messagebox.showinfo("작업일보 사진 불러오기", summary)
+        messagebox.showinfo("비파괴검사결과서 사진 불러오기", summary)
 
     def _sort_photo_list(self):
         from site_apps.central.src.reports.ndt_history_import import sort_photo_paths
@@ -1046,6 +1061,7 @@ class PhotoLogMixin:
             worksheet.center_horizontally()
             worksheet.center_vertically()
 
+            m_t = 0.5
             try:
                 m_t = float(self.photo_margin_top_var.get())
                 m_b = float(self.photo_margin_bottom_var.get())
@@ -1053,25 +1069,8 @@ class PhotoLogMixin:
                 m_r = float(self.photo_margin_right_var.get())
                 worksheet.set_margins(left=m_l, right=m_r, top=m_t, bottom=m_b)
             except:
+                m_t = 0.5
                 worksheet.set_margins(left=0.4, right=0.4, top=0.5, bottom=0.5)
-
-            s_page = self.photo_start_page.get().strip()
-            t_pages = self.photo_total_pages.get().strip()
-
-            # 페이지 번호는 제목보다 한 단계 작은 10pt로 표시하고, 표 바로 위에
-            # 오도록 기본 헤더 여백(0.30in)보다 약간 아래로 배치한다.
-            base_header = '&"바탕"&10Page   &P   of   &N'
-            header_text = '&R&10 \n\n' + base_header + ('\xa0' * 7)
-
-            if s_page.isdigit():
-                worksheet.set_start_page(int(s_page))
-            if t_pages.isdigit():
-                base_header = f'&"바탕"&10Page   &P   of   {t_pages}'
-                header_text = '&R&10 \n\n' + base_header + ('\xa0' * 7)
-
-            worksheet.set_header(header_text, {'margin': 0.36})
-            worksheet.set_footer('')
-            worksheet.repeat_rows(0, 4) 
 
             # Layout Calculation
             num_cols = int(self.photo_cols_per_row.get())
@@ -1082,6 +1081,29 @@ class PhotoLogMixin:
             )
             image_files = [path for path, _slot in scheduled_photos]
             total_pages = math.ceil(used_slot_count / photos_per_page)
+
+            s_page = self.photo_start_page.get().strip()
+            t_pages = self.photo_total_pages.get().strip()
+            linked_report = None
+            linked_info = self.config.get("SMB_MT_PHOTO_REPORT_INFO", {})
+            if self.photo_inspect_type.get().strip().upper() == "MT":
+                candidate = str(linked_info.get("report_path") or "").strip()
+                report_pages = int(linked_info.get("report_pages") or 0)
+                if candidate and report_pages > 0 and os.path.isfile(candidate):
+                    linked_report = candidate
+                    s_page = str(report_pages + 1)
+                    t_pages = str(report_pages + total_pages)
+                    self.photo_start_page.set(s_page)
+                    self.photo_total_pages.set(t_pages)
+
+            # 페이지 번호는 제목보다 한 단계 작은 10pt 단일 줄로 설정하고,
+            # 설정된 상단 여백(m_t)보다 위에 배치해 제목 행과 겹치지 않게 한다.
+            if s_page.isdigit():
+                worksheet.set_start_page(int(s_page))
+            header_text, header_margin = build_photo_log_page_header(m_t, t_pages)
+            worksheet.set_header(header_text, {'margin': header_margin})
+            worksheet.set_footer('')
+            worksheet.repeat_rows(0, 4)
             # 가로(너비)는 무조건 1페이지에 맞추고, 세로(높이)는 자동(0)으로 두어 
             # 사진이 옆 페이지로 밀려나는 현상을 완벽히 방지합니다.
             worksheet.fit_to_pages(1, 0)
@@ -1395,6 +1417,9 @@ class PhotoLogMixin:
 
             if page_breaks: worksheet.set_h_pagebreaks(page_breaks)
             workbook.close()
+            if linked_report and t_pages.isdigit():
+                from site_apps.central.src.services.smb_template_filler import update_report_page_total
+                update_report_page_total(linked_report, int(t_pages))
             self.log(f"[PhotoLog] 완료: {os.path.basename(output_path)}")
             messagebox.showinfo("성공", f"사진대장이 생성되었습니다.\n{output_path}")
 

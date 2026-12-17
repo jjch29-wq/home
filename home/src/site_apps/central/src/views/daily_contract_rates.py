@@ -3,21 +3,45 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from site_apps.central.src.services.client_contract_store import load_client_contract_store
-from site_apps.central.src.services.work_history_rates import _client_key
+from site_apps.central.src.services.work_history_rates import _client_key, _client_matches
+
+
+def matching_clients(clients, company):
+    raw = " ".join(str(company or "").split()).casefold()
+    key = _client_key(company)
+    if not key:
+        return []
+    exact_raw = []
+    exact_key = []
+    alias_key = []
+    for client in clients:
+        name = client.get("name")
+        if not _client_matches(name, key):
+            continue
+        if " ".join(str(name or "").split()).casefold() == raw:
+            exact_raw.append(client)
+        elif _client_key(name) == key:
+            exact_key.append(client)
+        else:
+            alias_key.append(client)
+    return [*exact_raw, *exact_key, *alias_key]
 
 
 def daily_contracts(app):
-    key = _client_key(app.cb_daily_company.get())
-    if not key:
-        return []
+    company = app.cb_daily_company.get()
     store = load_client_contract_store(app.site_profile)
-    ids = [client["client_id"] for client in store["clients"] if _client_key(client.get("name")) == key]
-    if len(ids) != 1:
+    clients = matching_clients(store["clients"], company)
+    if not clients:
         return []
+    rank = {client["client_id"]: idx for idx, client in enumerate(clients)}
     day = app.ent_daily_date.get_date().isoformat()
-    return [contract for contract in store["contracts"]
-            if contract.get("client_id") == ids[0]
-            and (contract.get("start_date") or "0000") <= day <= (contract.get("end_date") or "9999")]
+    matched = [
+        contract for contract in store["contracts"]
+        if contract.get("client_id") in rank
+        and (contract.get("start_date") or "0000") <= day <= (contract.get("end_date") or "9999")
+    ]
+    matched.sort(key=lambda contract: rank[contract["client_id"]])
+    return matched
 
 
 def show_contract_rates(app, apply_diameter_rate):
@@ -41,10 +65,15 @@ def show_contract_rates(app, apply_diameter_rate):
     dialog = tk.Toplevel(parent)
     dialog.title(f"계약 단가 · {company}" + (f" · {method}" if method else ""))
     dialog.transient(parent)
-    dialog.geometry("1040x460")
+    dialog.geometry("1040x520")
+    dialog.minsize(820, 420)
     body = ttk.Frame(dialog, padding=10)
     body.pack(fill="both", expand=True)
     ttk.Label(body, text="품목과 규격을 확인하세요. 출장비는 방문당 한 번만 적용하세요.").pack(anchor="w")
+
+    footer = ttk.Frame(body)
+    footer.pack(side="bottom", fill="x")
+
     listing = ttk.Frame(body)
     listing.pack(fill="both", expand=True, pady=8)
     columns = ("계약명", "검사품명", "방법", "규격", "단위", "단가", "기본 출장비")
@@ -62,11 +91,13 @@ def show_contract_rates(app, apply_diameter_rate):
             contract.get("contract_name"), rate.get("name"), rate.get("method"), rate.get("spec"),
             rate.get("unit"), f'{rate["unit_price"]:,}', f"{fee:,}" if fee else "",
         ))
-    detail = ttk.Label(body, wraplength=980)
+    detail = ttk.Label(footer, wraplength=980)
     detail.pack(anchor="w")
     include_trip = tk.BooleanVar(master=dialog, value=False)
-    checkbox = ttk.Checkbutton(body, text="이번 작업에 기본 출장비 적용", variable=include_trip, state="disabled")
+    checkbox = ttk.Checkbutton(footer, text="이번 작업에 기본 출장비 적용", variable=include_trip, state="disabled")
     checkbox.pack(anchor="w", pady=4)
+    actions = ttk.Frame(footer)
+    actions.pack(fill="x")
 
     def selection_changed(_event=None):
         selected = tree.selection()
@@ -99,9 +130,9 @@ def show_contract_rates(app, apply_diameter_rate):
         apply_diameter_rate()
 
     tree.bind("<<TreeviewSelect>>", selection_changed)
-    ttk.Button(body, text="선택 품목 적용", command=apply).pack(side="right")
-    ttk.Button(body, text="취소", command=dialog.destroy).pack(side="right", padx=6)
+    ttk.Button(actions, text="선택 품목 적용", command=apply).pack(side="right")
+    ttk.Button(actions, text="취소", command=dialog.destroy).pack(side="right", padx=6)
     if any(str(rate.get("code", "")).startswith("UJOINT-D-") for _, rate in options):
-        ttk.Button(body, text="지름으로 조회…", command=open_diameter).pack(side="left")
+        ttk.Button(actions, text="지름으로 조회…", command=open_diameter).pack(side="left")
     dialog.wait_visibility()
     dialog.grab_set()

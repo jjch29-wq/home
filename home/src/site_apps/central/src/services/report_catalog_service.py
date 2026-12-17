@@ -1223,6 +1223,8 @@ def search_catalog_items(
     only_from_report: bool = False,
 ) -> list[dict[str, Any]]:
     """Filter catalog items by keyword, client name, NDT method, and report-only flag."""
+    from site_apps.central.src.services.work_history_rates import _client_matches
+
     q = str(query or "").strip().casefold()
     c_filter = str(client_name or "").strip().casefold()
     m_filter = str(method or "").strip().upper()
@@ -1231,16 +1233,37 @@ def search_catalog_items(
     for item in catalog.get("items", []):
         if only_from_report and not item.get("from_report"):
             continue
-        if c_filter and c_filter not in str(item.get("client") or "").casefold():
-            continue
+        if c_filter:
+            item_client = str(item.get("client") or "")
+            if c_filter not in item_client.casefold() and not _client_matches(item_client, client_name):
+                continue
         if m_filter and m_filter != "ALL":
             item_method = str(item.get("method") or "").upper()
             if item_method and item_method != m_filter:
                 continue
         if q:
+            ident_text = " ".join(str(v) for v in (item.get("ident_nos") or ()) if v)
             haystack = " ".join(
-                str(item.get(k) or "")
-                for k in ("corp", "client", "customer", "project_name", "item_name", "material", "standard", "report_prefix")
+                [
+                    *(
+                        str(item.get(k) or "")
+                        for k in (
+                            "corp",
+                            "client",
+                            "customer",
+                            "project_name",
+                            "item_name",
+                            "dwg_no",
+                            "size",
+                            "material",
+                            "standard",
+                            "code_detail",
+                            "report_prefix",
+                            "latest_report_no",
+                        )
+                    ),
+                    ident_text,
+                ]
             ).casefold()
             if q not in haystack:
                 continue
@@ -1273,14 +1296,20 @@ def report_catalog_match_score(item, context, source_item=None):
 
 
 def _matching_report_items(catalog: dict[str, Any], client: str, method: str):
-    client_key = client.strip().casefold()
+    # The company selector uses the managed client label while historical
+    # reports may include a legal marker such as ``(주)`` or ``주식회사``.
+    # Use the same normalization as the daily-work client matching so those
+    # harmless label differences do not hide catalog inspection items.
+    from site_apps.central.src.services.work_history_rates import _client_key, _client_matches
+
+    client_key = _client_key(client)
     method_key = method.strip().upper()
     if not client_key or not method_key:
         return
     for item in catalog.get("items", []):
         if not item.get("from_report"):
             continue
-        if str(item.get("client") or "").strip().casefold() != client_key:
+        if not _client_matches(item.get("client"), client_key):
             continue
         if str(item.get("method") or "").strip().upper() != method_key:
             continue

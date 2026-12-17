@@ -4,6 +4,7 @@ from tkinter import messagebox, simpledialog
 
 from site_apps.central.src.services.client_contract_store import load_client_contract_store, upsert_contract
 from site_apps.central.src.services.work_history_rates import _client_key
+from site_apps.central.src.views.daily_contract_rates import matching_clients
 
 
 def _whole_won(value):
@@ -61,15 +62,17 @@ def offer_daily_contract_registration(app, records, *, company, day, trip_fee):
     parent = app.root
     try:
         store = load_client_contract_store(profile)
-        clients = [row for row in store["clients"] if _client_key(row.get("name")) == key]
-        if len(clients) != 1:
+        clients = matching_clients(store["clients"], company)
+        if not clients:
             return
         client = clients[0]
+        rank = {row["client_id"]: idx for idx, row in enumerate(clients)}
         day = day.isoformat()
         contracts = [
-            row for row in store["contracts"] if row.get("client_id") == client["client_id"]
+            row for row in store["contracts"] if row.get("client_id") in rank
             and (row.get("start_date") or "0000") <= day <= (row.get("end_date") or "9999")
         ]
+        contracts.sort(key=lambda row: rank[row["client_id"]])
         candidates = new_rate_candidates(records, contracts)
         if not candidates:
             return

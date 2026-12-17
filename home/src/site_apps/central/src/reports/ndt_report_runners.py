@@ -22,6 +22,14 @@ from openpyxl.utils.units import pixels_to_EMU
 SRC_ROOT = str(Path(__file__).resolve().parents[4])
 
 
+def report_worker_choices(app):
+    """Return the active site's worker names for editable report selectors."""
+    names = (getattr(app, "users", ()) or ()) if app is not None else ()
+    return tuple(dict.fromkeys(
+        cleaned for name in names if name is not None and (cleaned := str(name).strip())
+    ))
+
+
 def format_thickness_range(items):
     """Format the minimum and maximum numeric PT thickness values."""
     thicknesses = []
@@ -1199,6 +1207,7 @@ class NDTReportRunnersMixin:
         cover = ttk.LabelFrame(dialog, text="갑지 기본정보", padding=8)
         cover.pack(fill="x", padx=10, pady=6)
         cover_vars = {}
+        worker_choices = report_worker_choices(getattr(self, "central_app", None))
         code, revision = split_procedure_revision(meta.get("code"))
         meta = {**meta, "code": code, "revision": meta.get("revision", revision)}
         for index, (key, label) in enumerate((
@@ -1213,22 +1222,33 @@ class NDTReportRunnersMixin:
             ttk.Label(cover, text=label).grid(row=row, column=col * 2, sticky="w", padx=4)
             if key.endswith("_grade"):
                 field = ttk.Combobox(cover, textvariable=var, values=("", "기능사", "기사"), state="readonly", width=27)
+            elif key in ("examiner", "approver"):
+                field = ttk.Combobox(cover, textvariable=var, values=worker_choices, state="normal", width=27)
             else:
                 field = ttk.Entry(cover, textvariable=var, width=29)
             field.grid(row=row, column=col * 2 + 1, sticky="ew", padx=4)
         fields = ttk.LabelFrame(dialog, text="장비 및 검사조건 값", padding=8)
         fields.pack(fill="x", padx=10, pady=6)
         equipment_vars = {}
+        maker_fields = {
+            address for address, (label, _) in equipment.items()
+            if "제조사" in label or "제조자" in label
+        }
+
+        def equipment_value(address, value):
+            value = "" if value is None else str(value).strip()
+            return value or ("NAWOO" if address in maker_fields else "")
+
         for index, (address, (label, value)) in enumerate(equipment.items()):
             var = equipment_vars[address] = tk.StringVar(
-                dialog, value=default_equipment.get(address, value),
+                dialog, value=equipment_value(address, default_equipment.get(address, value)),
             )
             row, side = divmod(index, 2)
             col = side * 2
             ttk.Label(fields, text=label).grid(row=row, column=col, sticky="w", padx=4)
             if address in MT_PARTICLE_MAKER_FIELDS:
                 field = ttk.Combobox(fields, textvariable=var, values=MT_PARTICLE_MAKERS,
-                                     state='readonly', width=23)
+                                     state='normal', width=23)
             else:
                 field = ttk.Entry(fields, textvariable=var, width=25)
             field.grid(row=row, column=col + 1, padx=4)
@@ -1250,7 +1270,7 @@ class NDTReportRunnersMixin:
                 values = {key: values.get(key, default) for key, (_, default) in equipment.items()}
             for address in ("D13", "D14", "D15"):
                 if address in equipment_vars:
-                    equipment_vars[address].set(values.get(address, ""))
+                    equipment_vars[address].set(equipment_value(address, values.get(address, "")))
 
         row = (len(equipment) + 1) // 2
         ttk.Label(fields, text="장비 선택").grid(row=row, column=0, sticky="w", padx=4)
@@ -1281,7 +1301,7 @@ class NDTReportRunnersMixin:
                 values = {key: values.get(key, default) for key, (_, default) in equipment.items()}
             for address in ("O17", "O18"):
                 if address in equipment_vars:
-                    equipment_vars[address].set(values.get(address, ""))
+                    equipment_vars[address].set(equipment_value(address, values.get(address, "")))
 
         if "O17" in equipment_vars or "O18" in equipment_vars:
             ttk.Label(fields, text="자외선등 선택").grid(row=row + 1, column=0, sticky="w", padx=4)
@@ -1308,7 +1328,7 @@ class NDTReportRunnersMixin:
                 check_vars[address, mark].set(marks.get(f"{address}:{mark}", selected))
             for address, (_, value) in equipment.items():
                 if address != temperature_key:
-                    equipment_vars[address].set(values.get(address, value))
+                    equipment_vars[address].set(equipment_value(address, values.get(address, value)))
             uv_choice.set(preset_option)
             apply_used_equipment()
 
@@ -1323,10 +1343,10 @@ class NDTReportRunnersMixin:
 
         def accept():
             nonlocal result
-            missing_makers = [equipment[address][0] for address in MT_PARTICLE_MAKER_FIELDS
-                              if address in equipment_vars and equipment_vars[address].get() not in MT_PARTICLE_MAKERS]
+            missing_makers = [equipment[address][0] for address in maker_fields
+                              if address in equipment_vars and not equipment_vars[address].get().strip()]
             if missing_makers:
-                messagebox.showwarning('약품 제조자 선택', f'{", ".join(missing_makers)}를 선택해주세요.', parent=dialog)
+                messagebox.showwarning('제조사 입력', f'{", ".join(missing_makers)}를 입력해주세요.', parent=dialog)
                 return
             result = ({
                 key: var.get().strip() for key, var in cover_vars.items()
@@ -1475,12 +1495,22 @@ class NDTReportRunnersMixin:
                 default_class=1 if mode == "MT" else None,
             )
             if mode == "MT":
+                with open(saved, "rb") as report_stream:
+                    report_book = openpyxl.load_workbook(report_stream, read_only=True)
+                    try:
+                        report_pages = len(report_book.worksheets)
+                    finally:
+                        report_book.close()
                 self.config["SMB_MT_PHOTO_REPORT_INFO"] = {
-                    key: meta[key] for key in ("customer", "report_no", "exam_date")
+                    **{key: meta[key] for key in ("customer", "report_no", "exam_date")},
+                    "report_path": os.path.abspath(saved),
+                    "report_pages": report_pages,
                 }
                 if hasattr(self, "photo_inspect_type"):
                     self.photo_inspect_type.set("MT")
                     self._on_photo_type_change()
+                else:
+                    self.save_settings()
             self.progress['value'] = 100
             self.log(f"✅ {mode} 성적서 저장 완료: {saved}")
             if messagebox.askyesno("성적서 생성 완료", f"{mode} 성적서가 생성되었습니다.\n\n{saved}\n\n지금 파일을 열어볼까요?"):
