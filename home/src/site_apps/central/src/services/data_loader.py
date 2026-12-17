@@ -13,13 +13,48 @@ logger = logging.getLogger(__name__)
 
 POWER_MATERIALS_COLUMN = '소모성자재 사용'
 SUPERVISOR_CHEMICALS_COLUMN = '감독일보 약품'
+RTK_CODE_MISMATCH_COLUMN = 'RTK_코드적용 부적합'
+
+
+def _empty_to_na(series):
+    if pd.api.types.is_object_dtype(series.dtype) or pd.api.types.is_string_dtype(series.dtype):
+        return series.replace(r'^\s*$', pd.NA, regex=True)
+    return series
+
+
+def _coalesce_duplicate_columns(df, columns=None):
+    cols = [str(c) for c in (df.columns if columns is None else columns)]
+    grouped = {}
+    for idx, col in enumerate(cols):
+        grouped.setdefault(col, []).append(idx)
+    if len(grouped) == len(cols):
+        df.columns = cols
+        return df
+
+    keep = []
+    new_columns = []
+    merged_values = {}
+    for col, indices in grouped.items():
+        first_idx = indices[0]
+        keep.append(first_idx)
+        new_columns.append(col)
+        if len(indices) > 1:
+            values = _empty_to_na(df.iloc[:, first_idx])
+            for index in indices[1:]:
+                values = values.combine_first(_empty_to_na(df.iloc[:, index]))
+            merged_values[len(keep) - 1] = values
+    df = df.iloc[:, keep].copy()
+    for pos, values in merged_values.items():
+        df.isetitem(pos, values)
+    df.columns = new_columns
+    return df
 
 
 def normalize_inventory_headers(df):
     import re
 
     columns = [re.sub(r'\s+', '', str(column)) for column in df.columns]
-    for canonical in (POWER_MATERIALS_COLUMN, SUPERVISOR_CHEMICALS_COLUMN):
+    for canonical in (POWER_MATERIALS_COLUMN, SUPERVISOR_CHEMICALS_COLUMN, RTK_CODE_MISMATCH_COLUMN):
         compact = canonical.replace(' ', '')
         aliases = [i for i, column in enumerate(columns) if re.fullmatch(fr'{compact}(?:\.\d+)?', column)]
         if not aliases:
@@ -28,16 +63,18 @@ def normalize_inventory_headers(df):
             # Keep the canonical value first, and recover historical rows from
             # compact or pandas-suffixed copies left by older saves.
             priority = sorted(aliases, key=lambda i: str(df.columns[i]).strip() != canonical)
-            values = df.iloc[:, priority[0]].replace(r'^\s*$', pd.NA, regex=True)
+            values = _empty_to_na(df.iloc[:, priority[0]])
             for index in priority[1:]:
-                values = values.combine_first(df.iloc[:, index].replace(r'^\s*$', pd.NA, regex=True))
+                values = values.combine_first(_empty_to_na(df.iloc[:, index]))
             keep = [i for i in range(len(columns)) if i not in aliases[1:]]
             df = df.iloc[:, keep].copy()
             columns = [columns[i] for i in keep]
-            df.isetitem(keep.index(aliases[0]), values)
-        columns[aliases[0]] = canonical
-    df.columns = columns
-    return df
+            target_pos = keep.index(aliases[0])
+            df.isetitem(target_pos, values)
+            columns[target_pos] = canonical
+        else:
+            columns[aliases[0]] = canonical
+    return _coalesce_duplicate_columns(df, columns)
 
 
 def _resolve_operations_workbook_path(self):
@@ -115,6 +152,7 @@ def load_data_impl(self):
             
             if new_cols:
                 df.rename(columns=new_cols, inplace=True)
+                df = _coalesce_duplicate_columns(df)
         return df
 
     try:

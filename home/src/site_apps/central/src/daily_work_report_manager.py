@@ -280,8 +280,8 @@ class DailyWorkReportManager:
                     shared = col in 'EHQ' and all(value == values[0] for value in values)
                     if col == 'E' and m_name == 'MT' and data.get('company_is_contractor'):
                         shared = len(values) == 1
-                    multiline = not shared and (len(values) > 1 or (col == 'Q' and line_count > 1))
-                    if multiline:
+                    multi_portion = not shared and len(values) > 1
+                    if multi_portion:
                         lines = ['' if v is None else f'{v:,.0f}원' if col == 'N' else str(v)
                                  for v in values]
                         if col in 'EKN':
@@ -293,12 +293,17 @@ class DailyWorkReportManager:
                         kinds = value.split(', ')
                         if len(kinds) > 1 and all(kind in ('GEAR', 'PINION', 'SHAFT') for kind in kinds):
                             value = '\n'.join(kinds)
-                            multiline = True
                             line_count = max(line_count, len(kinds))
+                    multiline = multi_portion or (isinstance(value, str) and '\n' in value)
                     safe_write(f'{col}{r}', value, is_currency=col == 'N' and not multiline,
                                shrink_to_fit=not multiline)
                     if multiline:
-                        font_size = 7 if col == 'E' and m_name == 'MT' and data.get('company_is_contractor') else 8
+                        if col == 'E' and m_name == 'MT' and data.get('company_is_contractor'):
+                            font_size = 7
+                        elif col == 'Q' and not multi_portion and value.count('\n') == 1:
+                            font_size = 8.5
+                        else:
+                            font_size = 8
                         sheet[f'{col}{r}'].font = Font(name='맑은 고딕', size=font_size)
                 method_line_counts[r] = line_count
                 sheet[f'K{r}'].number_format = 'General'

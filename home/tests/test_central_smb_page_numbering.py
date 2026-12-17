@@ -39,7 +39,7 @@ class SmbPageNumberingTests(unittest.TestCase):
             header_text, header_margin = build_photo_log_page_header(top_margin, "3")
             self.assertNotIn("\n", header_text)
             self.assertIn("Page   &P   of   3", header_text)
-            self.assertLessEqual(header_margin, top_margin - 0.22)
+            self.assertAlmostEqual(header_margin, top_margin)
 
         with tempfile.TemporaryDirectory() as folder:
             out_path = Path(folder) / "photo.xlsx"
@@ -55,9 +55,23 @@ class SmbPageNumberingTests(unittest.TestCase):
                 page = loaded["사진대장"]
                 self.assertNotIn("\n", page.oddHeader.right.text)
                 self.assertAlmostEqual(page.page_margins.top, 0.4)
-                self.assertAlmostEqual(page.page_margins.header, 0.17)
+                self.assertAlmostEqual(page.page_margins.header, 0.4)
             finally:
                 loaded.close()
+
+    def test_photo_log_auto_height_fits_within_a4_even_at_full_scale(self):
+        from types import SimpleNamespace
+        from site_apps.central.src.reports.photo_log_manager import PhotoLogMixin
+
+        dummy = SimpleNamespace(
+            photo_margin_top_var=SimpleNamespace(get=lambda: "0.4"),
+            photo_margin_bottom_var=SimpleNamespace(get=lambda: "0.4"),
+        )
+        for num_rows in (1, 2, 3):
+            cell_h = PhotoLogMixin._photo_log_auto_row_height(dummy, num_rows, 20.0)
+            unscaled_page_height = 100.0 + num_rows * (cell_h + 20.0)
+            printable_a4_height = 842.0 - (0.4 + 0.4) * 72.0
+            self.assertLessEqual(unscaled_page_height, printable_a4_height)
 
 
 if __name__ == "__main__":

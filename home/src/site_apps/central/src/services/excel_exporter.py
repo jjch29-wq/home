@@ -22,6 +22,32 @@ import re
 from site_apps.central.src.daily_work_report_manager import DailyWorkReportManager
 from site_apps.central.src.services.report_inspection import inspector_name
 
+
+def resolve_smb_inspection_item(site_records, form_item, ndt_rows):
+    """Prefer daily-usage inspection items over report-tab model/item labels for SMB daily reports."""
+    def _parts(values):
+        result = []
+        for raw in values:
+            if raw is None:
+                continue
+            text = str(raw).strip()
+            if text.lower() in ('', 'nan', 'none'):
+                continue
+            for part in text.split(','):
+                cleaned = part.strip()
+                if cleaned and cleaned not in result:
+                    result.append(cleaned)
+        return result
+
+    items = []
+    if site_records is not None and not site_records.empty and '검사품명' in site_records.columns:
+        items = _parts(site_records['검사품명'])
+    if not items and form_item:
+        items = _parts((form_item,))
+    if not items and ndt_rows:
+        items = _parts(row.get('품명') for row in ndt_rows)
+    return ', '.join(items)
+
 def export_daily_work_report_impl(self):
     """작업일보를 엑셀 템플릿에 출력합니다."""
     try:
@@ -224,13 +250,11 @@ def export_daily_work_report_impl(self):
             projects = list(dict.fromkeys(project for row in ndt_rows if (project := _clean_str(row.get('공사명')))))
             if projects:
                 data['project_name'] = ', '.join(projects)
-            items = list(dict.fromkeys(
-                item.strip() for row in ndt_rows for item in _clean_str(row.get('품명')).split(',') if item.strip()
-            ))
-            if not items and '검사품명' in site_records.columns:
-                items = list(dict.fromkeys(item for value in site_records['검사품명'] if (item := _clean_str(value))))
-            if items:
-                data['inspection_item'] = ', '.join(items)
+            resolved_item = resolve_smb_inspection_item(
+                site_records, _clean_str(self.ent_daily_inspection_item.get()), ndt_rows,
+            )
+            if resolved_item:
+                data['inspection_item'] = resolved_item
         data['note'] = "\n".join(note_texts)
 
         # [NEW] 공사 수행현황 (Section 1) - DB site_records에 있는 모든 방식 집계

@@ -28,8 +28,10 @@ def build_photo_log_page_header(top_margin: float, total_pages: str = "") -> tup
         top = float(top_margin)
     except (TypeError, ValueError):
         top = 0.5
-    # 10pt single-line header takes ~0.18in; place it 0.23in above top margin so it never overlaps row 0.
-    header_margin = max(0.08, round(top - 0.23, 2))
+    # Align the page number immediately above the report table's top border.
+    # Matching the header margin to the table's top margin keeps it close
+    # without the overlap produced by a positive offset.
+    header_margin = max(0.08, round(top, 2))
     return header_text, header_margin
 
 
@@ -830,10 +832,11 @@ class PhotoLogMixin:
         margin_top = value_as_float(self.photo_margin_top_var.get(), 0.5)
         margin_bottom = value_as_float(self.photo_margin_bottom_var.get(), 0.5)
 
-        # A4 is about 842 pt high. The 40 pt allowance covers the fixed title
-        # area and Excel's print rounding. Keeping this allowance small extends
-        # all photo rows downward without allowing the last row onto a new page.
-        available_height = 842.0 - ((margin_top + margin_bottom) * 72.0) - 40.0
+        # A4 is about 842 pt high. Rows 0..4 (title + company info + PHOTO LOG)
+        # consume 100 pt (30 + 15*3 + 25), plus 12 pt for Excel print rounding
+        # so the unscaled page height fits on A4 even after copying the sheet
+        # into another workbook with a different default font.
+        available_height = 842.0 - ((margin_top + margin_bottom) * 72.0) - 112.0
         return max(
             20.0,
             (available_height - (rows * float(desc_row_height))) / float(rows),
@@ -1104,9 +1107,9 @@ class PhotoLogMixin:
             worksheet.set_header(header_text, {'margin': header_margin})
             worksheet.set_footer('')
             worksheet.repeat_rows(0, 4)
-            # 가로(너비)는 무조건 1페이지에 맞추고, 세로(높이)는 자동(0)으로 두어 
-            # 사진이 옆 페이지로 밀려나는 현상을 완벽히 방지합니다.
-            worksheet.fit_to_pages(1, 0)
+            # 가로 1페이지 × 세로 total_pages로 고정해 다른 통합 문서(보고서)로
+            # 시트를 복사/이동해도 기본 글꼴 차이로 페이지가 분리되지 않게 한다.
+            worksheet.fit_to_pages(1, max(1, total_pages))
 
             # Formats
             title_format = workbook.add_format({'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter', 'border': 1, 'shrink': True})
