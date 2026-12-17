@@ -18,21 +18,19 @@ SRC_ROOT = str(Path(__file__).resolve().parents[4])
 DEFAULT_SITCO_LOGO_B64 = ""
 
 
-def build_photo_log_page_header(top_margin: float, total_pages: str = "") -> tuple[str, float]:
-    """Return (header_text, header_margin_in) positioned cleanly above the top table border."""
-    total_token = str(total_pages).strip()
-    total_expr = total_token if total_token.isdigit() else "&N"
-    base_header = f'&"바탕"&10Page   &P   of   {total_expr}'
-    header_text = "&R" + base_header + ("\xa0" * 2)
-    try:
-        top = float(top_margin)
-    except (TypeError, ValueError):
-        top = 0.5
-    # Align the page number immediately above the report table's top border.
-    # Matching the header margin to the table's top margin keeps it close
-    # without the overlap produced by a positive offset.
-    header_margin = max(0.08, round(top, 2))
-    return header_text, header_margin
+def format_photo_log_page_label(page_number: int, total_pages: int) -> str:
+    """Format the worksheet-cell page label rendered directly above the photo log table."""
+    return f"Page   {int(page_number)}   of   {int(total_pages)}"
+
+
+def photo_log_page_numbers(start_page: str, total_pages_text: str, photo_page_count: int) -> tuple[int, int]:
+    """Return (start_page_number, total_page_number) for cell-based page numbering."""
+    pages = max(1, int(photo_page_count))
+    start_str = str(start_page or "").strip()
+    total_str = str(total_pages_text or "").strip()
+    start_num = int(start_str) if start_str.isdigit() and int(start_str) > 0 else 1
+    total_num = int(total_str) if total_str.isdigit() and int(total_str) >= start_num else (start_num + pages - 1)
+    return start_num, total_num
 
 
 class PhotoLogMixin:
@@ -1098,19 +1096,23 @@ class PhotoLogMixin:
                     self.photo_start_page.set(s_page)
                     self.photo_total_pages.set(t_pages)
 
-            # 페이지 번호는 제목보다 한 단계 작은 10pt 단일 줄로 설정하고,
-            # 설정된 상단 여백(m_t)보다 위에 배치해 제목 행과 겹치지 않게 한다.
-            if s_page.isdigit():
-                worksheet.set_start_page(int(s_page))
-            header_text, header_margin = build_photo_log_page_header(m_t, t_pages)
-            worksheet.set_header(header_text, {'margin': header_margin})
+            # 페이지 번호는 인쇄 머리글 대신 표 바로 위 엑셀 셀에 직접 출력해
+            # 여백·세로 가운데 맞춤·시트 복사/이동과 무관하게 항상 표 우측 상단에 고정한다.
+            start_page_num, display_total_pages = photo_log_page_numbers(s_page, t_pages, total_pages)
+            worksheet.set_header('')
             worksheet.set_footer('')
-            worksheet.repeat_rows(0, 4)
             # 가로 1페이지 × 세로 total_pages로 고정해 다른 통합 문서(보고서)로
             # 시트를 복사/이동해도 기본 글꼴 차이로 페이지가 분리되지 않게 한다.
             worksheet.fit_to_pages(1, max(1, total_pages))
 
             # Formats
+            page_no_format = workbook.add_format({
+                'font_name': '바탕',
+                'font_size': 10,
+                'align': 'right',
+                'valign': 'bottom',
+                'border': 0,
+            })
             title_format = workbook.add_format({'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter', 'border': 1, 'shrink': True})
             company_format = workbook.add_format({'align': 'center', 'valign': 'vcenter', 'border': 1, 'font_size': 9, 'text_wrap': True})
             center_border = workbook.add_format({'align': 'center', 'valign': 'vcenter', 'border': 1, 'font_size': 10})
@@ -1163,94 +1165,107 @@ class PhotoLogMixin:
             self.log(f"[PhotoLog] 이동: 가로={SHIFT_X}px, 세로={SHIFT_Y}px")
             self.log(f"[PhotoLog] 계산결과: 셀너비 {CELL_WIDTH_PX}px -> 사진너비 {SAFE_WIDTH:.1f}px")
 
-            worksheet.set_row(0, 30)
-            worksheet.merge_range(0, 0, 0, GRID_COLS-1, self.photo_report_title.get(), title_format)
+            HEADER_ROWS = 6  # page no(1) + title(1) + company/info(3) + PHOTO LOG(1)
+            PAGE_STRIDE = HEADER_ROWS + (num_rows * 2)
 
             company_text = "서   울   檢   査   株   式   會   社\nSEOUL INSPECTION & TESTING Co., Ltd.\nTEL : (02) 552-1112   FAX : (02) 2058-0720"
-            worksheet.merge_range(1, 0, 3, 5, company_text, company_format)
-
-            # Logo Insertion
             logo_f = self.photo_logo_path.get().strip()
-
-            total_header_h = 45 # 15 * 3 rows
-            for r in range(1, 4): worksheet.set_row(r, 15) 
-
-            if logo_f and os.path.exists(logo_f):
+            logo_bytes = None
+            if not (logo_f and os.path.exists(logo_f)) and DEFAULT_SITCO_LOGO_B64:
                 try:
-                    with PILImage.open(logo_f) as img:
-                        w, h = img.size
-                        max_w_logo = float(self.photo_logo_width_var.get())
-                        mx = float(self.photo_logo_x_var.get())
-                        my = float(self.photo_logo_y_var.get())
-
-                        scale_x = max_w_logo / w
-                        try:
-                            # [FIX] Apply independent height scale if user provided it
-                            max_h_logo = float(self.photo_logo_height_var.get().strip())
-                            scale_y = max_h_logo / h
-                        except:
-                            scale_y = scale_x
-
-                        # [FIX] Anchor at A1 with 40px base offset (row 0 height) to allow free negative movement
-                        y_offset = 40 + int(my)
-                        worksheet.insert_image('A1', logo_f, {'x_scale': scale_x, 'y_scale': scale_y, 'x_offset': int(mx), 'y_offset': y_offset, 'object_position': 1})
+                    logo_bytes = base64.b64decode(DEFAULT_SITCO_LOGO_B64)
                 except Exception as e:
-                    self.log(f"[PhotoLog] 로고 삽입 중 오류: {e}")
-            else:
-                # [NEW] Use Embedded Base64 Logo if no file is provided
-                try:
-                    logo_data = base64.b64decode(DEFAULT_SITCO_LOGO_B64)
-                    logo_buffer = io.BytesIO(logo_data)
-                    with PILImage.open(logo_buffer) as img:
-                        w, h = img.size
-                        max_w_logo = float(self.photo_logo_width_var.get())
-                        mx = float(self.photo_logo_x_var.get())
-                        my = float(self.photo_logo_y_var.get())
-
-                        scale_x = max_w_logo / w
-                        try:
-                            max_h_logo = float(self.photo_logo_height_var.get().strip())
-                            scale_y = max_h_logo / h
-                        except:
-                            scale_y = scale_x
-
-                        # [FIX] Anchor at A1 with 40px base offset (row 0 height) to allow free negative movement
-                        y_offset = 40 + int(my)
-                        worksheet.insert_image('A1', 'sitco_logo.png', {'image_data': logo_buffer, 'x_scale': scale_x, 'y_scale': scale_y, 'x_offset': int(mx), 'y_offset': y_offset, 'object_position': 1})
-                except Exception as e:
-                    self.log(f"[PhotoLog] 내장 로고 삽입 실패: {e}")
-
-            worksheet.merge_range(1, 6, 1, 11, f"발주처: {self.photo_orderer.get()}", center_border)
-            worksheet.merge_range(2, 6, 2, 11, f"REPORT NO: {self.photo_report_no.get()}", center_border)
-
-            # PAUT 보고서와 동일한 투명 도장을 사진대장 정보 영역에도 표시한다.
+                    self.log(f"[PhotoLog] 내장 로고 디코딩 실패: {e}")
             stamp_data = self._get_photo_log_stamp()
-            if stamp_data:
-                try:
-                    stamp_buffer = io.BytesIO(stamp_data)
-                    with PILImage.open(io.BytesIO(stamp_data)) as stamp_image:
-                        stamp_w, stamp_h = stamp_image.size
-                    stamp_size = 72.0
-                    worksheet.insert_image(
-                        "E2", "transparent_stamp.png",
-                        {
-                            "image_data": stamp_buffer,
-                            "x_scale": stamp_size / stamp_w,
-                            "y_scale": stamp_size / stamp_h,
-                            "x_offset": 45,
-                            "y_offset": 0,
-                            "object_position": 1,
-                        },
-                    )
-                except Exception as exc:
-                    self.log(f"[PhotoLog] 도장 삽입 실패: {exc}")
-            worksheet.merge_range(3, 6, 3, 11, f"검사일자: {self.photo_inspect_date.get()}", center_border)
 
-            worksheet.set_row(4, 25)
-            worksheet.merge_range(4, 0, 4, GRID_COLS-1, "PHOTO LOG (사진 대장)", bold_format)
+            def _write_page_header(page_idx):
+                base_row = page_idx * PAGE_STRIDE
+                page_label = format_photo_log_page_label(start_page_num + page_idx, display_total_pages)
+                worksheet.set_row(base_row, 18)
+                worksheet.merge_range(base_row, 0, base_row, GRID_COLS - 1, page_label, page_no_format)
+
+                title_row = base_row + 1
+                worksheet.set_row(title_row, 30)
+                worksheet.merge_range(title_row, 0, title_row, GRID_COLS - 1, self.photo_report_title.get(), title_format)
+
+                info_top = base_row + 2
+                worksheet.merge_range(info_top, 0, info_top + 2, 5, company_text, company_format)
+                for r_info in range(info_top, info_top + 3):
+                    worksheet.set_row(r_info, 15)
+
+                if logo_f and os.path.exists(logo_f):
+                    try:
+                        with PILImage.open(logo_f) as img:
+                            w, h = img.size
+                            max_w_logo = float(self.photo_logo_width_var.get())
+                            mx = float(self.photo_logo_x_var.get())
+                            my = float(self.photo_logo_y_var.get())
+
+                            scale_x = max_w_logo / w
+                            try:
+                                max_h_logo = float(self.photo_logo_height_var.get().strip())
+                                scale_y = max_h_logo / h
+                            except:
+                                scale_y = scale_x
+
+                            y_offset = 40 + int(my)
+                            worksheet.insert_image(title_row, 0, logo_f, {'x_scale': scale_x, 'y_scale': scale_y, 'x_offset': int(mx), 'y_offset': y_offset, 'object_position': 1})
+                    except Exception as e:
+                        self.log(f"[PhotoLog] 로고 삽입 중 오류: {e}")
+                elif logo_bytes:
+                    try:
+                        logo_buffer = io.BytesIO(logo_bytes)
+                        with PILImage.open(io.BytesIO(logo_bytes)) as img:
+                            w, h = img.size
+                            max_w_logo = float(self.photo_logo_width_var.get())
+                            mx = float(self.photo_logo_x_var.get())
+                            my = float(self.photo_logo_y_var.get())
+
+                            scale_x = max_w_logo / w
+                            try:
+                                max_h_logo = float(self.photo_logo_height_var.get().strip())
+                                scale_y = max_h_logo / h
+                            except:
+                                scale_y = scale_x
+
+                            y_offset = 40 + int(my)
+                            worksheet.insert_image(title_row, 0, 'sitco_logo.png', {'image_data': logo_buffer, 'x_scale': scale_x, 'y_scale': scale_y, 'x_offset': int(mx), 'y_offset': y_offset, 'object_position': 1})
+                    except Exception as e:
+                        self.log(f"[PhotoLog] 내장 로고 삽입 실패: {e}")
+
+                worksheet.merge_range(info_top, 6, info_top, 11, f"발주처: {self.photo_orderer.get()}", center_border)
+                worksheet.merge_range(info_top + 1, 6, info_top + 1, 11, f"REPORT NO: {self.photo_report_no.get()}", center_border)
+
+                if stamp_data:
+                    try:
+                        stamp_buffer = io.BytesIO(stamp_data)
+                        with PILImage.open(io.BytesIO(stamp_data)) as stamp_image:
+                            stamp_w, stamp_h = stamp_image.size
+                        stamp_size = 72.0
+                        worksheet.insert_image(
+                            info_top, 4, "transparent_stamp.png",
+                            {
+                                "image_data": stamp_buffer,
+                                "x_scale": stamp_size / stamp_w,
+                                "y_scale": stamp_size / stamp_h,
+                                "x_offset": 45,
+                                "y_offset": 0,
+                                "object_position": 1,
+                            },
+                        )
+                    except Exception as exc:
+                        self.log(f"[PhotoLog] 도장 삽입 실패: {exc}")
+                worksheet.merge_range(info_top + 2, 6, info_top + 2, 11, f"검사일자: {self.photo_inspect_date.get()}", center_border)
+
+                sub_row = base_row + 5
+                worksheet.set_row(sub_row, 25)
+                worksheet.merge_range(sub_row, 0, sub_row, GRID_COLS - 1, "PHOTO LOG (사진 대장)", bold_format)
+
+            for page_idx in range(total_pages):
+                _write_page_header(page_idx)
 
             page_breaks = [
-                5 + (page_index * num_rows * 2)
+                page_index * PAGE_STRIDE
                 for page_index in range(1, total_pages)
             ]
             num_rows = int(self.photo_rows_per_page.get())
@@ -1277,7 +1292,7 @@ class PhotoLogMixin:
                 is_page_start_photo = page_index > 0 and photo_row_in_page == 0
                 logical_row_slot = (page_index * num_rows) + photo_row_in_page
                 used_photo_slots.add((logical_row_slot, col_ptr))
-                row = 5 + (logical_row_slot * 2)
+                row = (page_index * PAGE_STRIDE) + HEADER_ROWS + (photo_row_in_page * 2)
 
                 # Reset max height for a new row of photos
                 if col_ptr == 0:
@@ -1396,7 +1411,9 @@ class PhotoLogMixin:
             # 모든 페이지의 빈 사진행도 같은 높이로 유지하고 테두리를 그려 표 형태를 완성한다.
             full_photo_rows = total_pages * num_rows
             for slot in range(full_photo_rows):
-                padding_row = 5 + (slot * 2)
+                slot_page = slot // num_rows
+                slot_row_in_page = slot % num_rows
+                padding_row = (slot_page * PAGE_STRIDE) + HEADER_ROWS + (slot_row_in_page * 2)
                 row_has_any_photo = any((slot, c) in used_photo_slots for c in range(num_cols))
                 if not row_has_any_photo:
                     worksheet.set_row(padding_row, CELL_ROW_HEIGHT)
@@ -1414,7 +1431,7 @@ class PhotoLogMixin:
                         worksheet.write(padding_row, c_start, "", center_border)
                         worksheet.write(padding_row + 1, c_start, "사진 설명: ", desc_format)
 
-            full_print_end_row = 5 + (full_photo_rows * 2) - 1
+            full_print_end_row = (total_pages * PAGE_STRIDE) - 1
             worksheet.print_area(0, 0, full_print_end_row, GRID_COLS - 1)
 
             if page_breaks: worksheet.set_h_pagebreaks(page_breaks)
