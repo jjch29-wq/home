@@ -400,15 +400,21 @@ def _number_pages(wb, total_pages=None):
 
 def update_report_page_total(report_path, total_pages):
     """Update an already generated report so its ``of`` value includes photo pages."""
+    from site_apps.central.src.services.xlsx_footer_graphics import restore_footer_graphics
+
     report_path = Path(report_path)
     workbook = openpyxl.load_workbook(report_path)
-    try:
-        report_pages = len(workbook.worksheets)
-        _number_pages(workbook, total_pages=total_pages)
-        workbook.save(report_path)
-        return report_pages
-    finally:
-        workbook.close()
+    with TemporaryDirectory(dir=report_path.parent) as folder:
+        staged = Path(folder, report_path.name)
+        try:
+            report_pages = len(workbook.worksheets)
+            _number_pages(workbook, total_pages=total_pages)
+            workbook.save(staged)
+        finally:
+            workbook.close()
+        restore_footer_graphics(report_path, staged)
+        os.replace(staged, report_path)
+    return report_pages
 
 
 def registered_mt_photos(rows, history_path):

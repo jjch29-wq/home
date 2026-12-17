@@ -832,11 +832,10 @@ class PhotoLogMixin:
         margin_top = value_as_float(self.photo_margin_top_var.get(), 0.5)
         margin_bottom = value_as_float(self.photo_margin_bottom_var.get(), 0.5)
 
-        # A4 is about 842 pt high. Rows 0..4 (title + company info + PHOTO LOG)
-        # consume 100 pt (30 + 15*3 + 25), plus 12 pt for Excel print rounding
-        # so the unscaled page height fits on A4 even after copying the sheet
-        # into another workbook with a different default font.
-        available_height = 842.0 - ((margin_top + margin_bottom) * 72.0) - 112.0
+        # A4 is about 842 pt high. Keeping the allowance at 40 pt fills the page
+        # evenly with tight top/bottom margins (matching the reference photo log),
+        # while fit_to_pages(1, total_pages) prevents page splitting across workbooks.
+        available_height = 842.0 - ((margin_top + margin_bottom) * 72.0) - 40.0
         return max(
             20.0,
             (available_height - (rows * float(desc_row_height))) / float(rows),
