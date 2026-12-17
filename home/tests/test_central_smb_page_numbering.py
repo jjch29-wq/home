@@ -25,6 +25,9 @@ class SmbPageNumberingTests(unittest.TestCase):
             workbook.close()
 
             self.assertEqual(update_report_page_total(path, 3), 1)
+            mtime_before = path.stat().st_mtime_ns
+            self.assertEqual(update_report_page_total(path, 3), 1)
+            self.assertEqual(path.stat().st_mtime_ns, mtime_before)
 
             updated = openpyxl.load_workbook(path, data_only=True)
             try:

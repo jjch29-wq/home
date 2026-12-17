@@ -827,8 +827,8 @@ class PhotoLogMixin:
                 return float(default)
 
         rows = max(1, int(num_rows))
-        margin_top = value_as_float(self.photo_margin_top_var.get(), 0.5)
-        margin_bottom = value_as_float(self.photo_margin_bottom_var.get(), 0.5)
+        margin_top = value_as_float(self.photo_margin_top_var.get(), 0.79)
+        margin_bottom = value_as_float(self.photo_margin_bottom_var.get(), 0.75)
 
         # A4 is about 842 pt high. Keeping the allowance at 40 pt fills the page
         # evenly with tight top/bottom margins (matching the reference photo log),
@@ -883,8 +883,8 @@ class PhotoLogMixin:
 
             unit_per_px = int((unit_per_grid * INTERNAL_FACTOR) + 5)
             if self.photo_auto_fit_page_var.get():
-                m_l = safe_float(self.photo_margin_left_var.get(), 0.5)
-                m_r = safe_float(self.photo_margin_right_var.get(), 0.5)
+                m_l = safe_float(self.photo_margin_left_var.get(), 0.58)
+                m_r = safe_float(self.photo_margin_right_var.get(), 0.58)
                 unit_per_px = int(((595.0 - (m_l + m_r) * 72.0) * 1.33333) / GRID_COLS)
 
             if num_cols == 1: CELL_WIDTH_PX = unit_per_px * 12
@@ -1061,7 +1061,7 @@ class PhotoLogMixin:
             worksheet.center_horizontally()
             worksheet.center_vertically()
 
-            m_t = 0.5
+            m_t = 0.79
             try:
                 m_t = float(self.photo_margin_top_var.get())
                 m_b = float(self.photo_margin_bottom_var.get())
@@ -1069,8 +1069,8 @@ class PhotoLogMixin:
                 m_r = float(self.photo_margin_right_var.get())
                 worksheet.set_margins(left=m_l, right=m_r, top=m_t, bottom=m_b)
             except:
-                m_t = 0.5
-                worksheet.set_margins(left=0.4, right=0.4, top=0.5, bottom=0.5)
+                m_t = 0.79
+                worksheet.set_margins(left=0.58, right=0.58, top=0.79, bottom=0.75)
 
             # Layout Calculation
             num_cols = int(self.photo_cols_per_row.get())
@@ -1129,8 +1129,8 @@ class PhotoLogMixin:
             # 엑셀의 가변적인 문자 단위 너비 대신, 파이썬이 계산한 '정확한 픽셀 너비'로 엑셀 셀을 강제 고정합니다.
             unit_per_px = int((unit_per_grid * INTERNAL_FACTOR) + 5)
             if self.photo_auto_fit_page_var.get():
-                m_l = safe_float(self.photo_margin_left_var.get(), 0.5)
-                m_r = safe_float(self.photo_margin_right_var.get(), 0.5)
+                m_l = safe_float(self.photo_margin_left_var.get(), 0.58)
+                m_r = safe_float(self.photo_margin_right_var.get(), 0.58)
                 unit_per_px = int(((595.0 - (m_l + m_r) * 72.0) * 1.33333) / GRID_COLS)
             worksheet.set_column_pixels(0, GRID_COLS - 1, unit_per_px)
 

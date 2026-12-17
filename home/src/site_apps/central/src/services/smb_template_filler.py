@@ -380,6 +380,7 @@ def _copy_result_page(wb, cover, page_number):
 def _number_pages(wb, total_pages=None):
     pages = wb.worksheets
     total = len(pages) if total_pages is None else int(total_pages)
+    changed = False
     for number, page in enumerate(pages, 1):
         for row in page.iter_rows(max_row=5):
             if not any(str(cell.value or "").strip().casefold() == "page" for cell in row):
@@ -388,14 +389,24 @@ def _number_pages(wb, total_pages=None):
             for index, cell in enumerate(cells):
                 value = str(cell.value).strip().casefold()
                 if value == "of" and 0 < index < len(cells) - 1:
-                    cells[index - 1].value = number
-                    cells[index + 1].value = total
+                    if cells[index - 1].value != number:
+                        cells[index - 1].value = number
+                        changed = True
+                    if cells[index + 1].value != total:
+                        cells[index + 1].value = total
+                        changed = True
                     break
                 if re.fullmatch(r"\d+\s+of", value) and index + 1 < len(cells):
-                    cell.value = f"{number}    of"
-                    cells[index + 1].value = total
+                    new_label = f"{number}    of"
+                    if cell.value != new_label:
+                        cell.value = new_label
+                        changed = True
+                    if cells[index + 1].value != total:
+                        cells[index + 1].value = total
+                        changed = True
                     break
             break
+    return changed
 
 
 def update_report_page_total(report_path, total_pages):
@@ -404,17 +415,19 @@ def update_report_page_total(report_path, total_pages):
 
     report_path = Path(report_path)
     workbook = openpyxl.load_workbook(report_path)
-    with TemporaryDirectory(dir=report_path.parent) as folder:
-        staged = Path(folder, report_path.name)
-        try:
-            report_pages = len(workbook.worksheets)
-            _number_pages(workbook, total_pages=total_pages)
+    try:
+        report_pages = len(workbook.worksheets)
+        if not _number_pages(workbook, total_pages=total_pages):
+            return report_pages
+        with TemporaryDirectory(dir=report_path.parent) as folder:
+            staged = Path(folder, report_path.name)
             workbook.save(staged)
-        finally:
             workbook.close()
-        restore_footer_graphics(report_path, staged)
-        os.replace(staged, report_path)
-    return report_pages
+            restore_footer_graphics(report_path, staged)
+            os.replace(staged, report_path)
+        return report_pages
+    finally:
+        workbook.close()
 
 
 def registered_mt_photos(rows, history_path):
