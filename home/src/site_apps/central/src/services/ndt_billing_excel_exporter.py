@@ -639,8 +639,13 @@ def export_to_excel(self):
                     f"{error}"
                 )
 
-        from site_apps.central.src.services.billing_summary import build_company_summaries, iter_summary_groups
+        from site_apps.central.src.services.billing_summary import (
+            applied_group_amounts,
+            build_company_summaries,
+            iter_summary_groups,
+        )
         company_summaries = build_company_summaries(target_records, history_data, self.contract_vars)
+        applied_by_group = applied_group_amounts(company_summaries)
 
         # One common header remains visible while company bands scroll.
         headers_sum_list = ["섹션", "라인번호", "규격", "개소", "단가", "검사수량", "금액"]
@@ -672,6 +677,7 @@ def export_to_excel(self):
             start_data_row = sum_row
 
             for unit_val, keys_group in iter_summary_groups(work_summary):
+                keys_group = list(keys_group)
                 start_data_row = sum_row
                 summary_rows_batch = []
                 for key in keys_group:
@@ -741,7 +747,13 @@ def export_to_excel(self):
                 applied_rng = ws_summary.Range(f"A{sum_row}:G{sum_row}")
                 ws_summary.Range(f"A{sum_row}:F{sum_row}").Merge()
                 ws_summary.Cells(sum_row, 1).Value = "적 용"
-                ws_summary.Cells(sum_row, 7).Formula = f"=TRUNC(G{sum_row - 1},-3)"
+                group_subtotal = sum(work_summary[key]["calculated_amt"] for key in keys_group)
+                base_applied = int(group_subtotal / 1000) * 1000
+                allocation = applied_by_group[(comp, unit_val)] - base_applied
+                allocation_formula = f"{allocation:+d}" if allocation else ""
+                ws_summary.Cells(sum_row, 7).Formula = (
+                    f"=TRUNC(G{sum_row - 1},-3){allocation_formula}"
+                )
                 ws_summary.Cells(sum_row, 7).NumberFormat = num_fmt
                 applied_rng.Font.Bold = True
                 applied_rng.Borders.LineStyle = 1
@@ -830,15 +842,18 @@ def export_to_excel(self):
         ws_cont = wb.Sheets.Add(None, ws_summary)
         ws_cont.Name = "업체별 수량내역"
 
-        ws_cont.Range("A1:K2").Merge()
+        ws_cont.Range("A1:M2").Merge()
         ws_cont.Range("A1").Value = f"제 {round_val} 회 기성청구 업체별 수량내역"
         ws_cont.Range("A1").Font.Size = 16
         ws_cont.Range("A1").Font.Bold = True
         ws_cont.Range("A1").HorizontalAlignment = -4108
         ws_cont.Range("A1").VerticalAlignment = -4108
 
-        headers_cont = ["No.", "업체명", "검사방법", "구간", "라인번호", "Joint No.", "관경", "두께", "용접사", "수량", "결과"]
-        hdr_cont_rng = ws_cont.Range("A4:K4")
+        headers_cont = [
+            "No.", "업체명", "검사방법", "구간", "라인번호", "Joint No.",
+            "관경", "두께", "용접사", "수량", "결과", "주/야", "공사성격",
+        ]
+        hdr_cont_rng = ws_cont.Range("A4:M4")
         hdr_cont_rng.Value = [headers_cont]
         hdr_cont_rng.Font.Bold = True
         hdr_cont_rng.Interior.Color = 14277081
@@ -856,6 +871,8 @@ def export_to_excel(self):
         ws_cont.Columns(9).ColumnWidth = 12
         ws_cont.Columns(10).ColumnWidth = 12
         ws_cont.Columns(11).ColumnWidth = 10
+        ws_cont.Columns(12).ColumnWidth = 10
+        ws_cont.Columns(13).ColumnWidth = 12
         try:
             ws_cont.Columns(5).ShrinkToFit = True
         except Exception:
@@ -866,18 +883,29 @@ def export_to_excel(self):
         target_dates = set(r["date"] for r in target_records)
         all_ndt_results = []
         source_rows = {}
+        source_meta = {}
         legacy_dates = set()
         for record in target_records:
             if record.get('source') == 'work_log':
-                source_rows.setdefault(record['date'], set()).update(record.get('history_rows', []))
+                history_rows = record.get('history_rows', [])
+                source_rows.setdefault(record['date'], set()).update(history_rows)
+                for history_row in history_rows:
+                    source_meta[(record['date'], history_row)] = {
+                        'work_time': record.get('work_time', ''),
+                        'work_category': record.get('work_category', ''),
+                    }
             else:
                 legacy_dates.add(record['date'])
         for t_date in target_dates:
             if t_date in history_data_corr and "ndt_results" in history_data_corr[t_date]:
-                all_ndt_results.extend(
-                    detail for index, detail in enumerate(history_data_corr[t_date]['ndt_results'])
-                    if t_date in legacy_dates or index in source_rows.get(t_date, set())
-                )
+                for index, detail in enumerate(history_data_corr[t_date]['ndt_results']):
+                    if t_date not in legacy_dates and index not in source_rows.get(t_date, set()):
+                        continue
+                    detail = dict(detail)
+                    metadata = source_meta.get((t_date, index), {})
+                    detail['_billing_work_time'] = metadata.get('work_time', '')
+                    detail['_billing_work_category'] = metadata.get('work_category', '')
+                    all_ndt_results.append(detail)
 
         all_ndt_results.sort(key=lambda x: (str(x.get("업체", "")), str(x.get("검사방법", "")), str(x.get("구간", "")), str(x.get("라인번호", ""))))
 
@@ -891,7 +919,7 @@ def export_to_excel(self):
             if not comp: continue
             group = list(group_iter)
 
-            grp_hdr_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 11))
+            grp_hdr_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 13))
             ws_cont.Cells(cont_row, 1).Value = f"■ {comp} - {method}"
             grp_hdr_rng.Merge()
             ws_cont.Cells(cont_row, 1).Font.Bold = True
@@ -935,6 +963,14 @@ def export_to_excel(self):
 
                 # [FIX] 수량을 숫자로 저장해야 SUBTOTAL 수식이 작동함
                 q_cell = q_val if q_val != 0.0 else (qty if str(qty).strip() else "")
+                shift = str(r.get("근무구분", "") or "").strip()
+                if shift not in ("주간", "야간"):
+                    shift = "야간" if r.get("_billing_work_time") == "야간" else "주간"
+                work_category = str(
+                    r.get("공사구분", "") or r.get("_billing_work_category", "") or ""
+                ).strip()
+                if work_category.startswith("건가-"):
+                    work_category = work_category.removeprefix("건가-")
                 cont_rows_batch.append((
                     idx_cont,
                     comp,
@@ -947,6 +983,8 @@ def export_to_excel(self):
                     r.get("용접사", ""),
                     q_cell,
                     r.get("결과", ""),
+                    shift,
+                    work_category,
                 ))
                 idx_cont += 1
 
@@ -954,7 +992,7 @@ def export_to_excel(self):
                 end_group_row = start_group_row + len(cont_rows_batch) - 1
                 grp_data_rng = ws_cont.Range(
                     ws_cont.Cells(start_group_row, 1),
-                    ws_cont.Cells(end_group_row, 11),
+                    ws_cont.Cells(end_group_row, 13),
                 )
                 grp_data_rng.Value = cont_rows_batch
                 grp_data_rng.Borders.LineStyle = 1
@@ -975,7 +1013,7 @@ def export_to_excel(self):
             else:
                 subtotal_formula = "0"
 
-            sub_cont_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 11))
+            sub_cont_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 13))
             ws_cont.Cells(cont_row, 1).Value = f"{comp} {method} 소계"
             ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 9)).Merge()
             ws_cont.Cells(cont_row, 1).HorizontalAlignment = -4108
@@ -992,7 +1030,7 @@ def export_to_excel(self):
             cont_row += 1
 
         if all_ndt_results:
-            tot_len_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 11))
+            tot_len_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 13))
             ws_cont.Cells(cont_row, 1).Value = "총 누적 물량 (길이 검사)"
             ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 9)).Merge()
             ws_cont.Cells(cont_row, 1).HorizontalAlignment = -4108
@@ -1008,7 +1046,7 @@ def export_to_excel(self):
             ws_cont.Cells(cont_row, 11).HorizontalAlignment = -4108
             cont_row += 1
 
-            tot_pt_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 11))
+            tot_pt_rng = ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 13))
             ws_cont.Cells(cont_row, 1).Value = "총 누적 물량 (포인트 검사)"
             ws_cont.Range(ws_cont.Cells(cont_row, 1), ws_cont.Cells(cont_row, 9)).Merge()
             ws_cont.Cells(cont_row, 1).HorizontalAlignment = -4108
@@ -1026,7 +1064,7 @@ def export_to_excel(self):
 
         # 헤더 자동 필터 및 페이지 설정/틀 고정을 데이터 입력 완료 후 일괄 적용
         try:
-            ws_cont.Range("A4:K4").AutoFilter(Field=1)
+            ws_cont.Range("A4:M4").AutoFilter(Field=1)
         except Exception:
             pass
         try:
