@@ -1347,7 +1347,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 from site_apps.central.src.views.client_contract_tab import ClientContractTab
                 self.tab_clients_contracts = ClientContractTab(page, main_app=self)
                 self.tab_clients_contracts.pack(fill='both', expand=True)
-            self._load_tab_on_first_map(clients_page, _setup_clients_contracts)
+            self._load_tab_on_first_map(clients_page, _setup_clients_contracts, show_loading=True)
         
         # Select default tab instantly to prevent flicker: 마지막 보던 탭 또는 현장별 일일 사용량 기입
         init_tab = self.tab_daily_usage
@@ -1391,12 +1391,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
     def _load_tab_on_first_map(self, page, setup, *, show_loading=False):
-        state = {"built": False, "binding": None}
+        state = {"built": False, "scheduled": False, "binding": None, "loading": None}
 
         def build():
             if state["built"] or not page.winfo_exists():
                 return
+            if not page.winfo_ismapped():
+                state["scheduled"] = False
+                return
             state["built"] = True
+            state["scheduled"] = False
             if state["binding"] is not None:
                 try:
                     page.unbind("<Map>", state["binding"])
@@ -1404,6 +1408,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     pass
                 state["binding"] = None
             try:
+                if state["loading"] is not None:
+                    state["loading"].destroy()
+                    state["loading"] = None
                 setup()
             except Exception as error:
                 ttk.Label(page, text=f"탭을 불러오지 못했습니다.\n{error}", foreground="red").pack(
@@ -1411,10 +1418,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 )
 
         def initialize(event):
-            if event.widget is not page or state["built"]:
+            if event.widget is not page or state["built"] or state["scheduled"]:
                 return
-            # Build immediately before extra paint cycles to avoid mapped-HWND Configure storms on Win32
-            build()
+            state["scheduled"] = True
+            if show_loading and state["loading"] is None:
+                state["loading"] = ttk.Label(page, text="탭을 불러오는 중…", padding=16)
+                state["loading"].pack(anchor="center", expand=True)
+            # Let the selected tab paint first, then build its expensive controls.
+            page.after_idle(build)
 
         state["binding"] = page.bind("<Map>", initialize, add="+")
 

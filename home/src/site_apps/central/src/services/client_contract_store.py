@@ -176,6 +176,44 @@ def upsert_contract(
     *,
     profile: SiteProfile | None = None,
 ) -> dict[str, Any]:
+    record = _build_contract_record(contract_data)
+    store = load_client_contract_store(profile)
+    replaced = False
+    for idx, existing in enumerate(store["contracts"]):
+        if existing.get("contract_id") == record["contract_id"]:
+            store["contracts"][idx] = record
+            replaced = True
+            break
+    if not replaced:
+        store["contracts"].append(record)
+
+    save_client_contract_store(store, profile)
+    return record
+
+
+def upsert_contracts(
+    contracts_data: list[dict[str, Any]],
+    *,
+    profile: SiteProfile | None = None,
+) -> list[dict[str, Any]]:
+    """Validate and persist multiple contracts with one atomic file replacement."""
+    records = [_build_contract_record(data) for data in contracts_data]
+    if not records:
+        return []
+    store = load_client_contract_store(profile)
+    positions = {item.get("contract_id"): idx for idx, item in enumerate(store["contracts"])}
+    for record in records:
+        idx = positions.get(record["contract_id"])
+        if idx is None:
+            positions[record["contract_id"]] = len(store["contracts"])
+            store["contracts"].append(record)
+        else:
+            store["contracts"][idx] = record
+    save_client_contract_store(store, profile)
+    return records
+
+
+def _build_contract_record(contract_data: dict[str, Any]) -> dict[str, Any]:
     contract_name = str(contract_data.get("contract_name") or "").strip()
     if not contract_name:
         raise ValueError("계약명을 입력하세요.")
@@ -183,7 +221,6 @@ def upsert_contract(
     if not client_id:
         raise ValueError("거래처를 선택하세요.")
 
-    store = load_client_contract_store(profile)
     contract_id = str(contract_data.get("contract_id") or "").strip() or f"CTR-{uuid.uuid4().hex[:8].upper()}"
     contract_type = str(contract_data.get("contract_type") or "annual_unit").strip()
     if contract_type not in CONTRACT_TYPE_LABELS:
@@ -195,7 +232,7 @@ def upsert_contract(
         except ValueError:
             return 0
 
-    record = {
+    return {
         "contract_id": contract_id,
         "client_id": client_id,
         "contract_name": contract_name,
@@ -210,17 +247,6 @@ def upsert_contract(
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
-    replaced = False
-    for idx, existing in enumerate(store["contracts"]):
-        if existing.get("contract_id") == contract_id:
-            store["contracts"][idx] = record
-            replaced = True
-            break
-    if not replaced:
-        store["contracts"].append(record)
-
-    save_client_contract_store(store, profile)
-    return record
 
 
 def delete_contract(contract_id: str, *, profile: SiteProfile | None = None) -> bool:

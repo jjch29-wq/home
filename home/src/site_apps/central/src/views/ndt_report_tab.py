@@ -19,17 +19,41 @@ class NDTReportTab(ttk.Frame):
         self.main_app = main_app
         self._report_app = None
         self._init_failed = False
+        self._init_after_id = None
+        self._loading_label = None
 
         if lazy:
             self.bind("<Map>", self._on_first_map, add="+")
         else:
             self._setup_view()
 
-    def _on_first_map(self, _event=None):
-        self.ensure_initialized()
+    def _on_first_map(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        if self._report_app is not None or self._init_failed or self._init_after_id is not None:
+            return
+        self._show_loading()
+        self._init_after_id = self.after_idle(self._initialize_if_visible)
+
+    def _show_loading(self):
+        if self._loading_label is None:
+            self._loading_label = ttk.Label(
+                self,
+                text="비파괴검사 성적서 편집기를 불러오는 중…",
+                padding=20,
+                font=("Malgun Gothic", 11),
+            )
+            self._loading_label.pack(expand=True)
+
+    def _initialize_if_visible(self):
+        self._init_after_id = None
+        if self.winfo_ismapped():
+            self.ensure_initialized()
 
     def ensure_initialized(self):
         if self._report_app is None and not self._init_failed:
+            self._show_loading()
+            self.update_idletasks()
             self._setup_view()
         return self._report_app
 
@@ -51,9 +75,15 @@ class NDTReportTab(ttk.Frame):
             from site_apps.central.src.reports.ndt_report_app import PMIReportApp
 
             self._report_app = PMIReportApp(self, central_app=self.main_app, is_embedded=True)
+            if self._loading_label is not None:
+                self._loading_label.destroy()
+                self._loading_label = None
             logger.info("NDTReportTab: PMIReportApp initialized successfully.")
         except Exception as e:
             self._init_failed = True
+            if self._loading_label is not None:
+                self._loading_label.destroy()
+                self._loading_label = None
             logger.error(f"Failed to initialize PMIReportApp inside NDTReportTab: {e}", exc_info=True)
             err_label = ttk.Label(
                 self,

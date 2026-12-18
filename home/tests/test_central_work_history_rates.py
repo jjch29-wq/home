@@ -246,10 +246,10 @@ class WorkHistoryRateTests(unittest.TestCase):
                     pickers = _collect_widgets(dlg, DateEntry)
                     self.assertEqual([p.get() for p in pickers], ["2026-12-17", "2028-12-07"])
 
-                    # Clear end_date, trigger FocusOut, and save -> must stay empty
-                    clear_btns = [b for b in _collect_widgets(dlg, ttk.Button) if str(b.cget("text")) == "지우기"]
-                    self.assertEqual(len(clear_btns), 2)
-                    clear_btns[1].invoke()
+                    # Clear end_date directly in the editable picker and save -> must stay empty
+                    self.assertFalse([b for b in _collect_widgets(dlg, ttk.Button)
+                                      if str(b.cget("text")) == "지우기"])
+                    pickers[1].delete(0, "end")
                     pickers[1].event_generate("<FocusOut>")
                     self.assertEqual(pickers[1].get(), "")
                     _find_button(dlg, "계약 저장").invoke()

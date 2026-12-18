@@ -156,10 +156,20 @@ class DailyInputSummary(ttk.LabelFrame):
         self._timer = None
         parent.bind('<Configure>', self.layout, add='+')
         self.bind('<Configure>', self._wrap_labels, add='+')
-        self.bind('<Map>', lambda event: self.refresh(), add='+')
+        self.bind('<Map>', self._schedule_refresh, add='+')
         self.bind('<Destroy>', self._destroy, add='+')
         self.after_idle(self.layout)
         self.refresh()
+
+    def _schedule_refresh(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        if self._timer is not None:
+            self.after_cancel(self._timer)
+        def run():
+            self._timer = None
+            self.refresh()
+        self._timer = self.after_idle(run)
 
     def layout(self, event=None):
         available = self.master.winfo_width()

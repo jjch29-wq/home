@@ -19,6 +19,7 @@ from site_apps.central.src.services.client_contract_store import (
     load_client_contract_store,
     upsert_client,
     upsert_contract,
+    upsert_contracts,
 )
 from site_apps.central.src.services.flexible_billing_service import (
     calculate_flexible_billing,
@@ -51,6 +52,11 @@ def _rate_line(fields):
     buffer = io.StringIO()
     csv.writer(buffer).writerow(fields)
     return buffer.getvalue().rstrip("\r\n")
+
+
+def contract_status_text(scope, total, shown, *, usage_month=""):
+    filter_text = f" · 필터: {usage_month} 실적 있음" if usage_month else ""
+    return f"{scope} · 전체 {total:,}건 / 표시 {shown:,}건{filter_text}"
 
 
 class ClientContractTab(ttk.Frame):
@@ -152,6 +158,8 @@ class ClientContractTab(ttk.Frame):
         ttk.Button(ctr_btns, text="✏️ 계약·단가표 편집", command=self._edit_selected_contract).pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="🗑️ 삭제", command=self._delete_selected_contract, style="Danger.TButton").pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="📄 기성·청구서 발행", command=self._export_selected_contract_billing, style="Success.TButton").pack(side="right", padx=2)
+        self.contract_status_var = tk.StringVar(value="계약 불러오는 중…")
+        ttk.Label(ctr_btns, textvariable=self.contract_status_var).pack(side="right", padx=10)
 
         k_cols = ("contract_name", "contract_type", "period", "budget", "rate_cnt")
         if self.profile.site_type == 'smb_general':
@@ -168,7 +176,8 @@ class ClientContractTab(ttk.Frame):
             ttk.Checkbutton(actual_bar, text='실적 있는 업체만', variable=self.actual_only,
                             command=self.refresh_actual_usage).pack(side='left', padx=4)
             ttk.Button(actual_bar, text='작업내역 보기', command=self._show_actual_usage).pack(side='left', padx=4)
-            self.bind('<Map>', lambda _event: self.refresh_actual_usage(warn=False), add='+')
+            ttk.Button(actual_bar, text='❔ 단가 연결 안내', command=self._show_rate_workflow_help).pack(side='right', padx=4)
+            self.bind('<Map>', self._schedule_actual_usage_refresh, add='+')
         self.contract_tree = ttk.Treeview(self.formal_contract_frame, columns=k_cols, show="headings", selectmode="browse")
         self.contract_tree.heading("contract_name", text="계약명")
         self.contract_tree.heading("contract_type", text="계약유형")
@@ -281,9 +290,10 @@ class ClientContractTab(ttk.Frame):
         client_id = self._selected_client_id()
         selected = self._selected_contract_id()
         self.contract_tree.delete(*self.contract_tree.get_children())
-        for ct in self._contracts_by_id.values():
-            if client_id and ct.get("client_id") != client_id:
-                continue
+        applicable = [ct for ct in self._contracts_by_id.values()
+                      if not client_id or ct.get("client_id") == client_id]
+        shown = 0
+        for ct in applicable:
             company = str(self._clients_by_id.get(ct.get('client_id'), {}).get('name') or '').strip()
             count, supply = (actual_totals or {}).get(company, (0, 0))
             if only_with_usage and not count:
@@ -304,8 +314,28 @@ class ClientContractTab(ttk.Frame):
                     f"{len(ct.get('rate_items', []))}개",
                 ) + actual,
             )
+            shown += 1
         if selected and self.contract_tree.exists(selected):
             self.contract_tree.selection_set(selected)
+        scope = self._clients_by_id.get(client_id, {}).get("name", "전체 업체") if client_id else "전체 업체"
+        usage_month = self.actual_month.get().strip() if only_with_usage else ""
+        self.contract_status_var.set(contract_status_text(
+            scope, len(applicable), shown, usage_month=usage_month,
+        ))
+
+    def _show_rate_workflow_help(self):
+        messagebox.showinfo(
+            "계약 단가 연결 안내",
+            "[거래처·계약 관리]\n"
+            "• 업체별 계약 단가와 기본 출장비를 관리합니다.\n\n"
+            "[현장별 일일 사용량 기입]\n"
+            "• 시공사를 선택하고 [계약 단가…]에서 품목·단가·출장비를 적용합니다.\n\n"
+            "[현장 일일기록 / 성적서]\n"
+            "• 재질과 관경 후보는 계약 단가가 아니라 기존 성적서 카탈로그에서 조회합니다.\n"
+            "• 업체 → 검사방법 → 품명을 먼저 선택해야 재질 후보가 표시됩니다.\n\n"
+            "목록이 적게 보이면 [실적 있는 업체만] 필터와 좌측 거래처 선택을 확인하세요.",
+            parent=self,
+        )
 
     def _refresh_templates(self):
         client_id = self._selected_client_id()
@@ -421,7 +451,8 @@ class ClientContractTab(ttk.Frame):
 
         dlg = tk.Toplevel(self)
         dlg.title(f"계약·단가표 편집 — {client_name}" if existing else f"새 계약 추가 — {client_name}")
-        dlg.geometry("720x540")
+        dlg.geometry("900x600")
+        dlg.minsize(760, 520)
         dlg.transient(self.winfo_toplevel())
         dlg.grab_set()
 
@@ -462,33 +493,24 @@ class ClientContractTab(ttk.Frame):
                 except ValueError:
                     picker_kwargs = {}
 
-            row = ttk.Frame(parent)
             picker = DateEntry(
-                row,
+                parent,
                 textvariable=variable,
                 width=12,
                 date_pattern="yyyy-mm-dd",
                 locale="ko_KR",
-                state="readonly",
+                state="normal",
                 showweeknumbers=True,
                 **picker_kwargs,
             )
             picker.configure(validate="none")
-            picker.pack(side="left", fill="x", expand=True)
-
-            def clear_date():
-                picker._top_cal.withdraw()
-                picker._set_text("")
-                variable.set("")
-
-            ttk.Button(row, text="지우기", width=5, command=clear_date).pack(side="left", padx=(4, 0))
             if not initial_text:
                 picker._set_text("")
                 variable.set("")
             elif not picker_kwargs:
                 picker._set_text(initial_text)
                 variable.set(initial_text)
-            return row
+            return picker
 
         ttk.Label(top, text="시작일:").grid(row=1, column=0, sticky="w", pady=3)
         date_picker(top, start_var).grid(row=1, column=1, sticky="ew", padx=4, pady=3)
@@ -513,7 +535,11 @@ class ClientContractTab(ttk.Frame):
             font=("Malgun Gothic", 9, "bold"),
         ).pack(side="left")
 
-        rate_text = tk.Text(frm, height=12, font=("Consolas", 10))
+        rate_frame = ttk.Frame(frm)
+        rate_text = tk.Text(rate_frame, height=12, font=("Consolas", 10), wrap="none")
+        rate_scroll_y = ttk.Scrollbar(rate_frame, orient="vertical", command=rate_text.yview)
+        rate_scroll_x = ttk.Scrollbar(rate_frame, orient="horizontal", command=rate_text.xview)
+        rate_text.configure(yscrollcommand=rate_scroll_y.set, xscrollcommand=rate_scroll_x.set)
         if default_type_code == "per_job":
             ttk.Button(
                 frm, text="작업내역서 단가 가져오기…",
@@ -551,7 +577,10 @@ class ClientContractTab(ttk.Frame):
             style="Info.TButton",
         ).pack(side="right")
 
-        rate_text.pack(fill="both", expand=True)
+        rate_frame.pack(fill="both", expand=True)
+        rate_scroll_y.pack(side="right", fill="y")
+        rate_scroll_x.pack(side="bottom", fill="x")
+        rate_text.pack(side="left", fill="both", expand=True)
         existing_rates = (existing or {}).get("rate_items") or []
         if existing_rates:
             lines = [
@@ -744,7 +773,11 @@ class ClientContractTab(ttk.Frame):
         try:
             grouped = read_work_history_for_clients(path, self._clients_by_id.values())
         except Exception as err:
-            messagebox.showerror("업체별 단가 읽기 오류", str(err), parent=self)
+            messagebox.showerror(
+                "업체별 단가 읽기 오류",
+                f"프로필: {self.profile.display_name}\n파일: {path}\n\n{err}",
+                parent=self,
+            )
             return
         if not grouped:
             messagebox.showinfo("단가 후보 없음", "등록 거래처와 일치하는 단가 내역을 찾지 못했습니다.", parent=self)
@@ -764,6 +797,7 @@ class ClientContractTab(ttk.Frame):
             text=(f"등록 거래처 매칭 {len(grouped):,}개 · 신규 등록 가능 {len(eligible):,}개 · "
                   "기존 계약 업체는 보호를 위해 건너뜁니다."),
         ).pack(anchor="w", pady=(0, 6))
+        ttk.Label(frame, text=f"원본: {path}", foreground="#555555").pack(anchor="w", pady=(0, 6))
 
         columns = ("client", "rates", "rows", "trip", "status")
         tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="extended")
@@ -805,7 +839,7 @@ class ClientContractTab(ttk.Frame):
                 parent=preview,
             ):
                 return
-            added = 0
+            payloads = []
             try:
                 for client_id in selected:
                     info = grouped[client_id]
@@ -823,23 +857,20 @@ class ClientContractTab(ttk.Frame):
                         }
                         for item in candidates
                     ]
-                    upsert_contract(
-                        {
-                            "client_id": client_id,
-                            "contract_name": f'{info["client_name"]} - 작업내역 추천 단가',
-                            "contract_type": "per_job",
-                            "default_trip_fee": fees[0][0] if fees else 0,
-                            "rate_items": rate_items,
-                            "note": f"작업내역서 일괄 가져오기: {Path(path).name}",
-                        },
-                        profile=self.profile,
-                    )
-                    added += 1
+                    payloads.append({
+                        "client_id": client_id,
+                        "contract_name": f'{info["client_name"]} - 작업내역 추천 단가',
+                        "contract_type": "per_job",
+                        "default_trip_fee": fees[0][0] if fees else 0,
+                        "rate_items": rate_items,
+                        "note": f"작업내역서 일괄 가져오기: {Path(path).name}",
+                    })
+                added = len(upsert_contracts(payloads, profile=self.profile))
             except Exception as err:
                 self.refresh_all()
                 messagebox.showerror(
                     "업체별 단가 등록 오류",
-                    f"{added:,}개 업체 등록 후 중단되었습니다.\n{err}",
+                    f"등록하지 못했습니다. 기존 계약 데이터는 유지됩니다.\n{err}",
                     parent=preview,
                 )
                 return
@@ -1095,10 +1126,37 @@ class ClientContractTab(ttk.Frame):
             messagebox.showwarning('조회월 확인', '조회월을 YYYY-MM 형식으로 입력해주세요.', parent=self)
         return None
 
+    def _schedule_actual_usage_refresh(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        pending = getattr(self, '_actual_usage_after_id', None)
+        if pending is not None:
+            try:
+                self.after_cancel(pending)
+            except tk.TclError:
+                pass
+        self._actual_usage_after_id = self.after_idle(self._refresh_actual_usage_if_mapped)
+
+    def _refresh_actual_usage_if_mapped(self):
+        self._actual_usage_after_id = None
+        if self.winfo_ismapped():
+            self.refresh_actual_usage(warn=False)
+
     def refresh_actual_usage(self, warn=True):
         month = self._actual_usage_month(warn)
         totals = {}
         records = getattr(self.main_app, 'daily_usage_df', None)
+        contract_version = tuple(sorted(
+            (contract_id, str(contract.get('updated_at') or ''))
+            for contract_id, contract in self._contracts_by_id.items()
+        ))
+        cache_key = (
+            month.strftime('%Y-%m') if month else '', bool(self.actual_only.get()),
+            id(records), len(records) if records is not None else -1,
+            getattr(self.main_app, '_last_loaded_db_mtime', None), contract_version,
+        )
+        if not warn and cache_key == getattr(self, '_actual_usage_cache_key', None):
+            return
         if month and records is not None and {'Date', '업체명'} <= set(records.columns):
             companies = {str(client.get('name') or '').strip() for client in self._clients_by_id.values()} - {''}
             actual = records[records['업체명'].astype(str).str.strip().isin(companies)]
@@ -1106,6 +1164,7 @@ class ClientContractTab(ttk.Frame):
                 count, supply = totals.get(row['company'], (0, 0))
                 totals[row['company']] = count + 1, supply + row['supply']
         self._render_contracts(totals if month else None, only_with_usage=bool(month and self.actual_only.get()))
+        self._actual_usage_cache_key = cache_key
 
     def _show_actual_usage(self):
         contract = self._contracts_by_id.get(self._selected_contract_id(), {})

@@ -25,6 +25,34 @@ def method(path,name,ns):
 
 
 class StorageSafetyTests(unittest.TestCase):
+    def test_deferred_tab_refresh_runs_only_latest_selected_tab(self):
+        from site_apps.central.src.controllers.event_controller import _schedule_tab_entry_refresh
+
+        class Root:
+            def __init__(self):
+                self.callbacks = {}
+                self.next_id = 0
+
+            def after_idle(self, callback):
+                self.next_id += 1
+                self.callbacks[self.next_id] = callback
+                return self.next_id
+
+            def after_cancel(self, callback_id):
+                self.callbacks.pop(callback_id, None)
+
+        root = Root()
+        notebook = SimpleNamespace(selected="tab-a", select=lambda: notebook.selected)
+        app = SimpleNamespace(root=root, notebook=notebook)
+        first, second = Mock(), Mock()
+        _schedule_tab_entry_refresh(app, "tab-a", first)
+        notebook.selected = "tab-b"
+        _schedule_tab_entry_refresh(app, "tab-b", second)
+        self.assertEqual(len(root.callbacks), 1)
+        root.callbacks.popitem()[1]()
+        first.assert_not_called()
+        second.assert_called_once_with()
+
     def test_first_run_creates_config_without_replacing_existing_settings(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
             path = Path(directory) / 'nested' / 'Material_Manager_Config.json'

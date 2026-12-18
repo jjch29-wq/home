@@ -465,6 +465,27 @@ def _refresh_history_tab_on_entry(app, tab, refresh):
         cache[tab] = (file_state, options(), snapshots)
 
 
+def _schedule_tab_entry_refresh(app, selected_tab, callback):
+    """Paint the selected tab first and run only its latest deferred refresh."""
+    pending = getattr(app, "_tab_entry_refresh_after_id", None)
+    if pending is not None:
+        try:
+            app.root.after_cancel(pending)
+        except Exception:
+            pass
+
+    def run():
+        app._tab_entry_refresh_after_id = None
+        try:
+            if str(app.notebook.select()) != str(selected_tab):
+                return
+            callback()
+        except Exception as error:
+            print(f"Error in deferred tab refresh: {error}")
+
+    app._tab_entry_refresh_after_id = app.root.after_idle(run)
+
+
 def on_tab_changed_impl(self, event=None):
     """Handle tab selection change event"""
     try:
@@ -473,6 +494,8 @@ def on_tab_changed_impl(self, event=None):
         # 1-1. 탭 이동 시 실제 데이터(Excel)는 변경사항이 있을 때만 안전하게 저장
         # (단순 탭 이동/조회 시 동기식 대용량 엑셀 디스크 쓰기로 인한 UI 멈춤 현상 제거)
         if getattr(self, 'is_ready', False) and getattr(self, '_data_dirty', False):
+            # Paint the newly selected tab before a potentially large workbook save.
+            self.root.update_idletasks()
             if self.save_data():
                 self._data_dirty = False
         
@@ -492,30 +515,37 @@ def on_tab_changed_impl(self, event=None):
         if (hasattr(self, 'tab_daily_usage') and str(current_tab) == str(self.tab_daily_usage)) or \
            tab_text == '현장별 일일 사용량 기입':
             
-            print("Daily usage tab selected - ensuring visibility")
-            def refresh_daily():
-                self.refresh_inquiry_filters()
-                return self.update_daily_usage_view()
-
-            _refresh_history_tab_on_entry(self, "daily", refresh_daily)
-            self.root.after(80, self._ensure_daily_usage_sash_visibility)
-            self.root.after(200, self._ensure_canvas_scroll_region)
-            self.root.after(150, self._ensure_sash_visible)
+            def enter_daily():
+                def refresh_daily():
+                    self.refresh_inquiry_filters()
+                    return self.update_daily_usage_view()
+                _refresh_history_tab_on_entry(self, "daily", refresh_daily)
+                self.root.after(80, self._ensure_daily_usage_sash_visibility)
+                self.root.after(200, self._ensure_canvas_scroll_region)
+                self.root.after(150, self._ensure_sash_visible)
+            _schedule_tab_entry_refresh(self, current_tab, enter_daily)
         
         elif tab_text == '월별 집계':
-            if not getattr(self, '_inquiry_filters_synced', False) or getattr(self, '_monthly_view_dirty', True):
-                self.refresh_inquiry_filters()
-                self._inquiry_filters_synced = True
-            self.update_monthly_usage_view()
-            self.root.after(50, self._ensure_monthly_sash_visibility)
+            def enter_monthly():
+                if not getattr(self, '_inquiry_filters_synced', False) or getattr(self, '_monthly_view_dirty', True):
+                    self.refresh_inquiry_filters()
+                    self._inquiry_filters_synced = True
+                self.update_monthly_usage_view()
+                self.root.after(50, self._ensure_monthly_sash_visibility)
+            _schedule_tab_entry_refresh(self, current_tab, enter_monthly)
         elif tab_text == '공사실행예산서':
-            _refresh_history_tab_on_entry(self, "budget", self.update_budget_site_view)
+            _schedule_tab_entry_refresh(
+                self, current_tab,
+                lambda: _refresh_history_tab_on_entry(self, "budget", self.update_budget_site_view),
+            )
         elif tab_text == '입출고 관리':
-            print("In/Out Management tab selected - refreshing history")
-            _refresh_history_tab_on_entry(self, "inout", self.refresh_inout_history)
+            _schedule_tab_entry_refresh(
+                self, current_tab,
+                lambda: _refresh_history_tab_on_entry(self, "inout", self.refresh_inout_history),
+            )
         elif tab_text == '비파괴검사 성적서/보고서':
             if hasattr(self, 'tab_ndt_report') and hasattr(self.tab_ndt_report, 'ensure_initialized'):
-                self.tab_ndt_report.ensure_initialized()
+                _schedule_tab_entry_refresh(self, current_tab, self.tab_ndt_report.ensure_initialized)
     except Exception as e:
         print(f"Error in tab change handler: {e}")
 

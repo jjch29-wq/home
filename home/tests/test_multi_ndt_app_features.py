@@ -11,9 +11,11 @@ import sys
 import tempfile
 import tkinter as tk
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import openpyxl
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -27,6 +29,7 @@ from site_apps.central.src.services.client_contract_store import (
     load_client_contract_store,
     upsert_client,
     upsert_contract,
+    upsert_contracts,
 )
 from site_apps.central.src.services.flexible_billing_service import (
     calculate_flexible_billing,
@@ -39,10 +42,48 @@ from site_apps.central.src.services.template_library import (
     remove_template,
     resolve_template,
 )
-from site_apps.central.src.views.client_contract_tab import ClientContractTab
+from site_apps.central.src.views.client_contract_tab import ClientContractTab, contract_status_text
 
 
 class MultiNDTAppFeaturesTests(unittest.TestCase):
+    def test_contract_actual_usage_map_refresh_reuses_unchanged_result(self):
+        tab = SimpleNamespace(
+            actual_month=Mock(), actual_only=Mock(), main_app=SimpleNamespace(
+                daily_usage_df=pd.DataFrame(columns=["Date", "업체명"]),
+                _last_loaded_db_mtime=1,
+            ),
+            _actual_usage_month=lambda _warn: __import__('datetime').datetime(2026, 12, 1),
+            _contracts_by_id={"c1": {"updated_at": "2026-12-18"}},
+            _clients_by_id={}, contract_tree=Mock(),
+            _render_contracts=Mock(),
+        )
+        tab.actual_month.get.return_value = "2026-12"
+        tab.actual_only.get.return_value = False
+        ClientContractTab.refresh_actual_usage(tab, warn=False)
+        ClientContractTab.refresh_actual_usage(tab, warn=False)
+        tab._render_contracts.assert_called_once()
+        tab._contracts_by_id["c1"]["updated_at"] = "2026-12-19"
+        ClientContractTab.refresh_actual_usage(tab, warn=False)
+        self.assertEqual(tab._render_contracts.call_count, 2)
+
+    def test_contract_status_exposes_total_shown_and_usage_filter(self):
+        self.assertEqual(
+            contract_status_text("전체 업체", 104, 2, usage_month="2026-12"),
+            "전체 업체 · 전체 104건 / 표시 2건 · 필터: 2026-12 실적 있음",
+        )
+
+    def test_bulk_contract_save_is_atomic_when_validation_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(site_profile, "get_profiles_root", return_value=tmp):
+                prof = site_profile.create_site_profile("atomic_test", "원자 저장", site_type="smb_general")
+                client = upsert_client({"name": "원자업체"}, profile=prof)
+                with self.assertRaises(ValueError):
+                    upsert_contracts([
+                        {"client_id": client["client_id"], "contract_name": "정상 계약"},
+                        {"client_id": client["client_id"], "contract_name": ""},
+                    ], profile=prof)
+                self.assertEqual(load_client_contract_store(prof)["contracts"], [])
+
     def test_brand_window_title_and_clients_tab_enablement(self):
         central = site_profile.load_site_profile("central")
         smb = site_profile.load_site_profile("smb_general")

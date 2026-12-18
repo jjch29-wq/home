@@ -355,7 +355,7 @@ class DailyWorkLogTab(ttk.Frame):
         self.history_path = get_history_path()
         self._history_cache = None
         self._history_cache_mtime = None
-        self._migrate_legacy_welder_ids()
+        self._rt_parent_history = []
         self.photo_root = get_process_photos_dir()
         self.data_connection_error = get_data_connection_error()
         self.selected_ndt_row = None
@@ -366,6 +366,8 @@ class DailyWorkLogTab(ttk.Frame):
         self.setup_ui()
         self._loaded_log_date = self._selected_date_key()
         self._log_baseline = self._capture_log_input()
+        # Render the tab first; history migration may read a large shared JSON file.
+        self.after_idle(self._migrate_legacy_welder_ids)
         if self.data_connection_error:
             self.after_idle(
                 lambda: messagebox.showerror(
