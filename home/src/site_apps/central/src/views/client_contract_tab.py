@@ -104,6 +104,12 @@ class ClientContractTab(ttk.Frame):
             command=self._open_report_catalog_dialog,
             style="Secondary.TButton",
         ).pack(side="left", padx=2)
+        ttk.Button(
+            catalog_btns,
+            text="📑 전체 계약 보기",
+            command=self._show_all_contracts,
+            style="Secondary.TButton",
+        ).pack(side="right", padx=2)
 
         c_cols = ("name", "biz_no", "contact", "terms")
         self.client_tree = ttk.Treeview(left, columns=c_cols, show="headings", selectmode="browse")
@@ -136,6 +142,13 @@ class ClientContractTab(ttk.Frame):
         ctr_btns = ttk.Frame(self.formal_contract_frame)
         ctr_btns.pack(fill="x", pady=(0, 6))
         ttk.Button(ctr_btns, text="+ 계약 추가", command=self._add_contract, style="Primary.TButton").pack(side="left", padx=2)
+        if self.profile.site_type == 'smb_general':
+            ttk.Button(
+                ctr_btns,
+                text="📥 업체별 단가 일괄 가져오기",
+                command=self._import_work_history_contracts,
+                style="Info.TButton",
+            ).pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="✏️ 계약·단가표 편집", command=self._edit_selected_contract).pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="🗑️ 삭제", command=self._delete_selected_contract, style="Danger.TButton").pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="📄 기성·청구서 발행", command=self._export_selected_contract_billing, style="Success.TButton").pack(side="right", padx=2)
@@ -146,7 +159,7 @@ class ClientContractTab(ttk.Frame):
             actual_bar = ttk.Frame(self.formal_contract_frame)
             actual_bar.pack(fill='x', pady=(0, 6))
             self.actual_month = tk.StringVar(value=datetime.now().strftime('%Y-%m'))
-            self.actual_only = tk.BooleanVar(value=True)
+            self.actual_only = tk.BooleanVar(value=False)
             ttk.Label(actual_bar, text='업체 실적 조회월 (YYYY-MM)').pack(side='left', padx=4)
             month_entry = ttk.Entry(actual_bar, textvariable=self.actual_month, width=10)
             month_entry.pack(side='left')
@@ -245,6 +258,14 @@ class ClientContractTab(ttk.Frame):
 
     def _on_client_select(self, _event=None):
         if self._selected_client_id() and hasattr(self, "design_tree"):
+            self._show_formal_contracts()
+        self._refresh_contracts_and_templates()
+
+    def _show_all_contracts(self):
+        selected_clients = self.client_tree.selection()
+        if selected_clients:
+            self.client_tree.selection_remove(*selected_clients)
+        if hasattr(self, "design_tree"):
             self._show_formal_contracts()
         self._refresh_contracts_and_templates()
 
@@ -710,6 +731,132 @@ class ClientContractTab(ttk.Frame):
         preview.grab_set()
         parent.wait_window(preview)
         parent.grab_set()
+
+    def _import_work_history_contracts(self):
+        from site_apps.central.src.services.work_history_rates import (
+            read_work_history_for_clients,
+            recommend_diameter_rates,
+        )
+
+        path = filedialog.askopenfilename(parent=self, filetypes=[("Excel 통합 문서", "*.xlsx")])
+        if not path:
+            return
+        try:
+            grouped = read_work_history_for_clients(path, self._clients_by_id.values())
+        except Exception as err:
+            messagebox.showerror("업체별 단가 읽기 오류", str(err), parent=self)
+            return
+        if not grouped:
+            messagebox.showinfo("단가 후보 없음", "등록 거래처와 일치하는 단가 내역을 찾지 못했습니다.", parent=self)
+            return
+
+        clients_with_contract = {ct.get("client_id") for ct in self._contracts_by_id.values()}
+        preview = tk.Toplevel(self)
+        preview.title("업체별 작업내역 단가 일괄 가져오기")
+        preview.geometry("920x650")
+        preview.minsize(760, 480)
+        preview.transient(self.winfo_toplevel())
+        frame = ttk.Frame(preview, padding=10)
+        frame.pack(fill="both", expand=True)
+        eligible = [cid for cid in grouped if cid not in clients_with_contract and grouped[cid]["candidates"]]
+        ttk.Label(
+            frame,
+            text=(f"등록 거래처 매칭 {len(grouped):,}개 · 신규 등록 가능 {len(eligible):,}개 · "
+                  "기존 계약 업체는 보호를 위해 건너뜁니다."),
+        ).pack(anchor="w", pady=(0, 6))
+
+        columns = ("client", "rates", "rows", "trip", "status")
+        tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="extended")
+        for key, title, width in (
+            ("client", "거래처", 220), ("rates", "단가항목", 90), ("rows", "근거 건수", 90),
+            ("trip", "추천 출장비", 120), ("status", "등록 상태", 230),
+        ):
+            tree.heading(key, text=title)
+            tree.column(key, width=width, anchor="w" if key in ("client", "status") else "center")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        tree.pack(fill="both", expand=True)
+        for client_id, info in sorted(grouped.items(), key=lambda item: item[1]["client_name"]):
+            candidates = info["candidates"]
+            rows = sum(item["count"] for item in candidates)
+            fees = info["trip"]["fees"]
+            trip_fee = fees[0][0] if fees else 0
+            has_contract = client_id in clients_with_contract
+            status = "기존 계약 있음 — 건너뜀" if has_contract else ("등록 가능" if candidates else "단가 없음")
+            tree.insert("", "end", iid=client_id, values=(
+                info["client_name"], len(candidates), rows,
+                f"{trip_fee:,}원" if trip_fee else "—", status,
+            ))
+        if eligible:
+            tree.selection_set(*eligible)
+
+        actions = ttk.Frame(frame)
+        actions.pack(fill="x", pady=(8, 0))
+
+        def save_selected():
+            selected = [cid for cid in tree.selection() if cid in eligible]
+            if not selected:
+                messagebox.showinfo("업체 선택", "신규 등록할 업체를 선택하세요.", parent=preview)
+                return
+            if not messagebox.askyesno(
+                "업체별 단가 등록",
+                f"선택한 {len(selected):,}개 업체의 추천 단가 계약을 등록할까요?\n기존 계약은 변경하지 않습니다.",
+                parent=preview,
+            ):
+                return
+            added = 0
+            try:
+                for client_id in selected:
+                    info = grouped[client_id]
+                    candidates = recommend_diameter_rates(info["client_name"], info["candidates"]) + info["candidates"]
+                    fees = info["trip"]["fees"]
+                    rate_items = [
+                        {
+                            "code": item["code"],
+                            "name": item["item"] or item["job"] or item["method"],
+                            "method": item["method"],
+                            "spec": item["spec"],
+                            "unit": item["unit"],
+                            "unit_price": item["price"],
+                            "contract_qty": 0,
+                        }
+                        for item in candidates
+                    ]
+                    upsert_contract(
+                        {
+                            "client_id": client_id,
+                            "contract_name": f'{info["client_name"]} - 작업내역 추천 단가',
+                            "contract_type": "per_job",
+                            "default_trip_fee": fees[0][0] if fees else 0,
+                            "rate_items": rate_items,
+                            "note": f"작업내역서 일괄 가져오기: {Path(path).name}",
+                        },
+                        profile=self.profile,
+                    )
+                    added += 1
+            except Exception as err:
+                self.refresh_all()
+                messagebox.showerror(
+                    "업체별 단가 등록 오류",
+                    f"{added:,}개 업체 등록 후 중단되었습니다.\n{err}",
+                    parent=preview,
+                )
+                return
+            preview.destroy()
+            self.actual_only.set(False)
+            self.refresh_all()
+            messagebox.showinfo(
+                "등록 완료",
+                f"{added:,}개 업체의 추천 단가 계약을 등록했습니다.\n전체 계약이 보이도록 실적 필터를 해제했습니다.",
+                parent=self,
+            )
+
+        ttk.Button(actions, text="선택 업체 등록", command=save_selected, style="Primary.TButton").pack(side="right")
+        ttk.Button(actions, text="취소", command=preview.destroy).pack(side="right", padx=6)
+        preview.wait_visibility()
+        preview.grab_set()
+        self.wait_window(preview)
 
     def _add_contract(self):
         self._open_contract_dialog(None)

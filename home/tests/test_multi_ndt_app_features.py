@@ -430,6 +430,29 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
                 finally:
                     root.destroy()
 
+    def test_show_all_contracts_clears_client_filter_and_refreshes(self):
+        class FakeTree:
+            def __init__(self):
+                self.selected = ("client-1",)
+
+            def selection(self):
+                return self.selected
+
+            def selection_remove(self, *_items):
+                self.selected = ()
+
+        class FakeTab:
+            client_tree = FakeTree()
+            refresh_count = 0
+
+            def _refresh_contracts_and_templates(self):
+                self.refresh_count += 1
+
+        tab = FakeTab()
+        ClientContractTab._show_all_contracts(tab)
+        self.assertFalse(tab.client_tree.selection())
+        self.assertEqual(tab.refresh_count, 1)
+
     def test_report_catalog_scanner_reads_ledgers_and_imports_clients(self):
         from site_apps.central.src.services.report_catalog_service import (
             import_catalog_clients_to_store,

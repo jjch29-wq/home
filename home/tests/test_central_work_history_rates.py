@@ -18,7 +18,7 @@ from site_apps.central.src.services.client_contract_store import (
     upsert_client,
     upsert_contract,
 )
-from site_apps.central.src.services.work_history_rates import read_work_history
+from site_apps.central.src.services.work_history_rates import read_work_history, read_work_history_for_clients
 from site_apps.central.src.views.client_contract_tab import ClientContractTab
 from site_apps.central.src.views.daily_contract_rates import daily_contracts
 
@@ -38,6 +38,40 @@ def _find_button(widget, text):
 
 
 class WorkHistoryRateTests(unittest.TestCase):
+    def test_bulk_reader_groups_registered_clients_and_prefers_exact_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "work-history.xlsx")
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.append([
+                "일자", "거래처", "공사명", "품명", "검사내역",
+                "검사방법", "필름규격", "단위", "단가", "출장비",
+            ])
+            sheet.append([
+                "2026-11-24", "(주)함감속기제작소", "감속기", "GEAR", "D200",
+                "MT", "", "EA", 22000, 100000,
+            ])
+            sheet.append([
+                "2026-11-25", "경성기공", "U-JOINT", "U-JOINT", "D300",
+                "MT", "", "EA", 30000, 120000,
+            ])
+            sheet.append([
+                "2026-11-26", "미등록업체", "기타", "SHAFT", "",
+                "PT", "", "EA", 99999, 50000,
+            ])
+            workbook.save(path)
+
+            grouped = read_work_history_for_clients(path, [
+                {"client_id": "short", "name": "함감속기"},
+                {"client_id": "full", "name": "함감속기제작소"},
+                {"client_id": "ks", "name": "경성기공"},
+            ])
+
+        self.assertEqual(set(grouped), {"full", "ks"})
+        self.assertEqual(grouped["full"]["candidates"][0]["price"], 22000)
+        self.assertEqual(grouped["full"]["trip"]["fees"], [(100000, 1)])
+        self.assertEqual(grouped["ks"]["candidates"][0]["item"], "U-JOINT")
+
     def test_short_managed_name_matches_full_manufacturer_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "work-history.xlsx")
