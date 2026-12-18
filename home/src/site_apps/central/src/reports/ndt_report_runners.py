@@ -1209,13 +1209,19 @@ class NDTReportRunnersMixin:
         cover_vars = {}
         worker_choices = report_worker_choices(getattr(self, "central_app", None))
         code, revision = split_procedure_revision(meta.get("code"))
-        meta = {**meta, "code": code, "revision": meta.get("revision", revision)}
+        meta = {
+            **meta,
+            "code": code,
+            "revision": meta.get("revision", revision),
+            "photo_pages": str(self.config.get("SMB_MT_PHOTO_PAGES", "")),
+        }
         for index, (key, label) in enumerate((
             ("project", "공사명"), ("customer", "발주처"), ("item", "품명"),
             ("material", "재질"), ("report_no", "보고서 번호"), ("exam_date", "검사일자"),
             ("dwg", "도면·제작번호"), ("thickness", "두께"), ("code", "적용규격"),
             ("revision", "Rev."), ("examiner", "검사자"), ("approver", "승인자"),
             ("examiner_grade", "검사자 등급"), ("approver_grade", "승인자 등급"),
+            ("photo_pages", "사진대장 페이지 수"),
         )):
             row, col = divmod(index, 2)
             var = cover_vars[key] = tk.StringVar(dialog, value=meta.get(key) or "")
@@ -1343,6 +1349,14 @@ class NDTReportRunnersMixin:
 
         def accept():
             nonlocal result
+            photo_pages = cover_vars["photo_pages"].get().strip()
+            if photo_pages and (not photo_pages.isdigit() or int(photo_pages) < 0):
+                messagebox.showwarning(
+                    "사진대장 페이지 수",
+                    "사진대장 페이지 수에는 0 이상의 숫자를 입력해 주세요.",
+                    parent=dialog,
+                )
+                return
             missing_makers = [equipment[address][0] for address in maker_fields
                               if address in equipment_vars and not equipment_vars[address].get().strip()]
             if missing_makers:
@@ -1354,6 +1368,7 @@ class NDTReportRunnersMixin:
                 {key: var.get() for key, var in check_vars.items()},
                 {key: var.get().strip() for key, var in equipment_vars.items()},
             ))
+            self.config["SMB_MT_PHOTO_PAGES"] = photo_pages
             method = method_var.get()
             if remember.get():
                 states, values = result[1]
@@ -1365,7 +1380,7 @@ class NDTReportRunnersMixin:
                 template_presets["last"] = method
                 preset_store[os.path.abspath(template_path)] = template_presets
                 self.config["SMB_MT_CONDITION_PRESETS"] = preset_store
-                self.save_settings()
+            self.save_settings()
             dialog.destroy()
 
         buttons = ttk.Frame(dialog)
@@ -1400,6 +1415,7 @@ class NDTReportRunnersMixin:
         context = context or {}
         cust = context.get("customer") or (self.gapji_customer.get().strip() if hasattr(self, "gapji_customer") else "")
         mt_conditions = None
+        photo_pages = 0
         check_cells = context.get("source_check_cells") or ()
         condition_cells = context.get("source_condition_cells") or {}
         if mode != "MT" and (check_cells or condition_cells):
@@ -1463,6 +1479,7 @@ class NDTReportRunnersMixin:
             if reviewed is None:
                 return True
             meta, mt_conditions = reviewed
+            photo_pages = int(str(meta.pop("photo_pages", "")).strip() or "0")
             if hasattr(self, "mt_surface_temp") and "B21" in mt_conditions[1]:
                 self.mt_surface_temp.set(mt_conditions[1]["B21"])
             for key, attr in (("project", "gapji_project"), ("customer", "gapji_customer")):
@@ -1501,11 +1518,19 @@ class NDTReportRunnersMixin:
                         report_pages = len(report_book.worksheets)
                     finally:
                         report_book.close()
+                if photo_pages:
+                    from site_apps.central.src.services.smb_template_filler import update_report_page_total
+                    update_report_page_total(saved, report_pages + photo_pages)
                 self.config["SMB_MT_PHOTO_REPORT_INFO"] = {
                     **{key: meta[key] for key in ("customer", "report_no", "exam_date")},
                     "report_path": os.path.abspath(saved),
                     "report_pages": report_pages,
+                    "photo_pages": photo_pages,
                 }
+                if hasattr(self, "photo_start_page"):
+                    self.photo_start_page.set(str(report_pages + 1))
+                if hasattr(self, "photo_total_pages"):
+                    self.photo_total_pages.set(str(report_pages + photo_pages))
                 if hasattr(self, "photo_inspect_type"):
                     self.photo_inspect_type.set("MT")
                     self._on_photo_type_change()
