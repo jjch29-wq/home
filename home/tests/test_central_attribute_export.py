@@ -312,7 +312,8 @@ class AttributeExportTests(unittest.TestCase):
         plans = submission_plan([first, second])
         self.assertNotEqual(plans[0][1], plans[1][1])
         create_submission_folders([first, second], self.root)
-        self.assertTrue(all((self.root / path).resolve().is_relative_to(self.root) for _, path in plans))
+        resolved_root = self.root.resolve()
+        self.assertTrue(all((resolved_root / path).resolve().is_relative_to(resolved_root) for _, path in plans))
 
 
 if __name__ == '__main__':
