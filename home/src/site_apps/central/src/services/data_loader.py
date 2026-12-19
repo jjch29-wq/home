@@ -594,6 +594,7 @@ def save_data_impl(self, require_primary=True):
     import tempfile
     import hashlib
     import logging
+    from site_apps.central.src.services.data_loader import normalize_and_coalesce_columns
     logger = logging.getLogger(__name__)
     stage = 'preflight'
     def version(path):
