@@ -56,9 +56,11 @@ class BillingPersistenceTests(unittest.TestCase):
 
     def test_atomic_write_replaces_only_after_serialization_success(self):
         os=Mock()
-        ns=functions(['save_config'],{'os':os,'json':json,'CONFIG_FILE':'unused'})
+        replace_runtime_file=Mock()
+        ns=functions(['save_config'],{'os':os,'json':json,'CONFIG_FILE':'unused',
+            'replace_runtime_file':replace_runtime_file})
         with patch('builtins.open',mock_open()):
             with self.assertRaises(TypeError): ns['save_config']({'bad':object()})
-        os.replace.assert_not_called()
+        replace_runtime_file.assert_not_called()
 
 if __name__=='__main__': unittest.main()

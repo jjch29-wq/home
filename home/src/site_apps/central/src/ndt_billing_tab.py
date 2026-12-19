@@ -5,7 +5,7 @@ from datetime import datetime
 from time import perf_counter
 import os
 from site_apps.central.src.data_sync import get_history_path, get_process_photos_dir
-from site_apps.central.src.runtime_config import resolve_runtime_config
+from site_apps.central.src.runtime_config import replace_runtime_file, resolve_runtime_config
 import json
 import win32com.client as win32
 from pywintypes import com_error
@@ -106,7 +106,8 @@ def save_config(config):
     temp_path = CONFIG_FILE + '.tmp'
     with open(temp_path, 'w', encoding='utf-8') as f:
         json.dump(config, f, ensure_ascii=False, indent=4)
-    os.replace(temp_path, CONFIG_FILE)
+        f.flush()
+    replace_runtime_file(temp_path, CONFIG_FILE)
 
 # 글로벌 변수
 CONFIG = load_config()

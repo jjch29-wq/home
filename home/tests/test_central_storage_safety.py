@@ -15,7 +15,11 @@ import pandas as pd
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'home/src'))
 from site_apps.central.src.inspection_batch import commit_plans
-from site_apps.central.src.runtime_config import ensure_initial_config, resolve_runtime_config
+from site_apps.central.src.runtime_config import (
+    ensure_initial_config,
+    replace_runtime_file,
+    resolve_runtime_config,
+)
 
 
 def method(path,name,ns):
@@ -38,6 +42,25 @@ class StorageSafetyTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding='utf-8'), '{"rate": 10}')
             self.assertTrue(legacy.exists())
 
+    def test_runtime_config_falls_back_when_drive_rejects_hard_links(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
+            root = Path(directory)
+            legacy = root / 'source' / 'config.json'
+            legacy.parent.mkdir()
+            legacy.write_text('{"rate": 20}', encoding='utf-8')
+            runtime = root / 'runtime'
+            unsupported = OSError(1, 'unsupported hard link')
+            unsupported.winerror = 1
+
+            with (
+                patch('site_apps.central.src.data_sync.get_business_data_dir', return_value=str(runtime)),
+                patch('site_apps.central.src.runtime_config.os.link', side_effect=unsupported),
+            ):
+                target = resolve_runtime_config('config.json', legacy)
+
+            self.assertEqual(target.read_text(encoding='utf-8'), '{"rate": 20}')
+            self.assertTrue(legacy.exists())
+
     def test_first_run_creates_config_without_replacing_existing_settings(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
             path = Path(directory) / 'nested' / 'Material_Manager_Config.json'
@@ -48,6 +71,28 @@ class StorageSafetyTests(unittest.TestCase):
             path.write_bytes(original)
             self.assertFalse(ensure_initial_config(path))
             self.assertEqual(path.read_bytes(), original)
+
+    def test_runtime_file_falls_back_when_drive_rejects_atomic_replace(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
+            root = Path(directory)
+            target = root / 'config.json'
+            temporary = root / 'config.json.tmp'
+            target.write_bytes(b'{"old": true}')
+            temporary.write_bytes(b'{"new": true}')
+            unsupported = OSError(1, 'unsupported replace')
+            unsupported.winerror = 1
+
+            with patch('site_apps.central.src.runtime_config.os.replace', side_effect=unsupported):
+                replace_runtime_file(temporary, target)
+
+            self.assertEqual(target.read_bytes(), b'{"new": true}')
+            self.assertFalse(temporary.exists())
+
+    def test_runtime_file_does_not_hide_other_replace_errors(self):
+        denied = PermissionError('locked')
+        with patch('site_apps.central.src.runtime_config.os.replace', side_effect=denied):
+            with self.assertRaises(PermissionError):
+                replace_runtime_file('temporary.json', 'config.json')
 
     def test_tab_change_retries_failed_save(self):
         from site_apps.central.src.controllers.event_controller import on_tab_changed_impl
