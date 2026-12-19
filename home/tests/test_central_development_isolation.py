@@ -5,12 +5,16 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from site_apps.central.src import data_sync, sync_google_sheet as sync
+from site_apps.central.src import data_sync, runtime_profile, sync_google_sheet as sync
 from site_apps.central.mobile import server
 from site_apps.central import run_mobile
 
 
 class DevelopmentIsolationTests(unittest.TestCase):
+    def test_environment_flag_enables_safe_development_mode(self):
+        with patch.dict("os.environ", {"PMI_CENTRAL_DEVELOPMENT": "1"}):
+            self.assertTrue(runtime_profile.is_development())
+
     def test_shared_drive_config_is_ignored(self):
         with patch.object(data_sync, 'is_development', return_value=True):
             self.assertIsNone(data_sync._configured_data_dir())

@@ -1,8 +1,12 @@
 """Local development isolation; production worktrees keep their existing paths."""
+import os
 from pathlib import Path
 
 
 def is_development():
+    explicit = os.environ.get("PMI_CENTRAL_DEVELOPMENT", "").strip().lower()
+    if explicit in {"1", "true", "yes", "on"}:
+        return True
     root = Path(__file__).resolve().parents[5]
     if (root / '.central-development-mode').exists():
         return True
