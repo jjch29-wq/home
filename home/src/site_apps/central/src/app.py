@@ -119,10 +119,10 @@ try:
         def widen():
             if hasattr(self, '_header_month'):
                 try: self._header_month.configure(width=25)
-                except: pass
+                except tk.TclError: pass
             if hasattr(self, '_header_year'):
                 try: self._header_year.configure(width=10)
-                except: pass
+                except tk.TclError: pass
         widen_job = self.after_idle(widen)
 
         def cancel_widen(event):
@@ -132,7 +132,7 @@ try:
         self.bind("<Destroy>", cancel_widen, add="+")
         self._widen_headers = widen
     Calendar.__init__ = _patched_cal_init
-except Exception:
+except (AttributeError, TypeError, tk.TclError):
     pass
 
 # 2) Calendar._display_calendar : 헤더 너비 재조정
@@ -143,7 +143,7 @@ try:
         if hasattr(self, '_widen_headers'):
             self.after_idle(self._widen_headers)
     Calendar._display_calendar = _patched_cal_display
-except Exception:
+except (AttributeError, TypeError, tk.TclError):
     pass
 
 # 3) DateEntry._show_calendar : tkcalendar < 1.6 버전 호환 (1.6.1에서는 없음 - 무시)
@@ -152,14 +152,14 @@ try:
         _orig_de_show_cal = DateEntry._show_calendar
         def _patched_de_show_cal(self):
             try: self._last_known_date = self.get_date()
-            except: self._last_known_date = None
+            except (ValueError, tk.TclError): self._last_known_date = None
             try: _orig_de_show_cal(self)
-            except BaseException: pass
+            except (AttributeError, tk.TclError): pass
             if hasattr(self, '_calendar'):
                 try: self._calendar.configure(select_on_nav=False)
-                except: pass
+                except tk.TclError: pass
         DateEntry._show_calendar = _patched_de_show_cal
-except Exception:
+except (AttributeError, TypeError, tk.TclError):
     pass
 
 # --- GLOBAL UTILITY FUNCTIONS MOVED TO utils/helpers.py ---
@@ -171,16 +171,16 @@ try:
         _orig_drop_down = DateEntry.drop_down
         def _patched_drop_down(self):
             try: self._last_known_date = self.get_date()
-            except: self._last_known_date = None
+            except (ValueError, tk.TclError): self._last_known_date = None
             try:
                 _orig_drop_down(self)
                 if hasattr(self, '_calendar'):
                     try: self._calendar.configure(select_on_nav=False)
-                    except: pass
-            except BaseException:
+                    except (AttributeError, tk.TclError): pass
+            except (AttributeError, tk.TclError):
                 pass
         DateEntry.drop_down = _patched_drop_down
-except Exception:
+except (AttributeError, TypeError, tk.TclError):
     pass
 
 # 5) DateEntry._on_b1_press : 클릭 이벤트 처리 중 예외 방지
@@ -189,9 +189,9 @@ try:
         _orig_b1_press = DateEntry._on_b1_press
         def _patched_b1_press(self, event):
             try: _orig_b1_press(self, event)
-            except BaseException: pass
+            except (AttributeError, tk.TclError): pass
         DateEntry._on_b1_press = _patched_b1_press
-except Exception:
+except (AttributeError, TypeError, tk.TclError):
     pass
 
 # 6) DateEntry._on_calendar_selection
@@ -203,10 +203,10 @@ try:
                 new_date = self._calendar.selection_get()
                 if hasattr(self, '_last_known_date') and self._last_known_date == new_date:
                     pass
-            except: pass
+            except (AttributeError, ValueError, tk.TclError): pass
             _orig_de_on_sel(self, event)
         DateEntry._on_calendar_selection = _patched_de_on_sel
-except Exception:
+except (AttributeError, TypeError, tk.TclError):
     pass
 
 # 7) DateEntry._setup_style : 스타일 설정 중 update_idletasks 일시 차단
@@ -218,7 +218,7 @@ try:
             self.update_idletasks = lambda: None
             try:
                 _orig_setup_style(self)
-            except BaseException:
+            except Exception:
                 pass
             finally:
                 self.update_idletasks = _orig_update
@@ -231,7 +231,7 @@ try:
     def _safe_de_update_idletasks(self):
         try:
             _tk_ref.Misc.update_idletasks(self)
-        except BaseException:
+        except Exception:
             pass
     DateEntry.update_idletasks = _safe_de_update_idletasks
 except Exception:
@@ -243,7 +243,7 @@ try:
         _orig_det = DateEntry._determine_downarrow_name
         def _patched_det(self, event=None):
             try: _orig_det(self, event)
-            except BaseException: pass
+            except Exception: pass
         DateEntry._determine_downarrow_name = _patched_det
 except Exception:
     pass
@@ -254,7 +254,7 @@ try:
         _orig_cal_setup_style = Calendar._setup_style
         def _patched_cal_setup_style(self, event=None):
             try: _orig_cal_setup_style(self, event)
-            except BaseException: pass
+            except Exception: pass
         Calendar._setup_style = _patched_cal_setup_style
 except Exception:
     pass
@@ -348,7 +348,7 @@ try:
                     pass
             try:
                 _orig_on_focus_out_cal(self, event)
-            except BaseException:
+            except Exception:
                 pass
         DateEntry._on_focus_out_cal = _patched_on_focus_out_cal
 except Exception:
@@ -2651,7 +2651,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     if st == 'readonly': w.config(state='readonly')
                 else:
                     try: w.delete(0, 'end')
-                    except: pass
+                    except (ValueError, TypeError, IndexError): pass
         # Reset both planned and actual detail tables, including values serialized on save.
         for name in ('labor_detail_widget', 'material_detail_widget', 'expense_detail_widget',
                      'actual_labor_detail_widget', 'actual_material_detail_widget', 'actual_expense_detail_widget'):
@@ -2763,7 +2763,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     try:
                         r0 = float(saved_ratios[0])
                         r1 = float(saved_ratios[1])
-                    except: pass
+                    except (ValueError, TypeError, IndexError): pass
             
             target_pos0 = int(total_h * r0)
             target_pos1 = int(total_h * r1)
@@ -3069,7 +3069,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 try:
                     val = entry.get().strip().replace(',', '')
                     return float(val) if val else 0.0
-                except: return 0.0
+                except (ValueError, TypeError, AttributeError, tk.TclError): return 0.0
 
             amount = get_f(self.ent_daily_test_amount)
             price = get_f(self.ent_daily_unit_price)
@@ -3090,7 +3090,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 # Handle both Entry widgets and raw values
                 val = ent.get().replace(',', '') if hasattr(ent, 'get') else str(ent).replace(',', '')
                 return float(val) if val else 0.0
-            except: return 0.0
+            except (ValueError, TypeError, AttributeError, tk.TclError): return 0.0
 
         # 1. 작업자 목록 및 시간 데이터 구성
         if self.cb_daily_test_method.get().strip().upper() == 'RT':
@@ -3227,7 +3227,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         daily_memo_text = ""
         if hasattr(self, 'main_memo_text'):
             try: daily_memo_text = self.main_memo_text.get('1.0', 'end-1c').strip()
-            except: pass
+            except tk.TclError: pass
 
         common_data.update({
             '일식': total_meal_worker if total_meal_worker > 0 else global_meal,
@@ -3673,7 +3673,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 self.main_memo_text.delete('1.0', tk.END)
                 if 'main_memo' in data and data['main_memo']:
                     self.main_memo_text.insert(tk.END, data['main_memo'])
-            except: pass
+            except tk.TclError: pass
         for name, value in data.get('hot_tapping', {}).items():
             if name in ('ndt_loc_type_var', 'hot_tap_stage_var', 'hot_tap_size_var', 'hot_tap_location_var'):
                 getattr(self, name).set(value)
@@ -4022,7 +4022,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 # If no OT, clear it or set to 0
                 ot_entry.delete(0, tk.END)
                 ot_entry.insert(0, "0")
-        except: pass
+        except (ValueError, TypeError, AttributeError, tk.TclError): pass
 
     def _safe_set_daily_df(self, idx, col, val, is_numeric=False):
         """Defensively set a value in daily_usage_df handling all possible dtype conflicts"""
