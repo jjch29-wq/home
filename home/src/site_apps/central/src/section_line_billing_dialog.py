@@ -5,6 +5,7 @@ import re
 import json
 from datetime import datetime
 import openpyxl
+from site_apps.central.src.runtime_config import resolve_runtime_config
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
@@ -98,7 +99,8 @@ class SectionLineBillingDialog(tk.Toplevel):
                 self.history = {}
                 
         if self.config is None:
-            cfg_path = os.path.join(os.path.dirname(__file__), "config.json")
+            legacy_cfg = os.path.join(os.path.dirname(__file__), "config.json")
+            cfg_path = str(resolve_runtime_config("config.json", legacy_cfg))
             if os.path.exists(cfg_path):
                 try:
                     with open(cfg_path, 'r', encoding='utf-8') as f:

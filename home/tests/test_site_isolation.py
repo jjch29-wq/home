@@ -74,9 +74,14 @@ class SiteIsolationTests(unittest.TestCase):
             tree = ast.parse(billing.read_text(encoding='utf-8'))
             assignments = [n for n in tree.body if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id in ('SCRIPT_DIR', 'CONFIG_FILE') for t in n.targets)]
-            context = {'os': os, '__file__': str(billing)}
+            runtime_folder = ROOT / site / 'data' if site == 'central' else folder
+            context = {
+                'os': os,
+                '__file__': str(billing),
+                'resolve_runtime_config': lambda filename, legacy: runtime_folder / filename,
+            }
             exec(compile(ast.Module(body=assignments, type_ignores=[]), str(billing), 'exec'), context)
-            self.assertEqual(Path(context['CONFIG_FILE']).parent, folder)
+            self.assertEqual(Path(context['CONFIG_FILE']).parent, runtime_folder)
             tab = folder / ('kogas_daily_work_log_tab.py' if site == 'kogas' else 'daily_work_log_tab.py')
             tree = ast.parse(tab.read_text(encoding='utf-8'))
             assignment = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)

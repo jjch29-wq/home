@@ -5,6 +5,7 @@ from datetime import datetime
 from time import perf_counter
 import os
 from site_apps.central.src.data_sync import get_history_path, get_process_photos_dir
+from site_apps.central.src.runtime_config import resolve_runtime_config
 import json
 import win32com.client as win32
 from pywintypes import com_error
@@ -20,7 +21,7 @@ from site_apps.central.src.services.section_line_helper import (
 )
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
+CONFIG_FILE = str(resolve_runtime_config("config.json", os.path.join(SCRIPT_DIR, "config.json")))
 
 DEFAULT_CONFIG = {
     "MATERIAL_COST": {

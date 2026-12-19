@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Tuple, Any
 
 import pandas as pd
 from .runtime_profile import is_development, disabled_sync_result
+from .runtime_config import resolve_runtime_config
 from .data_sync import get_external_data_root, get_business_data_dir
 
 logger = logging.getLogger("central_sync")
@@ -1098,14 +1099,15 @@ def build_work_log_sync_records(date_str: str, day_data: Dict[str, Any]) -> List
 
     mat_costs: Dict[str, Any] = {}
     labor_costs: Dict[str, Any] = {}
-    cfg_file = Path(__file__).resolve().parent / "config.json"
+    legacy_cfg = Path(__file__).resolve().parent / "config.json"
+    cfg_file = resolve_runtime_config("config.json", legacy_cfg)
     if cfg_file.exists():
         try:
             cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
             mat_costs = cfg.get("MATERIAL_COST") or {}
             labor_costs = cfg.get("LABOR_COST") or {}
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError) as error:
+            logger.warning("Billing config could not be loaded (%s)", type(error).__name__)
 
     grouped: Dict[Tuple[str, str, str, str, str, str], Dict[str, Any]] = {}
     for row in ndt_rows:

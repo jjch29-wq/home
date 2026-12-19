@@ -15,7 +15,7 @@ import pandas as pd
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'home/src'))
 from site_apps.central.src.inspection_batch import commit_plans
-from site_apps.central.src.runtime_config import ensure_initial_config
+from site_apps.central.src.runtime_config import ensure_initial_config, resolve_runtime_config
 
 
 def method(path,name,ns):
@@ -25,6 +25,19 @@ def method(path,name,ns):
 
 
 class StorageSafetyTests(unittest.TestCase):
+    def test_runtime_config_is_copied_out_of_source_without_removing_legacy(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
+            root = Path(directory)
+            legacy = root / 'source' / 'config.json'
+            legacy.parent.mkdir()
+            legacy.write_text('{"rate": 10}', encoding='utf-8')
+            runtime = root / 'runtime'
+            with patch('site_apps.central.src.data_sync.get_business_data_dir', return_value=str(runtime)):
+                target = resolve_runtime_config('config.json', legacy)
+            self.assertEqual(target, runtime / 'config.json')
+            self.assertEqual(target.read_text(encoding='utf-8'), '{"rate": 10}')
+            self.assertTrue(legacy.exists())
+
     def test_first_run_creates_config_without_replacing_existing_settings(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
             path = Path(directory) / 'nested' / 'Material_Manager_Config.json'
