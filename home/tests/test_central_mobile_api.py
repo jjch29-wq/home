@@ -4,6 +4,8 @@ import openpyxl
 from pathlib import Path
 from unittest.mock import patch
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from home.src.site_apps.central.mobile import server
 
 from home.src.site_apps.central.mobile.server import (
     save_record,
@@ -17,6 +19,16 @@ from home.src.site_apps.central.mobile.server import (
 )
 
 class TestCentralMobileApi(unittest.TestCase):
+    def test_production_mobile_routes_require_access_token(self):
+        with patch.dict("os.environ", {"PMI_CENTRAL_MOBILE_TOKEN": "test-secret"}), \
+             patch.object(server, "is_development", return_value=False):
+            client = TestClient(server.app)
+            self.assertEqual(client.get("/api/config").status_code, 401)
+            response = client.get("/?access_token=test-secret")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("central_mobile_access", client.cookies)
+            self.assertEqual(client.get("/favicon.ico").status_code, 204)
+
     def test_delete_rejects_ambiguous_time_and_targets_exact_id(self):
         entry_time = "2026-11-10 09:00:00"
         with tempfile.TemporaryDirectory() as directory:

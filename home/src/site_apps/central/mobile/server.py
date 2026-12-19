@@ -7,6 +7,7 @@ import math
 import json
 import datetime
 import uuid
+import secrets
 from pathlib import Path
 from threading import Lock
 from typing import List, Dict, Any, Optional
@@ -34,6 +35,40 @@ from site_apps.central.src.runtime_profile import is_development
 from site_apps.central.src.sync_google_sheet import _atomic_output, _inventory_version
 
 app = FastAPI(title="중앙지사 모바일 현장 입력 시스템", version="1.0.0")
+
+
+MOBILE_TOKEN_ENV = "PMI_CENTRAL_MOBILE_TOKEN"
+MOBILE_COOKIE = "central_mobile_access"
+
+
+@app.middleware("http")
+async def require_mobile_access(request: Request, call_next):
+    """Protect production mobile routes when the launcher configured a token."""
+    expected = os.environ.get(MOBILE_TOKEN_ENV, "").strip()
+    if not expected or is_development():
+        return await call_next(request)
+
+    supplied = request.headers.get("X-Central-Token", "").strip()
+    if not supplied:
+        supplied = request.cookies.get(MOBILE_COOKIE, "").strip()
+    query_token = request.query_params.get("access_token", "").strip()
+    if not supplied:
+        supplied = query_token
+    if not supplied or not secrets.compare_digest(supplied, expected):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        return HTMLResponse("<h1>접근 권한이 없습니다.</h1>", status_code=401)
+
+    response = await call_next(request)
+    if query_token:
+        response.set_cookie(
+            MOBILE_COOKIE,
+            expected,
+            httponly=True,
+            samesite="strict",
+            max_age=12 * 60 * 60,
+        )
+    return response
 
 
 def safe_float(val, default=0.0):

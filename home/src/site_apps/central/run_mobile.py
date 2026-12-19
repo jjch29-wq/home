@@ -3,6 +3,8 @@
 스마트폰 / 태블릿 / PC 어디서나 브라우저로 접속 가능합니다.
 """
 import socket
+import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -89,10 +91,22 @@ def main():
         return
     local_ip = get_local_ip()
     port = 8000
+    access_token = os.environ.get("PMI_CENTRAL_MOBILE_TOKEN", "").strip()
+    if not access_token:
+        access_token = secrets.token_urlsafe(24)
+        os.environ["PMI_CENTRAL_MOBILE_TOKEN"] = access_token
+
+    def access_url(base_url):
+        return f"{base_url}?access_token={access_token}"
 
     print(" [안내] 외부 접속 터널을 시작하는 중입니다...", flush=True)
     tunnel_proc, public_url = start_tunnel(port)
 
+    print(f"[Secure local URL] {access_url(f'http://localhost:{port}')}", flush=True)
+    print(f"[Secure Wi-Fi URL] {access_url(f'http://{local_ip}:{port}')}", flush=True)
+    if public_url:
+        print(f"[Secure public URL] {access_url(public_url)}", flush=True)
+    print("Use a Secure URL shown above; plain URLs below require authentication.", flush=True)
     print("=" * 65, flush=True)
     print("   🚀 한국지역난방공사 중앙지사 모바일 현장 입력 시스템", flush=True)
     print("=" * 65, flush=True)
