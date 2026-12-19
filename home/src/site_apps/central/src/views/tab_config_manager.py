@@ -13,6 +13,9 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
 
+from site_apps.central.src.runtime_config import load_runtime_json, write_runtime_json
+from site_apps.central.src.worker_roster import load_worker_roster, save_worker_roster
+
 logger = logging.getLogger(__name__)
 
 class TabConfigMixin:
@@ -150,30 +153,14 @@ class TabConfigMixin:
                 final_config = dict(self.tab_config)
                 if os.path.exists(self.config_path):
                     try:
-                        with open(self.config_path, 'r', encoding='utf-8') as f:
-                            loaded_disk = json.load(f)
+                        loaded_disk = load_runtime_json(self.config_path)
                         if isinstance(loaded_disk, dict):
                             loaded_disk['selected_tab'] = self.tab_config.get('selected_tab', 0)
                             loaded_disk['selected_tab_text'] = self.tab_config.get('selected_tab_text', '')
                             final_config = loaded_disk
-                    except (OSError, json.JSONDecodeError):
+                    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
                         pass
-                import tempfile
-                cfg_dir = os.path.dirname(os.path.abspath(self.config_path))
-                os.makedirs(cfg_dir, exist_ok=True)
-                temp_cfg = None
-                try:
-                    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=cfg_dir, prefix='.tab_config-', suffix='.json', delete=False) as tf:
-                        temp_cfg = tf.name
-                        json.dump(final_config, tf, ensure_ascii=False, indent=2)
-                    os.replace(temp_cfg, self.config_path)
-                    temp_cfg = None
-                finally:
-                    if temp_cfg and os.path.exists(temp_cfg):
-                        try:
-                            os.remove(temp_cfg)
-                        except OSError:
-                            pass
+                write_runtime_json(self.config_path, final_config)
                 self.tab_config = final_config
                 return
 
@@ -410,11 +397,10 @@ class TabConfigMixin:
             final_config = dict(getattr(self, 'tab_config', {}) or {})
             if os.path.exists(self.config_path):
                 try:
-                    with open(self.config_path, 'r', encoding='utf-8') as f:
-                        loaded_disk = json.load(f)
+                    loaded_disk = load_runtime_json(self.config_path)
                     if isinstance(loaded_disk, dict):
                         final_config = loaded_disk
-                except (OSError, json.JSONDecodeError) as read_err:
+                except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as read_err:
                     logger.warning("Existing tab config could not be read before save (%s: %s); preserving in-memory config", type(read_err).__name__, read_err)
             
             # Use disk's geometries as base, then update with WHAT WE JUST CAPTURED in memory
@@ -433,23 +419,10 @@ class TabConfigMixin:
             # [NEW] Save hidden_sites to config
             final_config['hidden_sites'] = list(getattr(self, 'hidden_sites', []))
             
-            import tempfile
-            cfg_dir = os.path.dirname(os.path.abspath(self.config_path))
-            os.makedirs(cfg_dir, exist_ok=True)
-            temp_cfg = None
-            try:
-                with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=cfg_dir, prefix='.tab_config-', suffix='.json', delete=False) as tf:
-                    temp_cfg = tf.name
-                    json.dump(final_config, tf, ensure_ascii=False, indent=2)
-                os.replace(temp_cfg, self.config_path)
-                temp_cfg = None
-            finally:
-                if temp_cfg and os.path.exists(temp_cfg):
-                    try:
-                        os.remove(temp_cfg)
-                    except OSError:
-                        pass
+            write_runtime_json(self.config_path, final_config)
             
+            save_worker_roster(self.config_path, getattr(self, 'users', []))
+
             # Update in-memory copy as well
             self.tab_config = final_config
             
@@ -466,8 +439,7 @@ class TabConfigMixin:
                 self.tab_config = {}
                 
             if os.path.exists(self.config_path):
-                with open(self.config_path, 'r', encoding='utf-8') as f:
-                    self.tab_config = json.load(f)
+                self.tab_config = load_runtime_json(self.config_path)
                 
                 config = self.tab_config
                 
@@ -558,8 +530,11 @@ class TabConfigMixin:
                     if s not in saved_hidden: saved_hidden.append(s)
                 self.hidden_sites[:] = saved_hidden
                 
-                # Restore users list - use in-place update to preserve references
-                self.users[:] = config.get('users', [])
+                # The business roster is independent from UI/layout settings.
+                # Legacy config users are used only during the first migration.
+                self.users[:] = load_worker_roster(
+                    self.config_path, config.get('users', [])
+                )
                 
                 # [MIGRATION] Load and immediately migrate worktimes to ensure 익일 marker
                 raw_worktimes = config.get('worktimes', [])
@@ -621,6 +596,15 @@ class TabConfigMixin:
                 if len(cleaned_users) != len(self.users):
                     self.users[:] = cleaned_users
                     # Don't save yet, let the normal flow handle it
+
+                # Worker widgets are created before configuration is loaded.
+                # Refresh their choices after the independent roster is ready.
+                for i in range(1, 11):
+                    group = getattr(self, f'worker_group{i}', None)
+                    if group is not None and hasattr(group, 'update_user_list'):
+                        group.update_user_list(self.users)
+                if hasattr(self, 'ent_user'):
+                    self.ent_user['values'] = [''] + list(self.users)
                 
                 # Restore history visibility if saved
                 # [FIX] Mismatch between 'history_visible_cols' and 'daily_usage_visible_cols'

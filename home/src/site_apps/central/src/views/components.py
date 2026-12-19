@@ -281,6 +281,11 @@ class WorkerDataGroup(ttk.Frame):
         if hasattr(self, 'ent_worktime'):
             self.ent_worktime['values'] = [''] + list(new_list) if new_list else ['']
 
+    def update_user_list(self, new_list):
+        """Refresh worker choices without changing the current entry."""
+        if hasattr(self, 'cb_name'):
+            self.cb_name['values'] = [''] + list(new_list) if new_list else ['']
+
 
 class VehicleInspectionWidget(ttk.Frame):
     """

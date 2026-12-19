@@ -17,8 +17,11 @@ sys.path.insert(0,str(ROOT/'home/src'))
 from site_apps.central.src.inspection_batch import commit_plans
 from site_apps.central.src.runtime_config import (
     ensure_initial_config,
+    load_runtime_json,
     replace_runtime_file,
     resolve_runtime_config,
+    runtime_backup_path,
+    write_runtime_json,
 )
 
 
@@ -93,6 +96,43 @@ class StorageSafetyTests(unittest.TestCase):
         with patch('site_apps.central.src.runtime_config.os.replace', side_effect=denied):
             with self.assertRaises(PermissionError):
                 replace_runtime_file('temporary.json', 'config.json')
+
+    def test_runtime_json_keeps_last_valid_config_as_backup(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
+            path = Path(directory) / 'Material_Manager_Config.json'
+            write_runtime_json(path, {'selected_tab': 1, 'sites': ['중앙지사']})
+            write_runtime_json(path, {'selected_tab': 2, 'sites': ['중앙지사']})
+
+            self.assertEqual(load_runtime_json(path)['selected_tab'], 2)
+            self.assertEqual(
+                json.loads(runtime_backup_path(path).read_text(encoding='utf-8'))['selected_tab'],
+                1,
+            )
+
+    def test_runtime_json_recovers_corrupt_primary_without_losing_backup(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
+            path = Path(directory) / 'Material_Manager_Config.json'
+            write_runtime_json(path, {'version': 'last-good'})
+            write_runtime_json(path, {'version': 'current'})
+            backup_bytes = runtime_backup_path(path).read_bytes()
+            path.write_text('{broken', encoding='utf-8')
+
+            self.assertEqual(load_runtime_json(path), {'version': 'last-good'})
+            self.assertEqual(load_runtime_json(path), {'version': 'last-good'})
+            self.assertEqual(runtime_backup_path(path).read_bytes(), backup_bytes)
+
+    def test_runtime_json_never_replaces_good_backup_with_corrupt_primary(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
+            path = Path(directory) / 'Material_Manager_Config.json'
+            write_runtime_json(path, {'version': 'good'})
+            write_runtime_json(path, {'version': 'newer'})
+            backup_bytes = runtime_backup_path(path).read_bytes()
+            path.write_text('{broken', encoding='utf-8')
+
+            write_runtime_json(path, {'version': 'replacement'})
+
+            self.assertEqual(runtime_backup_path(path).read_bytes(), backup_bytes)
+            self.assertEqual(load_runtime_json(path), {'version': 'replacement'})
 
     def test_tab_change_retries_failed_save(self):
         from site_apps.central.src.controllers.event_controller import on_tab_changed_impl

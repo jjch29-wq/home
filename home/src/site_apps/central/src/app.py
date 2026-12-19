@@ -27,6 +27,7 @@ from site_apps.central.src.views.tab_config_manager import TabConfigMixin
 from site_apps.central.src.views.inout_view import InoutViewMixin
 from site_apps.central.src.views.app_dialogs import AppDialogsMixin
 from site_apps.central.src.runtime_config import ensure_initial_config
+from site_apps.central.src.worker_roster import DEFAULT_WORKERS
 # [FIX] Bypass slow pytz timezone loading on network drives (Google Drive)
 import builtins
 import inspect
@@ -613,13 +614,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         
         self.sites = [] # Initialize site list
         self.daily_units = ['EA', 'CAN', 'SET', 'KG', 'M', '매', 'I/D', 'P,M,I/D', 'M,I/D', 'Point', 'Meter', 'Inch', 'Dia']
-        self.users = [
-            "계장 박상태", "계장 박재욱", "계장 손주연", "계장 이경재", "계장 이은수", "계장 이준우", "계장 장승대", "계장 한지원",
-            "과장 유상훈", "과장 주영광", "대리 김성현", "대리 박만영", "대리 우명광", "대리 윤석현",
-            "부장 곽상돈", "부장 김규년", "부장 노현태", "부장 박광복", "부장 이병국", "부장 이봉주", "부장 주동기", "부장 주진철", "부장 형윤철",
-            "이사 곽재운", "이사 박홍규", "주임 김성렬", "주임 김진환", "주임 김태현", "주임 황조현",
-            "차장 권인경", "차장 김춘호", "차장 박원준"
-        ] # Initialize worker/name list
+        self.users = list(DEFAULT_WORKERS) # Initialize worker/name list
         self.warehouses = [] # Initialize warehouse list
         self.equipments = [] # Initialize equipment list
         self.aux_equipments = ['JIREH MICROBE BTG006', 'COBRA Manual Scanner'] # Initialize auxiliary equipment list

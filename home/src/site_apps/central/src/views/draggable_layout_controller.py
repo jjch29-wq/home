@@ -274,6 +274,10 @@ def refresh_ui_for_list_change_impl(self, config_key):
                     except: pass
 
         if hasattr(self, 'ent_user'): self.ent_user['values'] = [''] + sorted_vals
+        for i in range(1, 11):
+            group = getattr(self, f'worker_group{i}', None)
+            if group is not None and hasattr(group, 'update_user_list'):
+                group.update_user_list(sorted_vals)
     elif config_key == 'worktimes':
         # Update all worktime fields (1-10)
         for i in range(1, 11):

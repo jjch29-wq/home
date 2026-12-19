@@ -6,6 +6,12 @@ import tempfile
 from pathlib import Path
 
 
+def runtime_backup_path(path):
+    """Return the single last-known-good backup path for a runtime file."""
+    target = Path(path)
+    return target.with_name(f"{target.name}.bak")
+
+
 def ensure_initial_config(path):
     """Create an empty valid JSON config once; never replace an existing file."""
     target = Path(path)
@@ -68,6 +74,78 @@ def replace_runtime_file(temporary, destination):
         raise
     else:
         source.unlink(missing_ok=True)
+
+
+def _read_json_object(path):
+    """Read a JSON object, rejecting valid JSON with an unexpected root type."""
+    target = Path(path)
+    with target.open("r", encoding="utf-8") as stream:
+        payload = json.load(stream)
+    if not isinstance(payload, dict):
+        raise ValueError(f"runtime config must be a JSON object: {target}")
+    return payload
+
+
+def write_runtime_json(path, payload, *, keep_backup=True):
+    """Durably write a JSON object and retain the previous valid file as .bak.
+
+    An unreadable current file is never copied over the last-known-good backup.
+    """
+    if not isinstance(payload, dict):
+        raise TypeError("runtime config payload must be a dict")
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if keep_backup and target.exists():
+        try:
+            _read_json_object(target)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+            pass
+        else:
+            backup = runtime_backup_path(target)
+            backup_temp = backup.with_name(f".{backup.name}.tmp")
+            try:
+                shutil.copy2(target, backup_temp)
+                replace_runtime_file(backup_temp, backup)
+            finally:
+                backup_temp.unlink(missing_ok=True)
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temp_path = Path(stream.name)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        replace_runtime_file(temp_path, target)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def load_runtime_json(path, *, recover=True):
+    """Load a JSON object and optionally restore a corrupt file from its backup."""
+    target = Path(path)
+    try:
+        return _read_json_object(target)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        if not recover:
+            raise
+
+    backup = runtime_backup_path(target)
+    recovered = _read_json_object(backup)
+    # Do not rotate the backup while replacing an unreadable primary file.
+    write_runtime_json(target, recovered, keep_backup=False)
+    return recovered
 
 
 def resolve_runtime_config(filename, legacy_path=None):
