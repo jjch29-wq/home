@@ -157,6 +157,7 @@ node_modules/
 rt_film_organizer/
 /.venv-broken-*/
 /branch-switch-backup/
+/.personal-build/
 
 # Temporary generated reports and backups
 home/PAUT_Report_*.xlsx
