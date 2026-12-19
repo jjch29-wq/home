@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 ROSTER_FILENAME = "worker_roster.json"
+SHARED_MIGRATION_MARKER = ".worker_roster_shared_v1"
 
 DEFAULT_WORKERS = (
     "계장 박상태", "계장 박재욱", "계장 손주연", "계장 이경재",
@@ -49,8 +50,21 @@ def normalize_workers(workers: Iterable[object] | None) -> list[str]:
     return normalized
 
 
-def roster_path(config_path: os.PathLike[str] | str) -> Path:
+def local_roster_path(config_path: os.PathLike[str] | str) -> Path:
     return Path(config_path).resolve().parent / ROSTER_FILENAME
+
+
+def roster_path(
+    config_path: os.PathLike[str] | str,
+    shared_root: os.PathLike[str] | str | None = None,
+) -> Path:
+    if shared_root is not None:
+        return Path(shared_root).resolve() / ROSTER_FILENAME
+    return local_roster_path(config_path)
+
+
+def _migration_marker(config_path: os.PathLike[str] | str) -> Path:
+    return Path(config_path).resolve().parent / SHARED_MIGRATION_MARKER
 
 
 def _backup_path(path: Path) -> Path:
@@ -72,9 +86,11 @@ def _read_roster(path: Path) -> list[str] | None:
 def save_worker_roster(
     config_path: os.PathLike[str] | str,
     workers: Iterable[object],
+    *,
+    shared_root: os.PathLike[str] | str | None = None,
 ) -> list[str]:
     """Atomically save the roster, retaining the last valid version as .bak."""
-    target = roster_path(config_path)
+    target = roster_path(config_path, shared_root)
     clean_workers = normalize_workers(workers)
     if not clean_workers:
         raise ValueError("worker roster must contain at least one name")
@@ -120,21 +136,47 @@ def save_worker_roster(
 def load_worker_roster(
     config_path: os.PathLike[str] | str,
     legacy_workers: Iterable[object] | None = None,
+    *,
+    shared_root: os.PathLike[str] | str | None = None,
 ) -> list[str]:
     """Load the independent roster, recovering from backup when necessary."""
-    target = roster_path(config_path)
+    target = roster_path(config_path, shared_root)
     workers = _read_roster(target)
+
+    # Each PC contributes its old local roster exactly once.  The marker stores
+    # the selected shared target so a later storage move triggers migration
+    # again without repeatedly resurrecting names intentionally removed later.
+    if shared_root is not None:
+        marker = _migration_marker(config_path)
+        target_key = str(target)
+        try:
+            migrated = marker.read_text(encoding="utf-8").strip() == target_key
+        except (OSError, UnicodeError):
+            migrated = False
+        if not migrated:
+            local_workers = _read_roster(local_roster_path(config_path)) or []
+            if workers:
+                merged = normalize_workers((*workers, *local_workers, *(legacy_workers or ())))
+            else:
+                merged = normalize_workers(
+                    (*DEFAULT_WORKERS, *local_workers, *(legacy_workers or ()))
+                )
+            save_worker_roster(config_path, merged, shared_root=shared_root)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(f"{target_key}\n", encoding="utf-8")
+            return merged
+
     if workers:
         return workers
 
     backup_workers = _read_roster(_backup_path(target))
     if backup_workers:
         logger.warning("Worker roster was unreadable; recovered its backup")
-        save_worker_roster(config_path, backup_workers)
+        save_worker_roster(config_path, backup_workers, shared_root=shared_root)
         return backup_workers
 
     # First migration retains every shipped default and any additional legacy
     # names. An old, incomplete UI config can therefore no longer erase staff.
     migrated = normalize_workers((*DEFAULT_WORKERS, *(legacy_workers or ())))
-    save_worker_roster(config_path, migrated)
+    save_worker_roster(config_path, migrated, shared_root=shared_root)
     return migrated

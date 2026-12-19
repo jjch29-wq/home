@@ -421,7 +421,12 @@ class TabConfigMixin:
             
             write_runtime_json(self.config_path, final_config)
             
-            save_worker_roster(self.config_path, getattr(self, 'users', []))
+            from site_apps.central.src.data_sync import get_data_dir
+            save_worker_roster(
+                self.config_path,
+                getattr(self, 'users', []),
+                shared_root=get_data_dir(),
+            )
 
             # Update in-memory copy as well
             self.tab_config = final_config
@@ -532,8 +537,11 @@ class TabConfigMixin:
                 
                 # The business roster is independent from UI/layout settings.
                 # Legacy config users are used only during the first migration.
+                from site_apps.central.src.data_sync import get_data_dir
                 self.users[:] = load_worker_roster(
-                    self.config_path, config.get('users', [])
+                    self.config_path,
+                    config.get('users', []),
+                    shared_root=get_data_dir(),
                 )
                 
                 # [MIGRATION] Load and immediately migrate worktimes to ensure 익일 marker

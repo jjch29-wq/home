@@ -50,3 +50,30 @@ def test_corrupt_roster_recovers_from_backup(tmp_path):
     assert load_worker_roster(config_path) == ["작업자 A"]
     restored = json.loads(roster_path(config_path).read_text(encoding="utf-8"))
     assert restored["workers"] == ["작업자 A"]
+
+
+def test_shared_roster_merges_each_pcs_local_roster_once(tmp_path):
+    config_path = tmp_path / "pc" / "Material_Manager_Config.json"
+    shared_root = tmp_path / "shared"
+
+    save_worker_roster(config_path, ["집 작업자"])
+    save_worker_roster(config_path, ["공용 작업자"], shared_root=shared_root)
+
+    workers = load_worker_roster(config_path, shared_root=shared_root)
+
+    assert workers == ["공용 작업자", "집 작업자"]
+    assert json.loads((shared_root / "worker_roster.json").read_text(encoding="utf-8"))["workers"] == workers
+
+    # A later shared deletion must not be undone by the stale local file.
+    save_worker_roster(config_path, ["공용 작업자"], shared_root=shared_root)
+    assert load_worker_roster(config_path, shared_root=shared_root) == ["공용 작업자"]
+
+
+def test_shared_roster_keeps_screen_config_local(tmp_path):
+    config_path = tmp_path / "pc" / "Material_Manager_Config.json"
+    shared_root = tmp_path / "shared"
+
+    save_worker_roster(config_path, ["공용 작업자"], shared_root=shared_root)
+
+    assert roster_path(config_path, shared_root) == shared_root / "worker_roster.json"
+    assert config_path.parent != shared_root
