@@ -15,6 +15,19 @@ class DevelopmentIsolationTests(unittest.TestCase):
         with patch.dict("os.environ", {"PMI_CENTRAL_DEVELOPMENT": "1"}):
             self.assertTrue(runtime_profile.is_development())
 
+    def test_personal_build_uses_isolated_local_data_and_disables_sync(self):
+        with (
+            patch.object(sys, 'central_personal_build', True, create=True),
+            patch.dict('os.environ', {'LOCALAPPDATA': r'C:\Users\tester\AppData\Local'}),
+        ):
+            expected = Path(r'C:\Users\tester\AppData\Local') / 'CentralPersonal'
+            self.assertTrue(runtime_profile.is_personal_build())
+            self.assertTrue(runtime_profile.is_development())
+            self.assertTrue(runtime_profile.sync_disabled())
+            self.assertEqual(runtime_profile.personal_data_root(), expected)
+            self.assertEqual(Path(data_sync.get_external_data_root()), expected)
+            self.assertEqual(Path(data_sync._configured_data_dir()), expected)
+
     def test_shared_drive_config_is_ignored(self):
         with patch.object(data_sync, 'is_development', return_value=True):
             self.assertIsNone(data_sync._configured_data_dir())

@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from .runtime_profile import is_development
+from .runtime_profile import is_development, is_personal_build, personal_data_root
 
 
 class SharedDataUnavailableError(RuntimeError):
@@ -9,6 +9,8 @@ class SharedDataUnavailableError(RuntimeError):
 
 
 def get_external_data_root():
+    if is_personal_build():
+        return str(personal_data_root())
     if is_development():
         return None
     external_dir = os.environ.get("PMI_CENTRAL_DATA_ROOT", "").strip()
@@ -20,6 +22,8 @@ def get_external_data_root():
 
 
 def _configured_data_dir():
+    if is_personal_build():
+        return str(personal_data_root())
     if is_development():
         return None
     external_dir = get_external_data_root()
