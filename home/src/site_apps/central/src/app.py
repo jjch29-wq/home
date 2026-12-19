@@ -413,7 +413,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.root.geometry("1600x900")
         try:
             self.root.state('zoomed') # Maximize on Windows
-        except:
+        except tk.TclError:
             pass
         
         # Configure overall style
@@ -456,7 +456,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.style = ttk.Style()
         try:
             self.style.theme_use('clam') # Use 'clam' theme for better grid line visibility
-        except:
+        except tk.TclError:
             pass
             
         self.style.configure(".", font=('Malgun Gothic', 11))
@@ -476,7 +476,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
              # Fallback/Modern check for Windows
              try:
                  self.theme_bg = self.style.lookup('TFrame', 'background')
-             except:
+             except tk.TclError:
                  self.theme_bg = '#f0f0f0' # Standard Windows gray
         
         # --- 앱 탭별/위젯별 모던 파스텔 아기자기 공통 스타일 정의 ---
@@ -1113,7 +1113,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             return ""
         try:
             return pd.to_datetime(val).strftime(format_str)
-        except:
+        except (ValueError, TypeError, OverflowError):
             return str(val)
 
     def clean_nan(self, *args, **kwargs):
@@ -1296,7 +1296,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     init_tab = tabs[saved_index]
         try:
             self.notebook.select(init_tab)
-        except:
+        except tk.TclError:
             self.notebook.select(self.tab_daily_usage)
         
         # Initial view update (Move here to ensure all tabs are ready before refresh)
@@ -1677,7 +1677,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     processed_times.add(f"{start}~익일{end}")
                 else:
                     processed_times.add(str(t).strip())
-            except:
+            except (ValueError, TypeError):
                 processed_times.add(str(t).strip())
 
         def time_sort_key(t):
@@ -1750,7 +1750,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         def _f(val):
             try: return float(str(val).replace(',', '') or 0)
-            except: return 0.0
+            except (ValueError, TypeError): return 0.0
 
         for item in self.worker_summary_tree.get_children():
             tags = self.worker_summary_tree.item(item, 'tags')
@@ -1797,7 +1797,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         try:
             tab_idx = [self.notebook.tab(i, 'text') for i in range(self.notebook.index('end'))].index('공사실행예산서')
             self.notebook.select(tab_idx)
-        except:
+        except (ValueError, TypeError):
             pass
 
         messagebox.showinfo("적용 완료",
@@ -2429,7 +2429,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                                             elif item_name == 'Se-175' and str(v.get('unit')) == '식':
                                                 v['unit'] = '일'; v['price'] = 35714; v['qty'] = ''
                         widget.set_data(loaded_data)
-                    except:
+                    except (KeyError, TypeError, ValueError, AttributeError):
                         widget.reset()
                 else:
                     widget.reset()
@@ -2832,7 +2832,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                         sash_pos = 500
                         ratio = (sash_pos / pane_height * 100) if pane_height > 0 else 0
                         resolution_text = f"창: {window_width}x{window_height} | 화면: {screen_width}x{screen_height} | 패널: {pane_width}x{pane_height} | 경계: {ratio:.1f}%"
-                    except:
+                    except tk.TclError:
                         resolution_text = f"창: {window_width}x{window_height} | 화면: {screen_width}x{screen_height} | 패널: {pane_width}x{pane_height}"
                 else:
                     resolution_text = f"창: {window_width}x{window_height} | 화면: {screen_width}x{screen_height}"
@@ -3080,7 +3080,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # Update the fee field with commas
             self.ent_daily_test_fee.delete(0, tk.END)
             self.ent_daily_test_fee.insert(0, f"{calc_fee:,.0f}")
-        except:
+        except (ValueError, TypeError, tk.TclError):
             pass
 
     def _add_single_usage_record_logic(self, mat_id, date_val, site, auto_save=True, prepare_only=False):
