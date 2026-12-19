@@ -59,7 +59,7 @@ def _shared_dir_candidates(custom_dir):
             if os.path.exists(f"{orig_drive}\\"):
                 seen.add(os.path.normcase(norm_custom))
                 yield norm_custom
-        except Exception:
+        except OSError:
             pass
 
     # 2. 회사(F:)와 집(G:)을 최우선 순위로 탐색하되, 활성화된 드라이브 먼저 탐색
@@ -69,7 +69,7 @@ def _shared_dir_candidates(custom_dir):
         try:
             if os.path.exists(f"{d}:\\"):
                 active_drives.append(d)
-        except Exception:
+        except OSError:
             continue
 
     # 활성 드라이브 후보 먼저 산출
@@ -103,7 +103,7 @@ def _find_available_shared_dir(custom_dir, retries=3, delay=0.4):
         try:
             if os.path.isdir(_CACHED_SHARED_DIR):
                 return _CACHED_SHARED_DIR
-        except Exception:
+        except OSError:
             _CACHED_SHARED_DIR = None
             _CACHED_CUSTOM_DIR = None
 
@@ -115,7 +115,7 @@ def _find_available_shared_dir(custom_dir, retries=3, delay=0.4):
                     _CACHED_SHARED_DIR = path
                     _CACHED_CUSTOM_DIR = custom_dir
                     return path
-            except Exception:
+            except OSError:
                 continue
         if attempt < retries:
             time.sleep(delay)
