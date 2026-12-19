@@ -174,6 +174,7 @@ class DailyReportShiftTests(unittest.TestCase):
                 book = openpyxl.load_workbook(output)
                 try:
                     sheet = book.active
+                    self.assertEqual(sheet.title, '중앙지사')
                     self.assertEqual(sheet['B1'].value, '작 업 내 역 서')
                     self.assertIn('월요일', sheet['B3'].value)
                     self.assertEqual([sheet[f'{col}2'].value for col in 'NPR'], ['담 당', '검 토', '승 인'])

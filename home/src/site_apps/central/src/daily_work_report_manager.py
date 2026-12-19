@@ -74,6 +74,11 @@ class DailyWorkReportManager:
 
         wb = openpyxl.load_workbook(self.template_path)
         sheet = wb.active
+        # The shared C 401 template originated from the Lotte site and still
+        # carries that worksheet tab name.  Never expose another site's name
+        # in a Central report.
+        if str(data.get('site', '') or '').strip() == '중앙지사':
+            sheet.title = '중앙지사'
         mapping = custom_mapping if custom_mapping else self.default_mapping
 
         from openpyxl.cell.cell import Cell as RealCell
