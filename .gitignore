@@ -155,6 +155,8 @@ output/
 outputs/
 node_modules/
 rt_film_organizer/
+/.venv-broken-*/
+/branch-switch-backup/
 
 # Temporary generated reports and backups
 home/PAUT_Report_*.xlsx
@@ -169,3 +171,6 @@ home/src/Daily_Economic_Report_*.xlsx
 /home/src/site_apps/central/data/report_issue_history.backup-*.json
 /home/src/site_apps/central/data/.material-save-*.xlsx
 /home/src/site_apps/central/data/*_Conflict_*.xlsx
+
+# Gyeongin runtime backups
+/home/src/site_apps/gyeongin/data/backups/
