@@ -176,8 +176,47 @@ class CentralMaterialManager(MaterialManager):
 
 def main():
     import tkinter as tk
+    from tkinter import messagebox
+
     root = tk.Tk()
+    lease = None
+    if not is_development():
+        try:
+            from site_apps.central.src.data_sync import get_data_dir
+            from site_apps.central.src.operation_lock import OperationLease
+
+            lease = OperationLease(get_data_dir()).acquire()
+        except Exception as error:
+            messagebox.showerror("중앙지사 앱 실행 중단", str(error), parent=root)
+            root.destroy()
+            return
+
     app = CentralMaterialManager(root)
+
+    def refresh_operation_lease():
+        if lease is None:
+            return
+        try:
+            if not lease.refresh():
+                messagebox.showerror(
+                    "공유 실행 잠금 해제",
+                    "공유 실행 잠금을 잃어 데이터 보호를 위해 앱을 종료합니다.",
+                    parent=root,
+                )
+                root.destroy()
+                return
+        except Exception as error:
+            messagebox.showerror(
+                "공유 저장소 연결 오류",
+                f"공유 실행 잠금을 갱신하지 못했습니다.\n{error}",
+                parent=root,
+            )
+            root.destroy()
+            return
+        root.after(60000, refresh_operation_lease)
+
+    if lease is not None:
+        root.after(60000, refresh_operation_lease)
     try:
         root.mainloop()
     except KeyboardInterrupt:
@@ -185,6 +224,9 @@ def main():
             root.destroy()
         except Exception:
             pass
+    finally:
+        if lease is not None:
+            lease.release()
 
 if __name__ == '__main__':
     main()
