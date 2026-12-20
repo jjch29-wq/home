@@ -170,8 +170,19 @@ def fetch_records_from_web_app(web_app_url: str) -> Tuple[List[str], List[Dict[s
         headers={"User-Agent": "Central-Office-PC/1.0"}
     )
 
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    last_err = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except (TimeoutError, OSError) as err:
+            last_err = err
+            if attempt == 0 and "timed out" in str(err).lower():
+                continue
+            raise
+    else:
+        raise last_err
 
     if data.get("status") != "success":
         raise RuntimeError(f"클라우드 API 반환 오류: {data.get('detail', 'Unknown error')}")
@@ -407,7 +418,7 @@ def push_record_to_web_app(
                 target_url,
                 json=payload,
                 headers={"User-Agent": "Central-Office-PC/1.0"},
-                timeout=15,
+                timeout=40,
                 allow_redirects=True
             )
             data = resp.json()
@@ -421,7 +432,7 @@ def push_record_to_web_app(
                 headers={"User-Agent": "Central-Office-PC/1.0", "Content-Type": "application/json"},
                 method="POST"
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=40) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
         logger.info(f"중앙지사 구글 시트 Push 성공 ({action}): {data.get('message', '')}")
         return data
@@ -1241,7 +1252,7 @@ def push_work_log_to_web_app(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=40) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
     try:
         return json.loads(raw)

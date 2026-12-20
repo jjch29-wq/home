@@ -2245,6 +2245,28 @@ class MonthlyReportSectionsMixin:
                     f'  쪽  번 호 :      {number}     of     {len(group)}'
                 )
 
+    def _lower_photo_page_titles(self, ws, extra_height=18.0):
+        """Lower '1. 사진대지' on every 7.0 page to match 3.0 header-to-title spacing."""
+        from copy import copy
+
+        default = float(ws.sheet_format.defaultRowHeight or 15)
+        adjusted = 0
+        for row in range(1, ws.max_row + 1):
+            cells = [cell for cell in ws[row] if cell.value is not None]
+            if not any(''.join(str(cell.value).split()) == '1.사진대지'
+                       for cell in cells):
+                continue
+            caption = ws.row_dimensions[row]
+            current = float(caption.height if caption.height is not None else default)
+            caption.height = current + float(extra_height)
+            caption.hidden = False
+            for cell in cells:
+                alignment = copy(cell.alignment)
+                alignment.vertical = 'bottom'
+                cell.alignment = alignment
+            adjusted += 1
+        return adjusted
+
     def _space_photo_page_caption(self, ws, gap=5.0):
         """Separate the photo caption from the report frame using its spacer."""
         from copy import copy

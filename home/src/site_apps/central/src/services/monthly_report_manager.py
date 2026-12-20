@@ -21,7 +21,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
     # Worksheet row-height points, including the common document header.
     # The cumulative continuation pages need headroom for Excel's print fit.
     NDT_PAGE_HEIGHT = 990.0
-    CUMULATIVE_NDT_PAGE_HEIGHT = 940.0
+    CUMULATIVE_NDT_PAGE_HEIGHT = 1005.0
     WELDER_NAMES = {
         'W-2024-A-03': '김진철',
         'W-2026-A-03': '김충환',
@@ -423,8 +423,19 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 sub_qty = 0.0
                 sub_re = 0.0
 
-                # 업체명 기준으로 1차 정렬
-                sorted_groups = sorted(ndt_groups[method].items(), key=lambda x: str(x[0][0]))
+                # 업체명 기준으로 1차 정렬, 같은 업체 내 주간 → 야간 순으로 2차 정렬
+                def _shift_order(shift_val):
+                    text = str(shift_val or '').strip()
+                    if text == '주간':
+                        return 0
+                    if text == '야간':
+                        return 1
+                    return 2
+
+                sorted_groups = sorted(
+                    ndt_groups[method].items(),
+                    key=lambda x: (str(x[0][0]), _shift_order(x[0][5])),
+                )
 
                 for k, v in sorted_groups:
                     comp = k[0]
@@ -545,6 +556,8 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 tot_v = ori_v + re_v
 
                 def _fmt(v):
+                    if method in ('PAUT', 'MT', 'PT'):
+                        return f"{v:.4f}"
                     return f"{v:.4f}" if v % 1 != 0 else str(int(v))
 
                 _write_safe(current_row, 17, _fmt(ori_v) if ori_v > 0 else '')
@@ -716,44 +729,35 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             if total_qty > 0:
                 from openpyxl.styles import Alignment as _Align
                 shrink_align = _Align(horizontal='center', vertical='center', shrink_to_fit=True)
+
+                def _fmt_total(v):
+                    if method in ('PAUT', 'MT', 'PT'):
+                        return f"{v:.4f}"
+                    return f"{v:.4f}" if v % 1 != 0 else str(int(v))
+
                 if method == 'PAUT':
                     safe_merge(total_row, 20, total_row, 21)
-                    _write_safe(total_row, 17, f"{total_ori:.4f}" if total_ori % 1 != 0 else str(int(total_ori)))
+                    _write_safe(total_row, 17, _fmt_total(total_ori))
                     ws.cell(row=total_row, column=17).alignment = shrink_align
                     if total_re > 0:
-                        _write_safe(total_row, 18, f"{total_re:.4f}" if total_re % 1 != 0 else str(int(total_re)))
+                        _write_safe(total_row, 18, _fmt_total(total_re))
                         ws.cell(row=total_row, column=18).alignment = shrink_align
-                    _write_safe(total_row, 20, f"{total_qty:.4f}" if total_qty % 1 != 0 else str(int(total_qty)))
+                    _write_safe(total_row, 20, _fmt_total(total_qty))
                     ws.cell(row=total_row, column=20).alignment = shrink_align
                 else:
-                    _write_safe(total_row, 17, f"{total_ori:.4f}" if total_ori % 1 != 0 else str(int(total_ori)))
+                    _write_safe(total_row, 17, _fmt_total(total_ori))
                     ws.cell(row=total_row, column=17).alignment = shrink_align
                     safe_merge(total_row, 18, total_row, 19)
                     if total_re > 0:
-                        _write_safe(
-                            total_row,
-                            18,
-                            f"{total_re:.4f}"
-                            if total_re % 1 != 0 else str(int(total_re)),
-                        )
+                        _write_safe(total_row, 18, _fmt_total(total_re))
                         ws.cell(row=total_row, column=18).alignment = shrink_align
                     safe_merge(total_row, 20, total_row, 21)
-                    _write_safe(
-                        total_row,
-                        20,
-                        f"{total_qty:.4f}"
-                        if total_qty % 1 != 0 else str(int(total_qty)),
-                    )
+                    _write_safe(total_row, 20, _fmt_total(total_qty))
                     ws.cell(row=total_row, column=20).alignment = shrink_align
                     if is_detail:
                         safe_merge(total_row, 18, total_row, 19)
                         if total_re > 0:
-                            _write_safe(
-                                total_row,
-                                18,
-                                f"{total_re:.4f}"
-                                if total_re % 1 != 0 else str(int(total_re)),
-                            )
+                            _write_safe(total_row, 18, _fmt_total(total_re))
                             ws.cell(row=total_row, column=18).alignment = shrink_align
 
             # When either a 1.2 summary table or a 2.x detail table overflows,
@@ -1121,6 +1125,12 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         def apply_outer_borders(start_r, end_r):
             # Preserve all internal thin lines and replace only the four
             # perimeter edges with one consistent medium outline.
+            right_anchors = {}
+            for merged in ws.merged_cells.ranges:
+                if merged.min_col <= 23 <= merged.max_col:
+                    for mr in range(max(start_r, merged.min_row), min(end_r, merged.max_row) + 1):
+                        right_anchors[mr] = (merged.min_row, merged.min_col)
+
             for r in range(start_r, end_r + 1):
                 lc = ws.cell(row=r, column=2)
                 left_border = copy.copy(lc.border)
@@ -1131,11 +1141,13 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 right_border = copy.copy(rc.border)
                 right_border.right = copy.copy(medium)
                 rc.border = right_border
-                # V:W is merged for the remarks column.  Excel persists the
-                # perimeter from the merged range's anchor (V), so styling W
-                # alone reverts to a thin right edge after save/reload.
+                # Remarks columns are merged horizontally (U:W in 1.1 summary,
+                # V:W in 1.2+ detail tables).  Excel and _repair_merged_right_borders
+                # persist the perimeter from the merged range's actual anchor cell,
+                # so styling W alone (or a hardcoded column) reverts to thin.
                 if type(rc).__name__ == 'MergedCell':
-                    anchor = ws.cell(row=r, column=22)
+                    anchor_row, anchor_col = right_anchors.get(r, (r, 22))
+                    anchor = ws.cell(row=anchor_row, column=anchor_col)
                     anchor_border = copy.copy(anchor.border)
                     anchor_border.right = copy.copy(medium)
                     anchor.border = anchor_border
@@ -1337,6 +1349,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._complete_ndt_quantity_totals(ws)
         self._annotate_ndt_overruns(ws)
         self._layout_ndt_pages(ws, capacity_points=self.CUMULATIVE_NDT_PAGE_HEIGHT)
+        self._align_ndt_subsection_captions(ws)
         # Build photo pages only after every dynamic 3.0 row operation. Images
         # are drawing anchors rather than cells; creating them earlier makes
         # later row deletion/insertion detach them from their page headers.
@@ -1351,6 +1364,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._normalize_report_header_top_borders(ws)
         self._fill_repeated_header_document_numbers(ws, doc_num)
 
+        self._lower_photo_page_titles(ws, extra_height=18.0)
         self._fit_photo_page_trailing_rows(ws)
         self._trim_print_area_after_last_process_photo(ws)
         self._space_photo_page_caption(ws)

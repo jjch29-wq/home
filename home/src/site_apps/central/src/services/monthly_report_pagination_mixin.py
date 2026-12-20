@@ -909,6 +909,12 @@ class MonthlyReportPaginationMixin:
         table_insert_row = spacer_row + 1
         inserted_rows = len(source_rows) + 1
         self._insert_rows_safely(ws, spacer_row, inserted_rows)
+        # The 7th row of the copied document header (insert_row + 6) already
+        # provides the exact top gap used above 1.0 on page 1; collapse the
+        # duplicate spacer row to minimal non-zero height so every 3.0
+        # continuation title aligns at the same vertical position as page 1
+        # while keeping height sums consistent across openpyxl/Excel.
+        ws.row_dimensions[spacer_row].height = 0.1
 
         # Keep images below the repeated document header aligned with the rows
         # moved by the spacer plus three-row subsection/table-header insertion.
@@ -1190,6 +1196,38 @@ class MonthlyReportPaginationMixin:
                 )
                 return spacer_row
         return None
+
+    def _align_ndt_subsection_captions(self, ws):
+        """Top-align 3.0 subsection captions so text clears the thick table top border."""
+        import copy
+        from openpyxl.styles import Alignment
+
+        max_col = min(ws.max_column, 23)
+        start_row = None
+        end_row = ws.max_row
+        for r in range(1, ws.max_row + 1):
+            compact = ''.join(
+                str(ws.cell(r, c).value or '') for c in range(1, max_col + 1)
+            ).replace(' ', '')
+            if start_row is None and '3.0비파괴검사현황' in compact:
+                start_row = r
+            elif start_row is not None and '4.0용접결함' in compact:
+                end_row = r - 1
+                break
+        if start_row is None:
+            return
+
+        caption_pattern = re.compile(r'^\s*(?:1\.1\b|1\.2\.\d+|2\.\d+)')
+        for r in range(start_row, end_row + 1):
+            for c in range(1, min(max_col, 8) + 1):
+                cell = ws.cell(r, c)
+                val = str(cell.value or '')
+                if not val.strip() or not caption_pattern.match(val):
+                    continue
+                align = copy.copy(cell.alignment) if cell.alignment else Alignment()
+                align.vertical = 'top'
+                cell.alignment = align
+                break
 
     def _compact_ndt_summary_page(self, ws):
         """Reclaim blank summary spacing before creating continuation pages."""

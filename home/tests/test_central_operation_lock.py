@@ -36,3 +36,15 @@ def test_refresh_extends_live_lease(tmp_path):
     with pytest.raises(OperationLockedError):
         OperationLease(tmp_path, stale_seconds=10, clock=lambda: now[0]).acquire()
     lease.release()
+
+
+def test_dead_same_host_pid_lease_is_replaced(tmp_path):
+    first = OperationLease(tmp_path, stale_seconds=600, clock=lambda: 100).acquire()
+    payload = json.loads(first.path.read_text(encoding="utf-8"))
+    payload["pid"] = 99999999  # Non-existent PID on same host
+    first.path.write_text(json.dumps(payload), encoding="utf-8")
+
+    second = OperationLease(tmp_path, stale_seconds=600, clock=lambda: 101).acquire()
+    assert second.acquired
+    second.release()
+    assert not second.path.exists()

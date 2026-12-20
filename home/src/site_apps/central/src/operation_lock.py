@@ -1,6 +1,7 @@
 """Best-effort cross-PC lease for Central production storage."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import socket
@@ -14,6 +15,39 @@ from .runtime_config import replace_runtime_file
 
 LOCK_FILENAME = ".central_operation.lock"
 DEFAULT_STALE_SECONDS = 10 * 60
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+
+
+def _is_process_alive(pid) -> bool:
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid_int <= 0:
+        return False
+    if os.name == "nt":
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
+        if not handle:
+            # ERROR_ACCESS_DENIED (5) means process exists under another privilege level
+            return ctypes.get_last_error() == 5 or kernel32.GetLastError() == 5
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == _STILL_ACTIVE
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 class OperationLockedError(RuntimeError):
@@ -83,7 +117,12 @@ class OperationLease:
                 age = self.clock() - float(updated_at)
             except (TypeError, ValueError):
                 age = self.stale_seconds + 1
-            if age <= self.stale_seconds:
+            same_host_dead = (
+                existing.get("hostname") == self.hostname
+                and existing.get("pid") is not None
+                and not _is_process_alive(existing.get("pid"))
+            )
+            if age <= self.stale_seconds and not same_host_dead:
                 owner = existing.get("hostname") or "다른 PC"
                 raise OperationLockedError(
                     f"{owner}에서 중앙지사 앱을 사용 중입니다. "
