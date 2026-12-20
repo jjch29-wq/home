@@ -1193,6 +1193,16 @@ class ReportPaddingTest(unittest.TestCase):
                 (str(ws.cell(r06r_row, 17).value or ''), str(ws.cell(r06r_row, 18).value or ''), str(ws.cell(r06r_row, 20).value or '')),
                 ('', '2', '2'),
             )
+            for section_key in ('paut_1', 'mt_1', 'rt_1', 'pt_1'):
+                header_row = manager.table_markers[section_key]
+                total_row = next(
+                    row for row in range(header_row, header_row + 40)
+                    if 'TOTAL' in str(ws.cell(row, 2).value or '').upper()
+                )
+                self.assertEqual(ws.cell(total_row - 1, 2).border.bottom.style, 'thin')
+                self.assertEqual(ws.cell(total_row, 2).border.left.style, 'medium')
+                self.assertEqual(ws.cell(total_row, 2).border.bottom.style, 'medium')
+                self.assertEqual(ws.cell(total_row, 23).border.right.style, 'medium')
 
 if __name__ == '__main__':
     unittest.main()

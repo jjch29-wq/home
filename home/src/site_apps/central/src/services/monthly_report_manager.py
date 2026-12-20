@@ -1131,6 +1131,14 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 right_border = copy.copy(rc.border)
                 right_border.right = copy.copy(medium)
                 rc.border = right_border
+                # V:W is merged for the remarks column.  Excel persists the
+                # perimeter from the merged range's anchor (V), so styling W
+                # alone reverts to a thin right edge after save/reload.
+                if type(rc).__name__ == 'MergedCell':
+                    anchor = ws.cell(row=r, column=22)
+                    anchor_border = copy.copy(anchor.border)
+                    anchor_border.right = copy.copy(medium)
+                    anchor.border = anchor_border
 
             for c in range(2, 24):
                 tc = ws.cell(row=start_r, column=c)
@@ -1163,7 +1171,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                     if 'TOTAL' in val or '계' == val or e_row > s_row + 200:
                         break
                     e_row += 1
-                apply_outer_borders(s_row, e_row - 1)
+                # TOTAL belongs to the same table perimeter.  Ending the
+                # outline one row early creates a doubled heavy separator
+                # against TOTAL's own top border in Excel and PDF output.
+                apply_outer_borders(s_row, e_row)
 
         # 문자열 치환 (문서번호, 연월, 날짜, 지사명 등)
         y, m = target_ym.split('-')
