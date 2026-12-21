@@ -430,6 +430,13 @@ class ReportExtractionMixin:
                     self.gapji_item.set(new_item)
                     self.save_settings()
 
+            # The selected cover material is the primary acceptance criterion.
+            # Keep criteria 2+ intact because they may describe a weld or a
+            # second base material, but never leave criterion 1 on the
+            # previously selected material.
+            if getattr(self, 'pmi_chem_specs', None):
+                self.apply_current_to_spec(1)
+
     def _get_pmi_spec_item_title(self, slot_idx, mat_txt="", spec_txt=""):
         """기준 슬롯(1, 2, 3)의 재질 및 규격에 대응하는 품명(Item Name)을 도출"""
         mat_clean = mat_txt.strip()
@@ -722,8 +729,6 @@ class ReportExtractionMixin:
         idx = slot_idx - 1
         if idx < len(self.pmi_chem_specs):
             spec_text = spec["specs"][0]
-            if cur_item and cur_item not in spec_text.upper():
-                spec_text = f"{spec['name']} ({cur_item}): " + spec_text.split(":", 1)[-1].strip()
             self.pmi_chem_specs[idx].set(spec_text)
 
         mat_var = getattr(self, f'pmi_spec{slot_idx}_mat', None)
@@ -1277,7 +1282,8 @@ class ReportExtractionMixin:
             for idx in range(5):
                 val = chosen[idx] if idx < len(chosen) else "-"
                 self.pmi_chem_elements[idx].set(val)
-                
+
+            self.populate_preview(self.extracted_data, switch_tab=False, mode="PMI")
             self.save_settings()
             self.log(f"✅ PMI 출력 원소 설정 완료: {', '.join(chosen)}")
             dialog.destroy()

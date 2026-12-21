@@ -3916,6 +3916,17 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             ],
             "limits": {"Mn": (0.50, 1.60), "Si": (0.10, 0.55)}
         },
+        "SM355A": {
+            "name": "SM355A",
+            "title": "KS D 3515 SM355A",
+            "elements": ["Mn", "-", "-", "-", "-"],
+            "specs": [
+                "SM355A: Mn:0.90 ~ 1.50%"
+            ],
+            # Central-branch XRF alloy-verification acceptance range.
+            # The report writer adds the common measurement tolerance (±10%).
+            "limits": {"Mn": (0.90, 1.50)}
+        },
         "SN355": {
             "name": "SN355",
             "title": "KS D 3866 SN355 (건축구조용 H형강)",
@@ -4096,7 +4107,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         "INCONEL": "INCONEL 625", "INCONEL625": "INCONEL 625",
         "A992": "ASTM A992", "WBEAM": "ASTM A992", "HBEAM": "ASTM A992", "BEAM": "ASTM A992", "COLUMN": "ASTM A992", "GIRDER": "ASTM A992",
         "A572": "ASTM A572 Gr.50", "A572GR50": "ASTM A572 Gr.50", "GR50": "ASTM A572 Gr.50",
-        "SM355": "SM355 (SM490)", "SM490": "SM355 (SM490)", "SM355A": "SM355 (SM490)", "SM355B": "SM355 (SM490)",
+        "SM355": "SM355 (SM490)", "SM490": "SM355 (SM490)", "SM355B": "SM355 (SM490)",
         "SN355": "SN355", "SN490": "SN355", "SHN355": "SN355",
         "A36": "ASTM A36",
         "SS275": "SS275 (SS400)", "SS400": "SS275 (SS400)",
@@ -4127,7 +4138,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         # 용접봉 (WELD)
         "ER316L (용접봉)", "ER308L (용접봉)", "ER309L (이재질)", "ER2209", "ER70S-6", "ERNiCrMo-3",
         # 구조용강 (BEAM)
-        "ASTM A992", "ASTM A572 Gr.50", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"
+        "ASTM A992", "ASTM A572 Gr.50", "SM355A", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"
     ]
     PMI_SPEC1_OPTIONS = PMI_COMMON_SPEC_OPTIONS
     PMI_SPEC2_OPTIONS = PMI_COMMON_SPEC_OPTIONS
@@ -4169,7 +4180,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         },
         "BEAM/COLUMN": {
             "default_material": "ASTM A992",
-            "materials": ["ASTM A992", "ASTM A572 Gr.50", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"]
+            "materials": ["ASTM A992", "ASTM A572 Gr.50", "SM355A", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"]
         }
     }
 
