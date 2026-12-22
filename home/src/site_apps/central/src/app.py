@@ -2257,14 +2257,20 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     if equip_name and equip_name.lower() != 'nan':
                         mat_name = f"[장비] {equip_name}"
                 
-                loc_type = str(row.get('구분', '')).strip()
-                if not loc_type or loc_type.lower() == 'nan':
-                    site = str(row.get('Site', '')).strip()
-                    item = str(row.get('검사품명', '')).strip().upper()
-                    if '관리소' in site or '관리소' in item or 'STATION' in item or 'V/S' in item or 'B/V' in item:
-                        loc_type = '플랜트(관리소)'
-                    else:
-                        loc_type = '열배관'
+                is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+                if is_smb:
+                    loc_type = str(row.get('업체명', '') or row.get('Company', '')).strip()
+                    if loc_type.lower() == 'nan':
+                        loc_type = ''
+                else:
+                    loc_type = str(row.get('구분', '')).strip()
+                    if not loc_type or loc_type.lower() == 'nan':
+                        site = str(row.get('Site', '')).strip()
+                        item = str(row.get('검사품명', '')).strip().upper()
+                        if '관리소' in site or '관리소' in item or 'STATION' in item or 'V/S' in item or 'B/V' in item:
+                            loc_type = '플랜트(관리소)'
+                        else:
+                            loc_type = '열배관'
                 
                 values = (
                     idx,

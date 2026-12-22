@@ -19,6 +19,7 @@ from site_apps.central.src.views.components import *
 
 def setup_daily_usage_query_tab_impl(self):
     """Setup the daily usage query tab"""
+    is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
     display_frame = ttk.Frame(self.tab_daily_usage_query)
     display_frame.pack(fill="both", expand=True, padx=5, pady=5)
 
@@ -207,13 +208,7 @@ def setup_daily_usage_query_tab_impl(self):
     self.daily_usage_tree.bind('<<TreeviewSelect>>', update_bulk_date_count, add='+')
 
     # Define display columns - 목적에 최적화된 추천 기본 컬럼 (원가 세부항목 대신 단가·검사금액으로 통합)
-    visible_defaults = (
-        ['날짜', '메모', '업체명', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '출장비',
-         '작업자', '작업시간', 'OT금액', '장비명', '비고']
-        if is_smb_history else
-        ['날짜', '메모', '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비',
-         '작업자', '작업시간', 'OT금액', '장비명', '업체명', '비고']
-    )
+    visible_defaults = ['날짜', '메모', '업체명' if is_smb else '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '작업자', '작업시간', 'OT금액', '장비명', '비고']
     self.daily_usage_tree['displaycolumns'] = visible_defaults
 
     # [NEW NDT COLUMNS] Add dynamically
@@ -252,9 +247,12 @@ def setup_daily_usage_query_tab_impl(self):
     }
 
     for col in columns:
-        disp_title = "자재명" if col == "품목명" else ("검사금액" if col == "검사비" else col)
-        if is_smb_history and col == '업체명':
-            disp_title = '시공사'
+        disp_title = (
+            "시공사" if is_smb and col == "업체명"
+            else "자재명" if col == "품목명"
+            else "검사금액" if col == "검사비"
+            else col
+        )
         self.daily_usage_tree.heading(col, text=disp_title, command=lambda c=col: self.treeview_sort_column(self.daily_usage_tree, c, False))
         width = col_widths.get(col, 100)
         anchor = 'e' if col in ('수량', '단가', '검사비', 'OT금액', '출장비', '일식') else 'center'
@@ -1883,7 +1881,8 @@ def show_column_visibility_dialog_impl(self, tree=None):
 
     # [FIX] Use stored manual preferences instead of current filtered displaycolumns
     # so that hidden-by-data columns still appear checked if user wants them.
-    preferred_defaults = ['날짜', '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '작업자', '작업시간', 'OT금액', '장비명', '업체명', '비고']
+    is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+    preferred_defaults = ['날짜', '업체명' if is_smb else '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '작업자', '작업시간', 'OT금액', '장비명', '비고']
     if tree == self.daily_usage_tree:
         active_cols = getattr(self, 'manual_visible_cols', [])
         if not active_cols:
@@ -1906,7 +1905,7 @@ def show_column_visibility_dialog_impl(self, tree=None):
 
         # Reconstruct final display based on user result + mandatory ones
         mandatory_lookup = {
-            self.daily_usage_tree: ['날짜', '구분', '검사방법', '품목명', '수량', '작업자'],
+            self.daily_usage_tree: ['날짜', '업체명' if is_smb else '구분', '검사방법', '품목명', '수량', '작업자'],
             self.inout_tree: ['날짜', '구분', '품목명', '장비명']
         }
 

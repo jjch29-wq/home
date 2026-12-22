@@ -136,6 +136,12 @@ class ClientContractTab(ttk.Frame):
         ttk.Button(ctr_btns, text="+ 계약 추가", command=self._add_contract, style="Primary.TButton").pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="✏️ 계약·단가표 편집", command=self._edit_selected_contract).pack(side="left", padx=2)
         ttk.Button(ctr_btns, text="🗑️ 삭제", command=self._delete_selected_contract, style="Danger.TButton").pack(side="left", padx=2)
+        ttk.Button(
+            ctr_btns,
+            text="전체 계약 보기",
+            command=self._show_all_contracts,
+            style="Secondary.TButton",
+        ).pack(side="left", padx=(10, 2))
         ttk.Button(ctr_btns, text="📄 기성·청구서 발행", command=self._export_selected_contract_billing, style="Success.TButton").pack(side="right", padx=2)
 
         k_cols = ("contract_name", "contract_type", "period", "budget", "rate_cnt")
@@ -243,6 +249,16 @@ class ClientContractTab(ttk.Frame):
 
     def _on_client_select(self, _event=None):
         if self._selected_client_id() and hasattr(self, "design_tree"):
+            self._show_formal_contracts()
+        self._refresh_contracts_and_templates()
+
+    def _show_all_contracts(self):
+        """Clear the client filter and restore the complete contract list."""
+        selected_clients = self.client_tree.selection()
+        if selected_clients:
+            self.client_tree.selection_remove(*selected_clients)
+        self.client_tree.focus("")
+        if hasattr(self, "design_tree"):
             self._show_formal_contracts()
         self._refresh_contracts_and_templates()
 

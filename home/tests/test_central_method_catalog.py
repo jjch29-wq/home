@@ -19,6 +19,8 @@ class MethodCatalogTests(unittest.TestCase):
             (7, 'Black Light', 'UV LED', '계측장비'),
             (8, '확인 필요', '모델X', ''),
             (9, '초음파 탐상기', 'Sitescan', 'UT장비'),
+            (10, '합금분석기', 'XL2 100G', 'PMI장비'),
+            (11, 'PMI 시험편', '1¼CR½MO', 'PMI자재'),
         ]
         app = SimpleNamespace(cb_daily_test_method=Field('MT'), cb_daily_material=Field(''),
                               equipments=[], aux_equipments=[])
@@ -60,6 +62,17 @@ class MethodCatalogTests(unittest.TestCase):
         self.assertEqual(classify('UT PROBE', 'UT자재'), ({'UT'}, 'aux'))
         self.assertEqual(classify('TEST BLOCK', 'UT자재'), ({'UT', 'PAUT'}, 'aux'))
         self.assertEqual(classify('Survey Meter', '안전장비'), ({'RT'}, 'aux'))
+        self.assertEqual(classify('합금분석기 XL2 100G', 'PMI장비'), ({'PMI'}, 'main'))
+        self.assertEqual(classify('합금분석기(X-ray) XL2 100G', 'RT장비'), ({'PMI'}, 'main'))
+        self.assertEqual(classify('PMI 시험편 1¼CR½MO', 'PMI자재'), ({'PMI'}, 'aux'))
+
+    def test_pmi_equipment_is_available_as_main_and_coupon_as_aux(self):
+        app = self.app()
+        app.cb_daily_test_method.set('PMI')
+        main, _ = equipment_catalog(app, 'main')
+        aux, _ = equipment_catalog(app, 'aux')
+        self.assertTrue(any('XL2 100G' in item for item in main))
+        self.assertTrue(any('PMI 시험편' in item for item in aux))
 
 
 if __name__ == '__main__':

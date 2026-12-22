@@ -17,6 +17,15 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+
+def _list_selection_value(values, multiple=False):
+    """Return a stable, duplicate-free value for a list-management selection."""
+    selected = [str(value).strip() for value in values if str(value).strip()]
+    if not selected:
+        return ''
+    return ', '.join(dict.fromkeys(selected)) if multiple else selected[0]
+
+
 class AppDialogsMixin:
     """중앙지사 메인 앱 주요 팝업 및 상세 관리 다이얼로그 Mixin"""
     def open_edit_material_dialog(self):
@@ -698,10 +707,22 @@ class AppDialogsMixin:
         scrollbar = ttk.Scrollbar(frame)
         scrollbar.pack(side='right', fill='y')
         
-        listbox = tk.Listbox(frame, font=('Arial', 10))
+        multi_test_items = config_key == 'test_items' and target_cb is not None
+        listbox = tk.Listbox(
+            frame,
+            font=('Arial', 10),
+            selectmode=tk.EXTENDED if multi_test_items else tk.BROWSE,
+        )
         listbox.pack(fill='both', expand=True, side='left')
         listbox.config(yscrollcommand=scrollbar.set)
         scrollbar.config(command=listbox.yview)
+
+        if multi_test_items:
+            ttk.Label(
+                search_f,
+                text='Ctrl/Shift로 여러 품명 선택',
+                foreground='#1D4ED8',
+            ).pack(side='right', padx=(8, 2))
         
         def refresh_list(*args):
             query = search_var.get().strip().lower()
@@ -719,7 +740,8 @@ class AppDialogsMixin:
         def select_and_close():
             sel = listbox.curselection()
             if not sel: return
-            val = listbox.get(sel[0])
+            values = [listbox.get(index) for index in sel]
+            val = _list_selection_value(values, multiple=multi_test_items)
             if target_cb:
                 # [FIX] Support both Entry and Combobox widgets
                 if hasattr(target_cb, 'set'):

@@ -32,6 +32,8 @@ def classify(label, category=''):
         return {'RT'}, 'aux'
     if has(r'SCANNER|스캐너|COBRA|MICROBE|BTG006'):
         return {'PAUT'}, 'aux'
+    if has(r'PMI.*시험편|시험편.*PMI|ALLOY.*(?:REFERENCE|STANDARD)|(?:REFERENCE|STANDARD).*ALLOY'):
+        return {'PMI'}, 'aux'
     if has(r'PROBE|프로브|탐촉자|WEDGE|웨지|시험편|TEST.?BLOCK|리프팅|LIFTING|팔각|게이지'):
         if cat.startswith('MT') or has(r'자분|팔각|리프팅|LIFTING'):
             return {'MT'}, 'aux'
@@ -48,11 +50,15 @@ def classify(label, category=''):
         return {'PAUT'}, 'main'
     if has(r'YOKE|요크|MY-?2|AC POWER SUPPLY') or cat == 'MT장비':
         return {'MT'}, 'main'
+    # Handheld alloy analyzers use X-rays, but operationally belong to PMI.
+    # Check them before the generic X-ray/RT rule.
+    if has(r'\bPMI\b|\bXRF\b|합금\s*분석기|XLI\s*818|XL2\s*100G|NITON|VANTA'):
+        return {'PMI'}, 'main'
     if has(r'SE-?75|IR-?192|X.?RAY|방사선.*장치|방사선투과검사장비'):
         return {'RT'}, 'main'
     if has(r'SITESCAN|MASTERSCAN|초음파.*탐상|두께측정'):
         return {'UT'}, 'main'
-    for method in ('RT', 'MT', 'PT', 'UT'):
+    for method in ('RT', 'MT', 'PT', 'UT', 'PAUT', 'PMI'):
         if cat == method + '장비':
             return {method}, 'main'
         if cat == method + '자재':

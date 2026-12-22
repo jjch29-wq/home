@@ -7,6 +7,18 @@ from site_apps.central.src.services.report_materials import numeric
 from site_apps.central.src.services.ot_calculator import ot_breakdown
 from site_apps.central.src.vehicle_records import format_vehicle_numbers
 
+
+def contractor_price_travel_remark(price, unit='', travel=0):
+    notes = [f'단가 {price:,.0f}원/{unit}' if unit else f'단가 {price:,.0f}원'] if price else []
+    if travel:
+        notes.append(f'출장비 {travel:,.0f}원')
+    return '\n'.join(notes)
+
+
+def requires_multiline_cell(column, line_count, shared, value_count):
+    return (column == 'Q' and line_count > 1) or (not shared and value_count > 1)
+
+
 class DailyWorkReportManager:
     def __init__(self, template_path):
         self.template_path = template_path
@@ -266,10 +278,7 @@ class DailyWorkReportManager:
                         price = numeric(m.get('price'))
                         if amount is not None:
                             amount = numeric(amount) - travel
-                        notes = [f'단가 {price:,.0f}원/{unit}' if unit else f'단가 {price:,.0f}원'] if price else []
-                        if travel:
-                            notes.append(f'출장비 {travel:,.0f}원')
-                        remark = '\n'.join(notes)
+                        remark = contractor_price_travel_remark(price, unit, travel)
                     if unit.upper() == 'M' and m.get('points') and quantity is not None:
                         quantity = f"{m['points']:g} POINT / {quantity:.10g} M"
                     portions.append((m.get('spec', ''), unit, quantity, amount, remark))
@@ -280,7 +289,10 @@ class DailyWorkReportManager:
                     shared = col in 'EHQ' and all(value == values[0] for value in values)
                     if col == 'E' and m_name == 'MT' and data.get('company_is_contractor'):
                         shared = len(values) == 1
-                    multiline = not shared and (len(values) > 1 or (col == 'Q' and line_count > 1))
+                    # A single contractor item can still have a two-line remark
+                    # (base unit price + travel expense). Keep the explicit line
+                    # break instead of shrinking both notes into one tiny line.
+                    multiline = requires_multiline_cell(col, line_count, shared, len(values))
                     if multiline:
                         lines = ['' if v is None else f'{v:,.0f}원' if col == 'N' else str(v)
                                  for v in values]

@@ -1700,7 +1700,7 @@ def setup_daily_usage_tab_impl(self):
     
     self.tv_recent.heading("date", text="날짜")
     self.tv_recent.heading("site", text="현장명")
-    self.tv_recent.heading("loc_type", text="구분")
+    self.tv_recent.heading("loc_type", text="시공사" if is_smb else "구분")
     self.tv_recent.heading("method", text="검사방법")
     self.tv_recent.heading("qty", text="수량")
     self.tv_recent.heading("worker", text="작업자")
@@ -1713,7 +1713,13 @@ def setup_daily_usage_tab_impl(self):
     
     self.tv_recent.column("date", width=85, minwidth=80, stretch=False, anchor='center')
     self.tv_recent.column("site", width=80, minwidth=80, stretch=False, anchor='center')
-    self.tv_recent.column("loc_type", width=85, minwidth=80, stretch=False, anchor='center')
+    self.tv_recent.column(
+        "loc_type",
+        width=140 if is_smb else 85,
+        minwidth=100 if is_smb else 80,
+        stretch=False,
+        anchor='center',
+    )
     self.tv_recent.column("method", width=65, minwidth=60, stretch=False, anchor='center')
     self.tv_recent.column("qty", width=60, minwidth=50, stretch=False, anchor='center')
     self.tv_recent.column("worker", width=120, minwidth=80, stretch=False, anchor='center')
@@ -2731,23 +2737,16 @@ def update_daily_usage_view_impl(self):
         all_cols = list(self.daily_usage_tree['columns'])
         
         # [OPTIMIZED] 목적에 맞춘 추천 컬럼 정렬 순서 (원가 세부항목 대신 단가·검사금액으로 통합)
-        smb_history = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
-        preferred_order = (
-            ['날짜', '메모', '업체명', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '출장비',
-             '작업자', '작업시간', 'OT금액', '장비명', '비고']
-            if smb_history else
-            ['날짜', '메모', '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비',
-             '작업자', '작업시간', 'OT금액', '장비명', '업체명', '비고']
-        )
+        is_smb_history = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+        preferred_order = [
+            '날짜', '메모', '업체명' if is_smb_history else '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '작업자', '작업시간', 'OT금액', '장비명', '비고'
+        ]
 
         # manual_set: columns user explicitly selected via column manager
         manual_visible_list = getattr(self, 'manual_visible_cols', [])
-        if smb_history and manual_visible_list:
-            manual_visible_list = ['업체명' if c == '구분' else c for c in manual_visible_list]
-            manual_visible_list = list(dict.fromkeys(manual_visible_list))
-            if '출장비' not in manual_visible_list:
-                insert_at = manual_visible_list.index('검사비') + 1 if '검사비' in manual_visible_list else len(manual_visible_list)
-                manual_visible_list.insert(insert_at, '출장비')
+        if is_smb_history and manual_visible_list:
+            migrated = ['업체명' if column == '구분' else column for column in manual_visible_list]
+            manual_visible_list = list(dict.fromkeys(migrated))
             self.manual_visible_cols = manual_visible_list
         
         # 레거시 노이즈 컬럼 제거 (조건1, 조건2, 보정계수, 제경비, 기술료, 환산물량, 재료비, 인건비 등 세부원가 및 개별OT1~10)

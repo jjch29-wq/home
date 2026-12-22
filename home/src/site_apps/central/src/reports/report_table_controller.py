@@ -16,6 +16,55 @@ from tkinter import ttk, messagebox, filedialog
 logger = logging.getLogger(__name__)
 
 class ReportTableControllerMixin:
+    def _sync_pmi_preview_element_columns(self):
+        """Keep PMI preview element headings and row keys aligned with output settings."""
+        tree = getattr(self, 'preview_tree', None)
+        if tree is None:
+            return []
+        elements = []
+        for variable in getattr(self, 'pmi_chem_elements', ()):
+            element = variable.get().strip()
+            if element and element != '-' and element not in elements:
+                elements.append(element)
+        elements = elements[:5] or ['Ni', 'Cr', 'Mo']
+
+        columns = (
+            'ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.',
+            'Joint No.', 'Location', *elements, 'Result',
+        )
+        existing_widths = {}
+        existing_headings = {}
+        for column in tree['columns']:
+            try:
+                existing_widths[column] = tree.column(column, 'width')
+                existing_headings[column] = tree.heading(column, 'text')
+            except tk.TclError:
+                pass
+        tree['columns'] = columns
+        tree['displaycolumns'] = columns
+        default_widths = {
+            'ST': 40, 'V': 40, 'No': 50, 'Date': 90, 'Report No': 100,
+            'Drawing No.': 400, 'Joint No.': 200, 'Location': 300,
+            'Result': 150,
+        }
+        saved_widths = self.config.get('PMI_COL_WIDTHS', {})
+        for column in columns:
+            heading_text = column if column in elements else existing_headings.get(column, column)
+            tree.heading(
+                column,
+                text=heading_text,
+                anchor='center',
+                command=lambda _c=column: self.sort_by_column(_c, mode='PMI'),
+            )
+            width = saved_widths.get(column, existing_widths.get(column, default_widths.get(column, 60)))
+            tree.column(column, width=width, anchor='center', stretch=False)
+
+        self.column_keys = [
+            '_status', 'selected', 'No', 'Date', 'Report No', 'Dwg',
+            'Joint', 'Loc', *elements, 'Grade',
+        ]
+        return elements
+
     """테이블 데이터 파퓰레이션, 정렬, 컬럼 설정, 일괄 변경 및 저장 컨트롤러 Mixin"""
     def manage_columns(self, mode="PMI"):
         """프로그램의 각 모드별 미리보기 컬럼 보이기/숨기기 관리"""
@@ -610,7 +659,7 @@ class ReportTableControllerMixin:
 
     def populate_preview(self, data_list, switch_tab=True, mode="PMI"):
         """추출된 데이터를 미리보기 표에 채움 (필터 반영 및 그룹 색상 적용)"""
-        if mode == 'PMI':
+        if mode == "PMI" and hasattr(self, 'preview_tree'):
             self._sync_pmi_preview_element_columns()
         if mode == "PAUT":
             from site_apps.central.src.reports.paut_fields import normalize_tcg
@@ -812,7 +861,7 @@ class ReportTableControllerMixin:
                 for k in self.column_keys:
                     if k == "_status": row_vals.append(st_mark)
                     elif k == "selected": row_vals.append(v_mark)
-                    elif k in ["Ni", "Cr", "Mo", "Mn"]:
+                    elif k in self.column_keys[8:-1]:
                         row_vals.append(f"{self.to_float(item.get(k, 0)):.2f}")
                     else:
                         val = str(item.get(k, "")).strip()

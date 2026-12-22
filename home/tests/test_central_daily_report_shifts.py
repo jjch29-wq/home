@@ -15,7 +15,11 @@ sys.path.insert(0, str(ROOT / 'home/src'))
 from site_apps.central.src.services.report_inspection import (
     collect_inspection_details, collect_method_totals, inspection_method_shift,
 )
-from site_apps.central.src.daily_work_report_manager import DailyWorkReportManager
+from site_apps.central.src.daily_work_report_manager import (
+    DailyWorkReportManager,
+    contractor_price_travel_remark,
+    requires_multiline_cell,
+)
 from site_apps.central.src.vehicle_records import format_vehicle_numbers
 
 
@@ -144,6 +148,14 @@ class DailyReportShiftTests(unittest.TestCase):
                 self.assertGreaterEqual(sum(sheet.row_dimensions[r].height for r in range(18, 26)), 53)
             finally:
                 book.close()
+
+    def test_contractor_price_and_travel_remark_uses_two_readable_lines(self):
+        self.assertEqual(
+            contractor_price_travel_remark(12000, 'Point', 300000),
+            '단가 12,000원/Point\n출장비 300,000원',
+        )
+        self.assertTrue(requires_multiline_cell('Q', 2, True, 1))
+        self.assertFalse(requires_multiline_cell('Q', 1, True, 1))
 
     def test_pad_breakdown_renders_in_inspection_details(self):
         pad_details = [

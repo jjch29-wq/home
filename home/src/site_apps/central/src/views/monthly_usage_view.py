@@ -10,6 +10,29 @@ import json
 from tkcalendar import DateEntry
 import traceback
 
+
+def _numeric_value(value):
+    if pd.isna(value) or str(value).strip().lower() in ('', 'nan', 'none'):
+        return 0.0
+    cleaned = re.sub(r'[^0-9.\-]', '', str(value))
+    try:
+        return float(cleaned) if cleaned else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _add_base_unit_amount(frame):
+    """Store quantity × base unit price separately from travel-inclusive fees."""
+    qty_col = '검사량' if '검사량' in frame.columns else 'Usage'
+    if qty_col in frame.columns and '단가' in frame.columns:
+        frame['_기본단가금액'] = frame.apply(
+            lambda row: _numeric_value(row.get(qty_col)) * _numeric_value(row.get('단가')),
+            axis=1,
+        )
+    else:
+        frame['_기본단가금액'] = 0.0
+
+
 def setup_monthly_usage_tab_impl(self):
     """Setup the monthly usage aggregation tab (auto-aggregated from daily usage)"""
     smb_monthly = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
@@ -124,7 +147,7 @@ def setup_monthly_usage_tab_impl(self):
     hsb = ttk.Scrollbar(tree_frame, orient="horizontal")
     
     # Treeview with columns: streamlined, intuitive order: method, material, quantity, unit price, amount, workers, OTs, consumables
-    columns = ('연도', '월', '현장', '검사방법', '품목명', '수량', '단가', '금액', '출장비',
+    columns = ('연도', '월', '현장', '검사방법', '품목명', '수량', '단가', '검사금액', '출장비', '합계금액',
                '작업자', 'OT시간', 'OT금액',
                'OT1', 'OT2', 'OT3', 'OT4', 'OT5', 'OT6', 'OT7', 'OT8', 'OT9', 'OT10', 
                '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계', 
@@ -141,7 +164,7 @@ def setup_monthly_usage_tab_impl(self):
     # Column configuration with intuitive widths
     col_widths = {
         '연도': 65, '월': 50, '현장': 100, '검사방법': 75, '품목명': 160,
-        '수량': 70, '단가': 85, '금액': 95, '출장비': 85,
+        '수량': 70, '단가': 85, '검사금액': 95, '출장비': 95, '합계금액': 100,
         '작업자': 110,
         'OT시간': 75, 'OT금액': 90,
         'OT1': 80, 'OT2': 80, 'OT3': 80, 'OT4': 80, 'OT5': 80,
@@ -205,7 +228,7 @@ def setup_monthly_usage_tab_impl(self):
     
     self.monthly_usage_tree.bind("<Button-1>", lambda e: self.show_worker_popup(e, self.monthly_usage_tree), add="+")
     
-    site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '금액', '출장비', '형광자분', '흑색자분', '백색페인트',
+    site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '검사금액', '출장비', '합계금액', '형광자분', '흑색자분', '백색페인트',
                  '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
     self.site_summary_tree = ttk.Treeview(site_frame, columns=site_cols, show='headings')
     for col in site_cols:
@@ -216,7 +239,7 @@ def setup_monthly_usage_tab_impl(self):
         # Adjust widths based on content
         if col in ['현장', '품목명']: width = 120
         elif col in ['검사방법']: width = 75
-        elif col in ['단가', '금액']: width = 95
+        elif col in ['단가', '검사금액', '출장비', '합계금액']: width = 95
         elif col in ['수량']: width = 70
         else: width = 75
         self.site_summary_tree.column(col, width=width, anchor='center', stretch=False)
@@ -532,7 +555,8 @@ def update_monthly_usage_view_impl(self, force=False):
             p_filters['mat']['values'] = self.cb_filter_material_monthly['values']
     
     # Prepare aggregation dictionary for all numeric fields
-    agg_dict = {'Usage': 'sum'}
+    _add_base_unit_amount(df)
+    agg_dict = {'Usage': 'sum', '_기본단가금액': 'sum'}
     
     # Helper for joining workers - clean internal spaces to avoid "11시간" vs "11 시간" mismatch
     def join_unique_non_empty(series):
@@ -695,7 +719,8 @@ def update_monthly_usage_view_impl(self, force=False):
     total_ot_hours = 0.0
     total_ot_amount = 0.0
     total_test_amount = 0.0
-    unit_prices = set()
+    total_unit_price = 0.0
+    total_base_unit_amount = 0.0
     total_travel_cost = 0.0
     total_meal_cost = 0.0
     total_test_fee = 0.0
@@ -752,7 +777,9 @@ def update_monthly_usage_view_impl(self, force=False):
         ot_hours = entry.get('OT시간', 0.0)
         ot_amount = entry.get('OT금액', 0.0)
         test_amount = entry.get('검사량', 0.0)
-        billed_total = entry.get('검사비', 0.0)
+        test_fee = entry.get('검사비', 0.0)
+        base_unit_amount = entry.get('_기본단가금액', 0.0)
+        unit_price = (base_unit_amount / test_amount) if test_amount > 0 else 0.0
         travel_cost = entry.get('출장비', 0.0)
         meal_cost = entry.get('일식', 0.0)
         # 검사비 is stored as base inspection amount + trip/lump-sum extras.
@@ -792,8 +819,8 @@ def update_monthly_usage_view_impl(self, force=False):
         total_ot_hours += ot_hours
         total_ot_amount += ot_amount
         total_test_amount += test_amount
-        if unit_price > 0:
-            unit_prices.add(round(float(unit_price), 6))
+        total_unit_price += unit_price
+        total_base_unit_amount += base_unit_amount
         total_travel_cost += travel_cost
         total_meal_cost += meal_cost
         total_test_fee += test_fee
@@ -875,6 +902,8 @@ def update_monthly_usage_view_impl(self, force=False):
             mat_name,
             f"{test_amount:.1f}" if test_amount > 0 else '',
             f"{unit_price:,.0f}" if unit_price > 0 else '',
+            f"{base_unit_amount:,.0f}" if base_unit_amount > 0 else '',
+            f"{travel_cost:,.0f}" if travel_cost > 0 else '',
             f"{test_fee:,.0f}" if test_fee > 0 else '',
             f"{travel_cost:,.0f}" if travel_cost > 0 else '',
             worker_str,
@@ -907,9 +936,7 @@ def update_monthly_usage_view_impl(self, force=False):
     # Add total row at the bottom if there's data
     if not grouped.empty:
         total_rtk_sum = total_rtk_center + total_rtk_density + total_rtk_marking + total_rtk_film + total_rtk_handling + total_rtk_customer + total_rtk_other
-        # A unit price is not additive. Show it in the total row only when every
-        # aggregated row has the same rate; mixed contract rates stay blank.
-        overall_unit_price = next(iter(unit_prices)) if len(unit_prices) == 1 else 0.0
+        overall_unit_price = (total_base_unit_amount / total_test_amount) if total_test_amount > 0 else 0.0
         
         # Configure tag for total row
         self.monthly_usage_tree.tag_configure('total', background='#E8F4F8', font=('Malgun Gothic', 10, 'bold'))
@@ -922,6 +949,8 @@ def update_monthly_usage_view_impl(self, force=False):
             '', # 품목명
             f"{total_test_amount:,.0f}" if total_test_amount > 0 else '',
             f"{overall_unit_price:,.0f}" if overall_unit_price > 0 else '',
+            f"{total_base_unit_amount:,.0f}" if total_base_unit_amount > 0 else '',
+            f"{total_travel_cost:,.0f}" if total_travel_cost > 0 else '',
             f"{total_test_fee:,.0f}" if total_test_fee > 0 else '',
             f"{total_travel_cost:,.0f}" if total_travel_cost > 0 else '',
             '', # 작업자
@@ -975,9 +1004,10 @@ def update_monthly_usage_view_impl(self, force=False):
         monthly_hide.add('(Full작업자)')
         
         # Cost columns
-        if not unit_prices: monthly_hide.add('단가')
-        if not is_active_m(total_test_fee): monthly_hide.add('금액')
-        if not smb_monthly and not is_active_m(total_travel_cost): monthly_hide.add('출장비')
+        if not is_active_m(overall_unit_price): monthly_hide.add('단가')
+        if not is_active_m(total_base_unit_amount): monthly_hide.add('검사금액')
+        if not is_active_m(total_travel_cost): monthly_hide.add('출장비')
+        if not is_active_m(total_test_fee): monthly_hide.add('합계금액')
         if not is_active_m(total_test_amount): monthly_hide.add('수량')
         if not is_active_m(total_ot_hours): monthly_hide.add('OT시간')
         if not is_active_m(total_ot_amount): monthly_hide.add('OT금액')
@@ -1013,7 +1043,7 @@ def update_monthly_usage_view_impl(self, force=False):
         self._monthly_view_dirty = False
     else:
         # If empty data
-        visible_cols = ['연도', '월', '현장', '검사방법', '품목명', '수량', '단가', '금액', '출장비', '작업자']
+        visible_cols = ['연도', '월', '현장', '검사방법', '품목명', '수량', '단가', '검사금액', '출장비', '합계금액', '작업자']
         self.monthly_usage_tree['displaycolumns'] = [c for c in visible_cols if c in self.monthly_usage_tree['columns']]
         for col in visible_cols:
             if col in self.monthly_usage_tree['columns']:
@@ -1076,6 +1106,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
 
     # --- Populate Site Summary ---
     # Include MaterialID in grouping and add relevant NDT/Cost fields to aggregation
+    _add_base_unit_amount(df)
     site_agg_dict = {
         '검사비': 'sum',
         '출장비': 'sum',
@@ -1085,7 +1116,8 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
         '재료비': 'sum',
         '인건비': 'sum',
         'Usage': 'sum',
-        '검사량': 'sum'
+        '검사량': 'sum',
+        '_기본단가금액': 'sum',
     }
 
     # Add RTK fields for RT매수 calculation
@@ -1142,11 +1174,9 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
     linked_sites, linked_site_total = _linked_chemical_rollup(df, site_keys)
 
     # [NEW] Track active columns for dynamic hiding
-    site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '금액', '출장비', '형광자분', '흑색자분', '백색페인트',
+    site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '검사금액', '출장비', '합계금액', '형광자분', '흑색자분', '백색페인트',
                  '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
-    active_cols = set(['현장', '검사방법', '품목명', '수량', '단가', '금액']) # Mandatory columns
-    if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
-        active_cols.add('출장비')
+    active_cols = set(['현장', '검사방법', '품목명', '수량', '단가', '검사금액', '합계금액']) # Mandatory columns
 
     # Define a robust active check for numeric data
     def is_active(val):
@@ -1164,7 +1194,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
     tot_site_qty = 0.0
     tot_site_test_fee = 0.0
     tot_site_travel_cost = 0.0
-    site_unit_prices = set()
+    tot_site_base_unit_amount = 0.0
     tot_site_black_mag = 0.0
     tot_site_white_paint = 0.0
     tot_site_rtk = 0.0
@@ -1191,27 +1221,24 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
         rtk_sum = r_center + r_density + r_marking + r_film + r_careless + r_customer + r_other
 
         qty_v = row.get('검사량', 0.0)
-        billed_total_v = row.get('검사비', 0.0)
+        test_fee_v = row.get('검사비', 0.0)
         travel_cost_v = row.get('출장비', 0.0)
-        meal_cost_v = row.get('일식', 0.0)
-        test_fee_v = max(float(billed_total_v or 0) - float(travel_cost_v or 0) - float(meal_cost_v or 0), 0.0)
-        unit_price_v = float(row.get('_UnitPrice', 0.0) or 0.0)
-        if unit_price_v <= 0 and qty_v > 0 and test_fee_v > 0:
-            unit_price_v = test_fee_v / qty_v
-        if unit_price_v > 0:
-            site_unit_prices.add(round(float(unit_price_v), 6))
+        base_unit_amount_v = row.get('_기본단가금액', 0.0)
+        unit_price_v = (base_unit_amount_v / qty_v) if qty_v > 0 else 0.0
 
         tot_site_qty += qty_v
         tot_site_test_fee += test_fee_v
         tot_site_travel_cost += travel_cost_v
+        tot_site_base_unit_amount += base_unit_amount_v
         tot_site_black_mag += black_mag
         tot_site_white_paint += white_paint
         tot_site_rtk += rtk_sum
 
         # Track which columns are active using robust threshold
         if is_active(unit_price_v): active_cols.add('단가')
-        if is_active(test_fee_v): active_cols.add('금액')
+        if is_active(base_unit_amount_v): active_cols.add('검사금액')
         if is_active(travel_cost_v): active_cols.add('출장비')
+        if is_active(test_fee_v): active_cols.add('합계금액')
         if is_active(row.get('NDT_형광자분', 0.0)): active_cols.add('형광자분')
         if is_active(black_mag): active_cols.add('흑색자분')
         if is_active(white_paint): active_cols.add('백색페인트')
@@ -1263,6 +1290,8 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
             mat_name,
             f"{qty_v:.1f}" if is_active(qty_v) else '',
             f"{unit_price_v:,.0f}" if is_active(unit_price_v) else '',
+            f"{base_unit_amount_v:,.0f}" if is_active(base_unit_amount_v) else '',
+            f"{travel_cost_v:,.0f}" if is_active(travel_cost_v) else '',
             f"{test_fee_v:,.0f}" if is_active(test_fee_v) else '',
             f"{travel_cost_v:,.0f}" if is_active(travel_cost_v) else '',
             *_chemical_cells(
@@ -1284,13 +1313,15 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
     # Add overall summary row to Site Summary
     if not site_summary.empty:
         self.site_summary_tree.tag_configure('total', background='#E8F4F8', font=('Malgun Gothic', 10, 'bold'))
-        overall_site_unit_price = next(iter(site_unit_prices)) if len(site_unit_prices) == 1 else 0.0
+        overall_site_unit_price = (tot_site_base_unit_amount / tot_site_qty) if tot_site_qty > 0 else 0.0
         total_site_vals = (
             '--- 전체 누계 ---',
             '',
             '',
             f"{tot_site_qty:.1f}" if is_active(tot_site_qty) else '',
             f"{overall_site_unit_price:,.0f}" if is_active(overall_site_unit_price) else '',
+            f"{tot_site_base_unit_amount:,.0f}" if is_active(tot_site_base_unit_amount) else '',
+            f"{tot_site_travel_cost:,.0f}" if is_active(tot_site_travel_cost) else '',
             f"{tot_site_test_fee:,.0f}" if is_active(tot_site_test_fee) else '',
             f"{tot_site_travel_cost:,.0f}" if is_active(tot_site_travel_cost) else '',
             *_chemical_cells((0, tot_site_black_mag, tot_site_white_paint, 0, 0, 0, 0), linked_site_total),

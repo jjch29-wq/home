@@ -2,6 +2,56 @@
     "version": "0.2.0",
     "configurations": [
         {
+            "name": "NDT-Pro 멀티사업장 실행 (프로필 선택)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}\\home\\src\\site_apps\\central\\src\\multi_app_launcher.py",
+            "python": "C:\\Users\\jjch2\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "args": [
+                "--pick-profile"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}\\home\\src"
+            }
+        },
+        {
+            "name": "NDT-Pro 멀티사업장 실행 (연간 단가계약형)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}\\home\\src\\site_apps\\central\\src\\multi_app_launcher.py",
+            "python": "C:\\Users\\jjch2\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "args": [
+                "--profile",
+                "annual_contract"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}\\home\\src"
+            }
+        },
+        {
+            "name": "NDT-Pro 멀티사업장 실행 (중소업체 건별/일식형)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}\\home\\src\\site_apps\\central\\src\\multi_app_launcher.py",
+            "python": "C:\\Users\\jjch2\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "args": [
+                "--profile",
+                "smb_general"
+            ],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "env": {
+                "PYTHONPATH": "${workspaceFolder}\\home\\src"
+            }
+        },
+        {
             "name": "중앙지사 개발용 앱 실행 (운영 동기화 차단)",
             "type": "debugpy",
             "request": "launch",

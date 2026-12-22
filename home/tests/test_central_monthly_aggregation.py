@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, Mock
 import pandas as pd
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "src"))
 
+from site_apps.central.src.views.monthly_usage_view import _add_base_unit_amount
+
 SOURCE = Path(__file__).resolve().parents[1] / 'src/site_apps/central/src/views/monthly_usage_view.py'
 TEXT = SOURCE.read_text(encoding='utf-8')
 TREE = ast.parse(TEXT)
@@ -23,6 +25,17 @@ def compile_function(fn, namespace):
 
 
 class MonthlyAggregationTests(unittest.TestCase):
+    def test_base_unit_amount_excludes_travel_inclusive_inspection_fee(self):
+        frame = pd.DataFrame([{
+            '검사량': 15,
+            '단가': 12000,
+            '출장비': 300000,
+            '검사비': 480000,
+        }])
+        _add_base_unit_amount(frame)
+        self.assertEqual(frame.loc[0, '_기본단가금액'], 180000)
+        self.assertEqual(frame.loc[0, '_기본단가금액'] / frame.loc[0, '검사량'], 12000)
+
     def test_distinct_workers_are_counted_even_with_same_timestamp(self):
         fn = next(n for n in ast.walk(TREE) if isinstance(n,ast.FunctionDef) and n.name=='sync_dedup_and_calc_ot')
         app = SimpleNamespace(clean_nan=lambda x: '' if pd.isna(x) else str(x).strip(),

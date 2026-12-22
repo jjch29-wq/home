@@ -431,9 +431,15 @@ def resolve_operations_db_path(profile: SiteProfile, shared_inventory_path: str)
     - ``central`` and ``isolated`` profiles store all sheets in their own Material_Inventory.xlsx.
     - Non-central ``shared`` profiles share Materials/Transactions from the company inventory
       workbook, while isolating DailyUsage/MonthlyUsage/Budget into ``profiles/<id>/data/Operations_Data.xlsx``.
+    - Sinincheon uses its dedicated report folder for Operations_Data.xlsx when configured.
     """
     if profile.is_central or profile.inventory_mode != "shared":
         return resolve_inventory_path(profile, shared_inventory_path)
+    if profile.profile_id == "sinincheon" and os.environ.get("PMI_SININCHEON_REPORT_DATA_DIR", "").strip():
+        workbook = get_power_report_data_dir(profile) / "Operations_Data.xlsx"
+        if not workbook.is_file():
+            raise FileNotFoundError(f"신인천 공유 운영 파일을 찾을 수 없습니다. Drive 동기화 상태를 확인하세요: {workbook}")
+        return str(workbook)
     data_dir = get_profile_data_dir(profile)
     assert data_dir is not None
     return os.path.join(data_dir, "Operations_Data.xlsx")

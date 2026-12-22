@@ -418,6 +418,11 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
                     {"client_id": cli["client_id"], "contract_name": "UI계약", "budget_amount": 1000000},
                     profile=prof,
                 )
+                other = upsert_client({"name": "다른 거래처"}, profile=prof)
+                upsert_contract(
+                    {"client_id": other["client_id"], "contract_name": "다른 계약", "budget_amount": 2000000},
+                    profile=prof,
+                )
                 root = tk.Tk()
                 root.withdraw()
                 try:
@@ -425,8 +430,18 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
                         site_profile = prof
                         companies = []
                     tab = ClientContractTab(root, main_app=DummyApp())
-                    self.assertEqual(len(tab.client_tree.get_children()), 1)
+                    tab.actual_only.set(False)
+                    tab.refresh_actual_usage(warn=False)
+                    self.assertEqual(len(tab.client_tree.get_children()), 2)
+                    self.assertEqual(len(tab.contract_tree.get_children()), 2)
+
+                    tab.client_tree.selection_set(cli["client_id"])
+                    tab._on_client_select()
                     self.assertEqual(len(tab.contract_tree.get_children()), 1)
+
+                    tab._show_all_contracts()
+                    self.assertFalse(tab.client_tree.selection())
+                    self.assertEqual(len(tab.contract_tree.get_children()), 2)
                 finally:
                     root.destroy()
 
