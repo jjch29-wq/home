@@ -21,6 +21,32 @@ class PmiCoverFontTests(unittest.TestCase):
         for ref in ("A11", "E11", "E13", "E17"):
             self.assertEqual(ws[ref].font.sz, 9)
             self.assertTrue(ws[ref].font.bold)
+        self.assertTrue(ws["A11"].alignment.wrap_text)
+        self.assertTrue(ws["E11"].alignment.wrap_text)
+        self.assertTrue(ws["E13"].alignment.wrap_text)
+
+        ws["K11"] = "Doc. No./Dwg. No.\n계약 번호 / 도면 번호"
+        normalize_pmi_cover_fonts(ws)
+        self.assertEqual(ws["K11"].font.sz, 8)
+        self.assertTrue(ws["K11"].alignment.shrink_to_fit)
+
+    def test_remarks_heading_is_larger_than_criteria_text(self):
+        ws = Workbook().active
+        ws["A23"] = "Remarks"
+
+        normalize_pmi_cover_fonts(ws)
+
+        self.assertEqual(ws["A23"].font.sz, 12)
+
+    def test_remarks_merged_anchor_is_resized(self):
+        ws = Workbook().active
+        ws["A22"] = "Remarks"
+        ws.merge_cells("A22:D23")
+        ws["A22"].font = Font(size=5)
+
+        normalize_pmi_cover_fonts(ws)
+
+        self.assertEqual(ws["A22"].font.sz, 12)
 
     def test_long_equipment_description_shrinks_but_result_stays_nine_point(self):
         ws = Workbook().active

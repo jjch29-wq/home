@@ -1,6 +1,7 @@
 import unittest
 
 from site_apps.central.src.reports.report_extraction_mixin import ReportExtractionMixin
+from site_apps.central.src.reports.report_table_controller import ReportTableControllerMixin
 
 
 class Var:
@@ -10,8 +11,11 @@ class Var:
     def get(self):
         return self.value
 
+    def set(self, value):
+        self.value = value
 
-class Harness(ReportExtractionMixin):
+
+class Harness(ReportExtractionMixin, ReportTableControllerMixin):
     def to_float(self, value):
         try:
             return float(value)
@@ -40,9 +44,69 @@ class PMIComplianceLabelTests(unittest.TestCase):
         app.evaluate_pmi_data_compliance(show_msg=False)
 
         self.assertEqual(app.extracted_data[0]['Grade'], 'MATCH')
-        self.assertEqual(app.extracted_data[1]['Grade'], 'OUT OF SPEC (LOW Mn)')
+        self.assertEqual(app.extracted_data[1]['Grade'], 'NG (LOW Mn)')
         self.assertEqual(app.extracted_data[0]['InstrumentResult'], 'ALL MATCH')
         self.assertEqual(app.extracted_data[1]['InstrumentResult'], 'General Metals')
+
+    def test_pmi_preview_state_round_trip_restores_elements_and_specs(self):
+        app = Harness()
+        app.pmi_chem_elements = [Var('Mn'), Var('-'), Var('-'), Var('-'), Var('-')]
+        app.pmi_chem_specs = [Var('0.90~1.50'), Var(''), Var('')]
+        app.pmi_spec1_mat = Var('SM355A')
+        app.pmi_spec2_mat = Var('')
+        app.pmi_spec3_mat = Var('')
+        app.gapji_material = Var('SM355A')
+        app.gapji_project = Var('25-F-K지역 시설공사')
+
+        saved = app._collect_pmi_preview_state()
+
+        restored = Harness()
+        restored.pmi_chem_elements = [Var('Ni'), Var('Cr'), Var('Mo'), Var('-'), Var('-')]
+        restored.pmi_chem_specs = [Var(''), Var(''), Var('')]
+        restored.pmi_spec1_mat = Var('')
+        restored.pmi_spec2_mat = Var('')
+        restored.pmi_spec3_mat = Var('')
+        restored.gapji_material = Var('')
+        restored.gapji_project = Var('')
+
+        restored._apply_pmi_preview_state(saved)
+
+        self.assertEqual([v.get() for v in restored.pmi_chem_elements], ['Mn', '-', '-', '-', '-'])
+        self.assertEqual([v.get() for v in restored.pmi_chem_specs], ['0.90~1.50', '', ''])
+        self.assertEqual(restored.pmi_spec1_mat.get(), 'SM355A')
+        self.assertEqual(restored.gapji_material.get(), 'SM355A')
+        self.assertEqual(restored.gapji_project.get(), '25-F-K지역 시설공사')
+
+    def test_sync_pmi_preview_element_columns_switches_without_tcl_error(self):
+        import tkinter as tk
+        from tkinter import ttk
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = Harness()
+            app.preview_tree = ttk.Treeview(
+                root,
+                columns=('ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.', 'Joint No.', 'Location', 'Ni', 'Cr', 'Mo', 'Result'),
+                show='headings',
+            )
+            app.preview_tree['displaycolumns'] = app.preview_tree['columns']
+            app.pmi_chem_elements = [Var('Mn'), Var('-'), Var('-'), Var('-'), Var('-')]
+
+            app._sync_pmi_preview_element_columns()
+
+            self.assertEqual(
+                tuple(app.preview_tree['columns']),
+                ('ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.', 'Joint No.', 'Location', 'Mn', 'Result'),
+            )
+            self.assertEqual(
+                tuple(app.preview_tree['displaycolumns']),
+                ('ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.', 'Joint No.', 'Location', 'Mn', 'Result'),
+            )
+            self.assertIn('Mn', app.column_keys)
+            self.assertNotIn('Ni', app.column_keys)
+        finally:
+            root.destroy()
 
 
 if __name__ == '__main__':

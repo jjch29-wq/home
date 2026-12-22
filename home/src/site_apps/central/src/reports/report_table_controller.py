@@ -290,6 +290,7 @@ class ReportTableControllerMixin:
                     current_cols.append(col_id)
                     header_mapping[col_id] = "선택" if smb_columns and k == "selected" else label_map.get(k, col_id)
 
+                tree["displaycolumns"] = "#all"
                 tree["columns"] = tuple(current_cols)
                 tree["displaycolumns"] = tuple(current_cols)
                 
@@ -306,6 +307,59 @@ class ReportTableControllerMixin:
 
 
 
+
+    def _collect_pmi_preview_state(self):
+        """Capture PMI element/spec/cover UI selections alongside saved preview rows."""
+        state = {}
+        if hasattr(self, 'pmi_chem_elements'):
+            state['chem_elements'] = [var.get().strip() for var in self.pmi_chem_elements]
+        if hasattr(self, 'pmi_chem_specs'):
+            state['chem_specs'] = [var.get().strip() for var in self.pmi_chem_specs]
+        spec_mats = []
+        for idx in (1, 2, 3):
+            var = getattr(self, f'pmi_spec{idx}_mat', None)
+            if var is not None:
+                spec_mats.append(var.get().strip())
+        if spec_mats:
+            state['spec_materials'] = spec_mats
+        for attr in (
+            'gapji_project', 'gapji_customer', 'gapji_item',
+            'gapji_material', 'gapji_report_no', 'gapji_exam_date',
+        ):
+            var = getattr(self, attr, None)
+            if var is not None:
+                state[attr] = var.get().strip()
+        return state
+
+    def _apply_pmi_preview_state(self, pmi_state):
+        """Restore saved PMI element/spec/cover UI selections when loading a session."""
+        if not isinstance(pmi_state, dict):
+            return
+        chem_elements = pmi_state.get('chem_elements')
+        if isinstance(chem_elements, list) and hasattr(self, 'pmi_chem_elements'):
+            for idx, var in enumerate(self.pmi_chem_elements):
+                val = str(chem_elements[idx]).strip() if idx < len(chem_elements) else ''
+                var.set(val if val else '-')
+        chem_specs = pmi_state.get('chem_specs')
+        if isinstance(chem_specs, list) and hasattr(self, 'pmi_chem_specs'):
+            for idx, var in enumerate(self.pmi_chem_specs):
+                val = str(chem_specs[idx]).strip() if idx < len(chem_specs) else ''
+                var.set(val)
+        spec_mats = pmi_state.get('spec_materials')
+        if isinstance(spec_mats, list):
+            for idx in (1, 2, 3):
+                var = getattr(self, f'pmi_spec{idx}_mat', None)
+                if var is not None:
+                    val = str(spec_mats[idx - 1]).strip() if (idx - 1) < len(spec_mats) else ''
+                    var.set(val)
+        for attr in (
+            'gapji_project', 'gapji_customer', 'gapji_item',
+            'gapji_material', 'gapji_report_no', 'gapji_exam_date',
+        ):
+            if attr in pmi_state:
+                var = getattr(self, attr, None)
+                if var is not None:
+                    var.set(str(pmi_state.get(attr) or '').strip())
 
     def save_preview_data(self, mode="PMI"):
         """현재 추출/편집된 데이터를 JSON 파일로 저장"""
@@ -328,8 +382,16 @@ class ReportTableControllerMixin:
         
         if file_path:
             try:
+                payload = data
+                if mode == "PMI":
+                    payload = {
+                        "format": "ndt_preview_v2",
+                        "mode": mode,
+                        "data": data,
+                        "pmi_state": self._collect_pmi_preview_state(),
+                    }
                 with open(file_path, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=4)
+                    json.dump(payload, f, ensure_ascii=False, indent=4)
                 self.log(f"💾 {mode} 데이터 저장 완료: {os.path.basename(file_path)}")
                 messagebox.showinfo("완료", "데이터가 성공적으로 저장되었습니다.")
             except Exception as e:
@@ -348,9 +410,15 @@ class ReportTableControllerMixin:
         if file_path:
             try:
                 with open(file_path, 'r', encoding='utf-8') as f:
-                    loaded_data = json.load(f)
-                    
-                if not isinstance(loaded_data, list):
+                    raw_payload = json.load(f)
+
+                pmi_state = None
+                if isinstance(raw_payload, list):
+                    loaded_data = raw_payload
+                elif isinstance(raw_payload, dict) and isinstance(raw_payload.get("data"), list):
+                    loaded_data = raw_payload["data"]
+                    pmi_state = raw_payload.get("pmi_state")
+                else:
                     raise ValueError("올바른 데이터 형식이 아닙니다.")
                 
                 if mode == "RT": data = self.rt_extracted_data
@@ -376,6 +444,9 @@ class ReportTableControllerMixin:
                     if 'date_filtered' not in item: item['date_filtered'] = True
                     if 'selected' not in item: item['selected'] = True
                     if 'order_index' not in item: item['order_index'] = i
+
+                if mode == "PMI" and pmi_state:
+                    self._apply_pmi_preview_state(pmi_state)
                     
                 self.update_date_listbox(mode)
                 getattr(self, '_last_auto_material_sig', {}).pop(mode, None)
@@ -516,6 +587,7 @@ class ReportTableControllerMixin:
 
         tree_prefix = ('ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.', 'Joint No.', 'Location')
         tree_columns = (*tree_prefix, *elements, 'Result')
+        self.preview_tree['displaycolumns'] = '#all'
         self.preview_tree['columns'] = tree_columns
         self.preview_tree['displaycolumns'] = tree_columns
 

@@ -294,6 +294,8 @@ class ReportSheetStylerMixin:
                     elif mode == "PT" and end_r > 0:
                         ws.print_area = f'A1:S{end_r}'
                     elif end_r > 0:
+                        if mode == "PMI" and end_r >= 51:
+                            ws.row_dimensions[51].height = 10.0
                         ws.print_area = f'A1:T{end_r}'
                 else:
                     # [NEW] Highly Dynamic print area for Eulji
@@ -309,9 +311,11 @@ class ReportSheetStylerMixin:
                             if is_triple:
                                 ws.print_area = 'A1:M45'
                             else:
-                                if ws.row_dimensions[46].height is None or ws.row_dimensions[46].height < 24.0:
-                                    ws.row_dimensions[46].height = 24.0
-                                ws.print_area = f'A1:T{end_r}'
+                                # Match cover sheet's single 16.5pt spacer row below the table border (row 51)
+                                # so the gap above the footer logo is identical on cover and data pages.
+                                pmi_end_r = int(self.config.get('PMI_PRINT_END_ROW', end_r) or end_r)
+                                ws.row_dimensions[46].height = 16.5
+                                ws.print_area = f'A1:T{pmi_end_r}'
                         else:
                             ws.print_area = f'A1:M{end_r}'
 

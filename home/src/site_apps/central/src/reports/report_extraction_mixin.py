@@ -994,14 +994,19 @@ class ReportExtractionMixin:
             return
 
         # 1. 기존 24~39행, A~T열의 병합 셀 해제 및 내용 초기화
-        to_unmerge = [rng for rng in ws.merged_cells.ranges if 24 <= rng.min_row <= 39 and (rng.min_col <= 20 or rng.max_col <= 20)]
+        to_unmerge = [
+            rng for rng in ws.merged_cells.ranges
+            if rng.min_row <= 39 and rng.max_row >= 24
+            and rng.min_col <= 20 and rng.max_col >= 1
+        ]
         for rng in to_unmerge:
             try: ws.unmerge_cells(str(rng))
             except: pass
         for r in range(24, 40):
             for c in range(1, 21):
                 cell = ws.cell(row=r, column=c)
-                cell.value = None
+                if cell.__class__.__name__ != 'MergedCell':
+                    cell.value = None
                 cell.border = Border()
 
         num_groups = len(grouped)
@@ -1063,6 +1068,18 @@ class ReportExtractionMixin:
                     return f"Max {l_max:.2f}"
             return "-"
 
+        def _format_limit_korean(limits_dict, el_key):
+            if el_key not in limits_dict:
+                return "-"
+            l_min, l_max = limits_dict[el_key]
+            if l_min > 0 and l_max < 900.0:
+                return f"{l_min:.2f}% 이상 ~ {l_max:.2f}% 이하"
+            if l_min > 0:
+                return f"{l_min:.2f}% 이상"
+            if l_max < 900.0:
+                return f"{l_max:.2f}% 이하"
+            return "-"
+
         def _get_hdr_label(grp):
             name = grp.get('name', '')
             item = grp.get('item', '')
@@ -1073,33 +1090,44 @@ class ReportExtractionMixin:
         # [케이스 1] 고유 기준 1개: 기존 10열(A~J) 단일 표
         if num_groups == 1:
             grp = grouped[0]
-            ws.merge_cells('A24:J26')
-            ws['A24'] = f"1. Acceptance Criteria (%)\n{grp['name']} — {grp['item']}"
-            _style_range(ws, 'A24:J26', font=f_title, alignment=align_c, border=b_thin)
+            compact_title_font = Font(name='Times New Roman', size=9, bold=False)
+            compact_header_font = Font(name='Times New Roman', size=9, bold=True)
+            compact_data_font = Font(name='Times New Roman', size=9, bold=False)
+            material_title = ''
+            if hasattr(self, 'gapji_material'):
+                material_title = self.gapji_material.get().strip()
+            if not material_title and hasattr(self, 'config'):
+                material_title = self.config.get('GAPJI_MATERIAL', '')
+            material_title = material_title or grp['name']
 
-            ws.row_dimensions[27].height = 20.0
-            ws.merge_cells('A27:F27')
-            ws['A27'] = 'Element'
-            _style_range(ws, 'A27:F27', font=f_hdr, alignment=align_c, border=b_thin)
+            ws.merge_cells('C24:H24')
+            ws['C24'] = f"Acceptance Criteria(%) : {material_title}"
+            _style_range(ws, 'C24:H24', font=compact_title_font, alignment=align_c)
 
-            ws.merge_cells('G27:J27')
-            ws['G27'] = 'Composition, %'
-            _style_range(ws, 'G27:J27', font=f_hdr, alignment=align_c, border=b_thin)
+            ws.row_dimensions[25].height = 20.0
+            ws.merge_cells('C25:E25')
+            ws['C25'] = 'Element'
+            _style_range(ws, 'C25:E25', font=compact_header_font, alignment=align_c, border=b_thin)
 
-            for idx, el_k in enumerate(target_elems, start=28):
+            ws.merge_cells('F25:H25')
+            ws['F25'] = 'Composition,%'
+            _style_range(ws, 'F25:H25', font=compact_header_font, alignment=align_c, border=b_thin)
+
+            for idx, el_k in enumerate(target_elems, start=26):
                 full_n = elem_full_names.get(el_k, el_k)
-                val_txt = _format_limit(grp['limits'], el_k)
-                ws.merge_cells(f'A{idx}:F{idx}')
-                ws[f'A{idx}'] = full_n
-                _style_range(ws, f'A{idx}:F{idx}', font=f_data, alignment=align_c, border=b_thin)
+                val_txt = _format_limit_korean(grp['limits'], el_k)
+                ws.merge_cells(f'C{idx}:E{idx}')
+                ws[f'C{idx}'] = full_n
+                _style_range(ws, f'C{idx}:E{idx}', font=compact_data_font, alignment=align_c, border=b_thin)
 
-                ws.merge_cells(f'G{idx}:J{idx}')
-                ws[f'G{idx}'] = val_txt
-                _style_range(ws, f'G{idx}:J{idx}', font=f_data, alignment=align_c, border=b_thin)
+                ws.merge_cells(f'F{idx}:H{idx}')
+                ws[f'F{idx}'] = val_txt
+                _style_range(ws, f'F{idx}:H{idx}', font=compact_data_font, alignment=align_c, border=b_thin)
 
-            tolerance_range = f'A{tolerance_row}:J{tolerance_row}'
+            tolerance_row = 26 + len(target_elems)
+            tolerance_range = f'C{tolerance_row}:H{tolerance_row}'
             ws.merge_cells(tolerance_range)
-            ws[f'A{tolerance_row}'] = '* Tolerance ±10%'
+            ws[f'C{tolerance_row}'] = '* Tolerance ±10%'
             _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
 
         # [케이스 2] 고유 기준 2개: [방안 B] 가로 비교 2열 매트릭스 (A~F: 원소, G~M: 기준1, N~T: 기준2)
@@ -1297,7 +1325,7 @@ class ReportExtractionMixin:
         for item in self.extracted_data:
             mismatches = []
             instrument_result = str(item.get('Result', '') or '').strip()
-            if instrument_result and instrument_result not in ('MATCH',) and not instrument_result.startswith('OUT OF SPEC'):
+            if instrument_result and instrument_result not in ('MATCH',) and not instrument_result.startswith(('OUT OF SPEC', 'NG (')):
                 item.setdefault('InstrumentResult', instrument_result)
             for elem_k, (f_min, f_max) in limits.items():
                 val = self.to_float(self._get_val_ci(item, elem_k))
@@ -1316,14 +1344,14 @@ class ReportExtractionMixin:
                 pass_count += 1
             else:
                 reason = ", ".join(mismatches)
-                judgment = f"OUT OF SPEC ({reason})"
+                judgment = f"NG ({reason})"
                 item['Grade'] = judgment
                 item['Result'] = judgment
                 item['is_deficient'] = True
                 fail_count += 1
 
         self.populate_preview(self.extracted_data, switch_tab=False, mode="PMI")
-        msg = f"⚖️ 규격 판정 완료: 전체 {len(self.extracted_data)}건 중 적합(MATCH) {pass_count}건, 규격 이탈(OUT OF SPEC) {fail_count}건"
+        msg = f"⚖️ 규격 판정 완료: 전체 {len(self.extracted_data)}건 중 적합(MATCH) {pass_count}건, 규격 이탈(NG) {fail_count}건"
         self.log(msg)
         if show_msg:
             messagebox.showinfo("판정 결과", msg)
@@ -1332,10 +1360,15 @@ class ReportExtractionMixin:
         """추출된 데이터 또는 전체 화학 원소 목록에서 리포트에 표기할 원소(최대 5개)를 선택하는 다이얼로그"""
         detected_elements = set()
         if getattr(self, 'extracted_data', None):
-            ignore_keys = {"_status", "selected", "No", "Date", "Report No", "Dwg", "Joint", "Loc", "Grade", "Result", "Remarks", "Welder", "order_index"}
+            ignore_keys = {
+                "_status", "selected", "No", "Date", "Report No", "Dwg", "Joint",
+                "Loc", "Grade", "Result", "Remarks", "Welder", "order_index",
+                "date_filtered", "is_deficient", "is_merged_joint", "is_merged_iso",
+                "InstrumentResult", "TestVenue", "Venue",
+            }
             for item in self.extracted_data[:30]:
                 for k, v in item.items():
-                    if k not in ignore_keys and isinstance(v, (int, float)) and v > 0:
+                    if k not in ignore_keys and not isinstance(v, bool) and isinstance(v, (int, float)) and v > 0:
                         detected_elements.add(k)
         
         common_elements = ["Ni", "Cr", "Mo", "Ti", "Nb", "Mn", "Si", "Cu", "V", "W", "Co", "Fe", "Al", "C", "P", "S"]
