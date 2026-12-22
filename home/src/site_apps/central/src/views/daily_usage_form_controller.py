@@ -52,7 +52,8 @@ def setup_daily_usage_query_tab_impl(self):
     filter_row = ttk.Frame(filter_frame)
     filter_row.pack(fill='x', pady=2)
 
-    ttk.Label(filter_row, text="업체명:").pack(side='left', padx=(5, 2))
+    is_smb_history = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+    ttk.Label(filter_row, text="시공사:" if is_smb_history else "업체명:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_company = ttk.Combobox(filter_row, width=12)
     self.cb_daily_filter_company.pack(side='left', padx=2)
     self.cb_daily_filter_company.set('전체')
@@ -206,7 +207,13 @@ def setup_daily_usage_query_tab_impl(self):
     self.daily_usage_tree.bind('<<TreeviewSelect>>', update_bulk_date_count, add='+')
 
     # Define display columns - 목적에 최적화된 추천 기본 컬럼 (원가 세부항목 대신 단가·검사금액으로 통합)
-    visible_defaults = ['날짜', '메모', '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '작업자', '작업시간', 'OT금액', '장비명', '업체명', '비고']
+    visible_defaults = (
+        ['날짜', '메모', '업체명', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '출장비',
+         '작업자', '작업시간', 'OT금액', '장비명', '비고']
+        if is_smb_history else
+        ['날짜', '메모', '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비',
+         '작업자', '작업시간', 'OT금액', '장비명', '업체명', '비고']
+    )
     self.daily_usage_tree['displaycolumns'] = visible_defaults
 
     # [NEW NDT COLUMNS] Add dynamically
@@ -246,6 +253,8 @@ def setup_daily_usage_query_tab_impl(self):
 
     for col in columns:
         disp_title = "자재명" if col == "품목명" else ("검사금액" if col == "검사비" else col)
+        if is_smb_history and col == '업체명':
+            disp_title = '시공사'
         self.daily_usage_tree.heading(col, text=disp_title, command=lambda c=col: self.treeview_sort_column(self.daily_usage_tree, c, False))
         width = col_widths.get(col, 100)
         anchor = 'e' if col in ('수량', '단가', '검사비', 'OT금액', '출장비', '일식') else 'center'

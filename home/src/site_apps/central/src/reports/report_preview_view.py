@@ -452,8 +452,19 @@ class ReportPreviewViewMixin:
             ttk.Button(elem_hdr, text="➕ 다음 기준에 추가", command=self.add_current_to_next_spec).pack(side='right', padx=(0, 4))
 
             for idx, var in enumerate(self.pmi_chem_elements, start=1):
-                ttk.Entry(chem_frame, textvariable=var, width=8).grid(
-                    row=1, column=idx-1, sticky='ew', padx=2, pady=1
+                element_entry = ttk.Entry(chem_frame, textvariable=var, width=8)
+                element_entry.grid(row=1, column=idx-1, sticky='ew', padx=2, pady=1)
+                element_entry.bind(
+                    '<FocusOut>',
+                    lambda _event: self.populate_preview(
+                        getattr(self, 'extracted_data', []), switch_tab=False, mode='PMI'
+                    ),
+                )
+                element_entry.bind(
+                    '<Return>',
+                    lambda _event: self.populate_preview(
+                        getattr(self, 'extracted_data', []), switch_tab=False, mode='PMI'
+                    ),
                 )
                 chem_frame.columnconfigure(idx-1, weight=1)
                 self.setting_vars[f'PMI_CHEM_ELEMENT_{idx}'] = var

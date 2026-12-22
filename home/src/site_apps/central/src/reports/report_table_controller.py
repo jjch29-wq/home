@@ -503,8 +503,43 @@ class ReportTableControllerMixin:
 
 
 
+    def _sync_pmi_preview_element_columns(self):
+        """Mirror the configured PMI elements into the right-hand preview."""
+        if not hasattr(self, 'preview_tree') or not hasattr(self, 'pmi_chem_elements'):
+            return
+
+        elements = []
+        for var in self.pmi_chem_elements:
+            value = var.get().strip()
+            if value and value != '-' and value not in elements:
+                elements.append(value)
+
+        tree_prefix = ('ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.', 'Joint No.', 'Location')
+        tree_columns = (*tree_prefix, *elements, 'Result')
+        self.preview_tree['columns'] = tree_columns
+        self.preview_tree['displaycolumns'] = tree_columns
+
+        self.column_keys = [
+            '_status', 'selected', 'No', 'Date', 'Report No', 'Dwg', 'Joint', 'Loc',
+            *elements, 'Grade',
+        ]
+
+        for column in tree_columns:
+            self.preview_tree.heading(
+                column,
+                text=column,
+                anchor='center',
+                command=lambda _c=column: self.sort_by_column(_c, mode='PMI'),
+            )
+            width = 70 if column in elements else 90
+            if column in ('Drawing No.', 'Joint No.', 'Location'):
+                width = 125
+            self.preview_tree.column(column, width=width, anchor='center', stretch=False)
+
     def populate_preview(self, data_list, switch_tab=True, mode="PMI"):
         """추출된 데이터를 미리보기 표에 채움 (필터 반영 및 그룹 색상 적용)"""
+        if mode == 'PMI':
+            self._sync_pmi_preview_element_columns()
         if mode == "PAUT":
             from site_apps.central.src.reports.paut_fields import normalize_tcg
             for item in data_list:

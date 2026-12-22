@@ -21,6 +21,7 @@ import io
 import base64
 import time
 import copy
+from contextlib import contextmanager
 
 
 
@@ -39,6 +40,83 @@ from openpyxl.utils.units import pixels_to_EMU
 from openpyxl.utils.cell import coordinate_from_string, coordinate_to_tuple, column_index_from_string
 # Ignore library warnings
 warnings.simplefilter("ignore")
+
+
+@contextmanager
+def _pandas_excel_source(source_path):
+    """Yield a pandas-readable path for OOXML and legacy Excel inputs."""
+    source_path = os.path.abspath(str(source_path))
+    if os.path.splitext(source_path)[1].lower() != '.xls':
+        yield source_path
+        return
+
+    # A few instruments write OOXML content while keeping the legacy .xls
+    # suffix. Give pandas/openpyxl a correctly suffixed temporary file.
+    try:
+        with open(source_path, 'rb') as fh:
+            is_ooxml = fh.read(4) == b'PK\x03\x04'
+    except OSError:
+        is_ooxml = False
+
+    with tempfile.TemporaryDirectory(prefix='central_pmi_xls_') as tmp_dir:
+        converted = os.path.join(tmp_dir, 'pmi_source.xlsx')
+        if is_ooxml:
+            import shutil
+            shutil.copy2(source_path, converted)
+            yield converted
+            return
+
+        # True BIFF .xls: pandas can open it directly when xlrd is available.
+        try:
+            import xlrd  # type: ignore  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            yield source_path
+            return
+
+        # The Windows desktop app already depends on pywin32. Use installed
+        # Excel to convert a read-only copy without touching the instrument file.
+        com_initialized = False
+        excel = None
+        workbook = None
+        try:
+            import pythoncom  # type: ignore
+            import win32com.client  # type: ignore
+
+            pythoncom.CoInitialize()
+            com_initialized = True
+            excel = win32com.client.DispatchEx('Excel.Application')
+            excel.Visible = False
+            excel.DisplayAlerts = False
+            workbook = excel.Workbooks.Open(source_path, ReadOnly=True)
+            workbook.SaveAs(converted, FileFormat=51)
+            workbook.Close(False)
+            workbook = None
+            excel.Quit()
+            excel = None
+            yield converted
+        except Exception as exc:
+            raise ValueError(
+                f"구형 PMI Excel 파일(.xls)을 읽을 수 없습니다: {exc}\n"
+                "Microsoft Excel에서 .xlsx 형식으로 저장한 뒤 다시 선택해 주세요."
+            ) from exc
+        finally:
+            if workbook is not None:
+                try:
+                    workbook.Close(False)
+                except Exception:
+                    pass
+            if excel is not None:
+                try:
+                    excel.Quit()
+                except Exception:
+                    pass
+            if com_initialized:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
 
 # --- Constants & Paths ---
 NAN_PATTERN = re.compile(r'^nan(\.0+)?$|^none$|^null$|^0\.0+|-0\.0+$', re.IGNORECASE)
@@ -340,12 +418,11 @@ class ReportExtractionMixin:
         self._update_pmi_spec_labels()
         self.save_settings()
         self.log(f"📋 PMI 재질 기준 적용: {spec['name']}")
-        return True
-        
-        # 4. If extracted data exists, re-evaluate automatically
+
+        # 4. If extracted data exists, re-evaluate automatically.
         if getattr(self, 'extracted_data', None):
             self.evaluate_pmi_data_compliance(show_msg=False)
-            
+
         return True
 
     def _on_pmi_item_changed(self, event=None):
@@ -436,6 +513,11 @@ class ReportExtractionMixin:
             # previously selected material.
             if getattr(self, 'pmi_chem_specs', None):
                 self.apply_current_to_spec(1)
+
+            if getattr(self, 'extracted_data', None):
+                self.evaluate_pmi_data_compliance(show_msg=False)
+            elif hasattr(self, 'populate_preview'):
+                self.populate_preview([], switch_tab=False, mode='PMI')
 
     def _get_pmi_spec_item_title(self, slot_idx, mat_txt="", spec_txt=""):
         """기준 슬롯(1, 2, 3)의 재질 및 규격에 대응하는 품명(Item Name)을 도출"""
@@ -965,7 +1047,10 @@ class ReportExtractionMixin:
                 target_elems.append(e)
         if not target_elems:
             target_elems = ["Cr", "Ni", "Mo"]
-        target_elems = target_elems[:3]
+        # A single comparison table has room for up to five configured
+        # elements. The two-tier 4~6 criteria layout keeps three per tier.
+        target_elems = target_elems[:3 if num_groups > 3 else 5]
+        tolerance_row = 28 + len(target_elems)
 
         def _format_limit(limits_dict, el_key):
             if el_key in limits_dict:
@@ -1012,9 +1097,10 @@ class ReportExtractionMixin:
                 ws[f'G{idx}'] = val_txt
                 _style_range(ws, f'G{idx}:J{idx}', font=f_data, alignment=align_c, border=b_thin)
 
-            ws.merge_cells('A31:J31')
-            ws['A31'] = '* Tolerance ±10%'
-            _style_range(ws, 'A31:J31', font=f_note, alignment=align_c, border=b_thin)
+            tolerance_range = f'A{tolerance_row}:J{tolerance_row}'
+            ws.merge_cells(tolerance_range)
+            ws[f'A{tolerance_row}'] = '* Tolerance ±10%'
+            _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
 
         # [케이스 2] 고유 기준 2개: [방안 B] 가로 비교 2열 매트릭스 (A~F: 원소, G~M: 기준1, N~T: 기준2)
         elif num_groups == 2:
@@ -1055,9 +1141,10 @@ class ReportExtractionMixin:
                 ws[f'N{idx}'] = v2
                 _style_range(ws, f'N{idx}:T{idx}', font=f_data, alignment=align_c, border=b_thin)
 
-            ws.merge_cells('A31:T31')
-            ws['A31'] = '* Tolerance ±10%'
-            _style_range(ws, 'A31:T31', font=f_note, alignment=align_c, border=b_thin)
+            tolerance_range = f'A{tolerance_row}:T{tolerance_row}'
+            ws.merge_cells(tolerance_range)
+            ws[f'A{tolerance_row}'] = '* Tolerance ±10%'
+            _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
 
         # [케이스 3] 고유 기준 3개: [방안 B] 가로 비교 3열 매트릭스 (A~E, F~J, K~O, P~T)
         elif num_groups == 3:
@@ -1093,9 +1180,10 @@ class ReportExtractionMixin:
                     ws[f"{c_start}{idx}"] = v
                     _style_range(ws, rng_txt, font=f_data, alignment=align_c, border=b_thin)
 
-            ws.merge_cells('A31:T31')
-            ws['A31'] = '* Tolerance ±10%'
-            _style_range(ws, 'A31:T31', font=f_note, alignment=align_c, border=b_thin)
+            tolerance_range = f'A{tolerance_row}:T{tolerance_row}'
+            ws.merge_cells(tolerance_range)
+            ws[f'A{tolerance_row}'] = '* Tolerance ±10%'
+            _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
 
         # [케이스 4] 고유 기준 4~6개: 상단(24~31행) 1차 + 하단(32~39행) 2차 분할 2단 매트릭스
         else:
@@ -1176,7 +1264,7 @@ class ReportExtractionMixin:
             _style_range(ws, 'A38:T38', font=f_note, alignment=align_c, border=b_thin)
 
     def evaluate_pmi_data_compliance(self, show_msg=True):
-        """추출된 PMI 측정 데이터를 현재 재질 기준(또는 element_filters)과 비교하여 합/부(ALL MATCH / MISMATCH) 자동 판정"""
+        """Compare PMI measurements with limits and assign a clear app judgment."""
         if not getattr(self, 'extracted_data', None):
             if show_msg:
                 messagebox.showinfo("알림", "판정할 PMI 추출 데이터가 없습니다.")
@@ -1208,30 +1296,34 @@ class ReportExtractionMixin:
 
         for item in self.extracted_data:
             mismatches = []
+            instrument_result = str(item.get('Result', '') or '').strip()
+            if instrument_result and instrument_result not in ('MATCH',) and not instrument_result.startswith('OUT OF SPEC'):
+                item.setdefault('InstrumentResult', instrument_result)
             for elem_k, (f_min, f_max) in limits.items():
                 val = self.to_float(self._get_val_ci(item, elem_k))
                 tol_min = round(f_min * (1.0 - margin), 2) if f_min > 0 else 0.0
                 tol_max = round(f_max * (1.0 + margin), 2) if f_max > 0 else 999.9
 
                 if f_min > 0 and val < tol_min:
-                    mismatches.append(f"{elem_k}미달({val:.2f}%)")
+                    mismatches.append(f"LOW {elem_k}")
                 elif f_max > 0 and val > tol_max:
-                    mismatches.append(f"{elem_k}초과({val:.2f}%)")
+                    mismatches.append(f"HIGH {elem_k}")
 
             if not mismatches:
-                item['Grade'] = "ALL MATCH"
-                item['Result'] = "ALL MATCH"
+                item['Grade'] = "MATCH"
+                item['Result'] = "MATCH"
                 item['is_deficient'] = False
                 pass_count += 1
             else:
                 reason = ", ".join(mismatches)
-                item['Grade'] = f"MISMATCH ({reason})"
-                item['Result'] = "MISMATCH"
+                judgment = f"OUT OF SPEC ({reason})"
+                item['Grade'] = judgment
+                item['Result'] = judgment
                 item['is_deficient'] = True
                 fail_count += 1
 
         self.populate_preview(self.extracted_data, switch_tab=False, mode="PMI")
-        msg = f"⚖️ 규격 판정 완료: 전체 {len(self.extracted_data)}건 중 합격(ALL MATCH) {pass_count}건, 부적합(MISMATCH) {fail_count}건"
+        msg = f"⚖️ 규격 판정 완료: 전체 {len(self.extracted_data)}건 중 적합(MATCH) {pass_count}건, 규격 이탈(OUT OF SPEC) {fail_count}건"
         self.log(msg)
         if show_msg:
             messagebox.showinfo("판정 결과", msg)
@@ -1944,7 +2036,7 @@ class ReportExtractionMixin:
             target_input = self.sequence_filter.get().strip()
             target_no_list = [x.strip() for x in target_input.replace(',', ' ').split() if target_input and x.strip()] if target_input else []
             
-            with pd.ExcelFile(target_file) as xls:
+            with _pandas_excel_source(target_file) as readable_file, pd.ExcelFile(readable_file) as xls:
                 for s_idx, sheet_name in enumerate(xls.sheet_names):
                     self.log(f"📄 시트 스캔: {sheet_name}")
                     try: temp_df = pd.read_excel(xls, sheet_name=sheet_name, header=None, nrows=50)
@@ -2604,19 +2696,9 @@ class ReportExtractionMixin:
                         messagebox.showinfo("알림", f"'{ext_mode}'에 해당하는 데이터가 없습니다.")
                         return False
 
-            # [NEW] 원소 함량 필터링 적용 (PMI 전용)
-            if mode == "PMI" and hasattr(self, 'element_filters') and self.element_filters:
-                for f_item in self.element_filters:
-                    f_key = f_item['key'].get().strip()
-                    if not f_key: continue
-                    f_min = self.to_float(f_item['min'].get())
-                    f_max = self.to_float(f_item['max'].get())
-                    
-                    if f_min > 0 or f_max > 0:
-                        original_count = len(all_extracted_data)
-                        all_extracted_data = [d for d in all_extracted_data if (f_min <= d.get(f_key, 0.0) <= (f_max if f_max > 0 else 999.9))]
-                        if len(all_extracted_data) != original_count:
-                             self.log(f"🔍 원소 필터 적용 ({f_key}: {f_min}~{f_max}): {original_count} -> {len(all_extracted_data)}건 남음")
+            # PMI element limits are acceptance criteria, not import filters.
+            # Keep every measurement so out-of-spec rows remain visible and can
+            # be printed with their judgment.
 
             if mode == "PT":
                 # [NEW] [Refinement] Duplicate removal for PT (ISO + Joint)
@@ -2657,6 +2739,7 @@ class ReportExtractionMixin:
                 total_count = len(self.pt_extracted_data)
             else:
                 self.extracted_data.extend(all_extracted_data)
+                self.evaluate_pmi_data_compliance(show_msg=False)
                 self.pmi_sort_col = "" # [NEW] Force Ascending
                 self.sort_by_column("Dwg", mode="PMI")
                 # Refresh after sorting/populating so the visible PMI sidebar is

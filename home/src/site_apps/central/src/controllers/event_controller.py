@@ -129,7 +129,8 @@ def on_monthly_usage_select_impl(self, event):
         mask = (self.current_monthly_df['Year'] == year) & \
                (self.current_monthly_df['Month'] == month)
         if site:
-            mask = mask & (self.current_monthly_df['Site'] == site)
+            group_col = '_MonthlyGroup' if '_MonthlyGroup' in self.current_monthly_df.columns else 'Site'
+            mask = mask & (self.current_monthly_df[group_col] == site)
         if method and method not in ('미지정', '-'):
             mask = mask & (self.current_monthly_df['검사방법'] == method)
 

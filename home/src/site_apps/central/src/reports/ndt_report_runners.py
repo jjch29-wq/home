@@ -70,6 +70,34 @@ def remove_unused_report_sheets(workbook, used_sheets):
         if id(sheet) not in used_ids:
             workbook.remove(sheet)
 
+
+def normalize_pmi_cover_fonts(worksheet):
+    """Keep the standard PMI cover readable without overflowing long values."""
+    label_cells = ("A11", "K11", "A13", "K13", "A15", "K15", "A17", "K17", "A19", "A21")
+    value_cells = ("E11", "N5", "N8", "N11", "E13", "N13", "E15", "N15", "E17", "N17", "E19", "E21")
+
+    def _set_size(cell_ref, size):
+        cell = worksheet[cell_ref]
+        updated_font = copy.copy(cell.font)
+        updated_font.sz = size
+        cell.font = updated_font
+
+    for cell_ref in label_cells:
+        _set_size(cell_ref, 9)
+
+    for cell_ref in value_cells:
+        text = str(worksheet[cell_ref].value or "").strip()
+        size = 9
+        if cell_ref == "E19":
+            if len(text) > 70:
+                size = 7
+            elif len(text) > 45:
+                size = 8
+        _set_size(cell_ref, size)
+        updated_alignment = copy.copy(worksheet[cell_ref].alignment)
+        updated_alignment.shrink_to_fit = cell_ref == "E19" and bool(text)
+        worksheet[cell_ref].alignment = updated_alignment
+
 thin_side = Side(style='thin')
 medium_side = Side(style='medium')
 thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
@@ -221,6 +249,7 @@ class NDTReportRunnersMixin:
                 # [NEW] 갑지 1. Acceptance Criteria (%) 표(24~39행, A~T열)를 [방안 B] 가로 비교 매트릭스 형태로 자동 갱신
                 if hasattr(self, '_apply_pmi_acceptance_criteria'):
                     self._apply_pmi_acceptance_criteria(ws)
+                normalize_pmi_cover_fonts(ws)
             else:
                 # PMI templates already contain their own date field. Do not use B9
                 # as a fallback because it belongs to the cover logo/header area.
