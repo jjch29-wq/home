@@ -1,0 +1,184 @@
+import unittest
+
+from openpyxl import Workbook
+
+from site_apps.central.src.reports.report_sheet_styler import ReportSheetStylerMixin
+from site_apps.central.src.reports.ndt_report_app import apply_pmi_standard_print_config
+
+
+class Harness(ReportSheetStylerMixin):
+    def __init__(self):
+        self.current_mode = "PMI"
+        self.config = {
+            "GAPJI_PRINT_END_ROW": 51,
+            "PRINT_END_ROW": 46,
+            "PMI_PRINT_END_ROW": 46,
+        }
+
+
+class PMIPrintAlignmentTests(unittest.TestCase):
+    def test_legacy_saved_values_are_migrated_to_company_standard(self):
+        config = {
+            'PMI_PRINT_END_ROW': '47',
+            'CUSTOM_ROW_HEIGHT_PMI_DATA': 19.5,
+            'MARGIN_PMI_DATA_LEFT': 0.5,
+        }
+
+        apply_pmi_standard_print_config(config)
+
+        self.assertEqual(config['PMI_PRINT_END_ROW'], 46)
+        self.assertEqual(config['PRINT_END_ROW'], 46)
+        self.assertEqual(config['CUSTOM_ROW_HEIGHT_PMI_DATA'], 21.2)
+        self.assertEqual(config['MARGIN_PMI_DATA_LEFT'], 0.40)
+        self.assertEqual(config['MARGIN_PMI_DATA_TOP'], 0.82)
+        self.assertEqual(config['PRINT_AREA_PMI_DATA'], 'A1:T46')
+
+    def test_cover_and_data_share_top_anchor_and_margins(self):
+        workbook = Workbook()
+        cover = workbook.active
+        data = workbook.create_sheet()
+        harness = Harness()
+
+        harness.force_print_settings(cover, context="COVER")
+        harness.force_print_settings(data, context="DATA")
+
+        for sheet in (cover, data):
+            self.assertFalse(sheet.print_options.verticalCentered)
+            self.assertTrue(sheet.print_options.horizontalCentered)
+            self.assertEqual(sheet.page_margins.left, 0.40)
+            self.assertEqual(sheet.page_margins.right, 0.40)
+            self.assertEqual(sheet.page_margins.top, 0.82)
+            self.assertEqual(sheet.page_margins.bottom, 0.25)
+
+    def test_final_company_layout_overrides_legacy_profile_values(self):
+        workbook = Workbook()
+        cover = workbook.active
+        data = workbook.create_sheet()
+        harness = Harness()
+
+        data.print_area = 'A1:T47'
+        for row in range(19, 46):
+            data.row_dimensions[row].height = 19.5
+        data.print_options.verticalCentered = True
+
+        cover.column_dimensions['I'].width = 13
+        data.column_dimensions['I'].width = 4.83
+        cover_width = harness._pmi_print_width(cover)
+        data_width = harness._pmi_print_width(data)
+
+        harness.enforce_pmi_standard_print_layout(cover, is_cover=True, cover_width=cover_width)
+        harness.enforce_pmi_standard_print_layout(data, is_cover=False, cover_width=cover_width)
+
+        self.assertEqual(str(cover.print_area), "'Sheet'!$A$1:$T$51")
+        self.assertEqual(str(data.print_area), "'Sheet1'!$A$1:$T$46")
+        self.assertEqual(cover.page_setup.fitToWidth, 1)
+        self.assertEqual(cover.page_setup.fitToHeight, 0)
+        self.assertEqual(data.page_setup.fitToWidth, 1)
+        self.assertEqual(data.page_setup.fitToHeight, 0)
+        self.assertTrue(all(data.row_dimensions[row].height == 21.2 for row in range(19, 46)))
+        self.assertEqual(
+            data.row_dimensions[46].height,
+            round(10.0 * data_width / cover_width, 2),
+        )
+        self.assertFalse(data.print_options.verticalCentered)
+
+    def test_cover_width_matches_data_without_squeezing_detail_columns(self):
+        workbook = Workbook()
+        cover = workbook.active
+        data = workbook.create_sheet()
+        harness = Harness()
+        cover.column_dimensions['I'].width = 13
+        cover.column_dimensions['J'].width = 13
+        data.column_dimensions['I'].width = 4.83
+        data.column_dimensions['J'].width = 4.61
+
+        original_detail_widths = {
+            column: cover.column_dimensions[column].width
+            for column in ('A', 'B', 'C', 'D', 'E', 'F', 'G', 'H')
+        }
+        harness.fit_pmi_cover_width_preserving_details(cover, data)
+
+        for column, width in original_detail_widths.items():
+            self.assertGreaterEqual(cover.column_dimensions[column].width, width)
+        label_width = sum(cover.column_dimensions[column].width for column in ('K', 'L', 'M'))
+        left_value_width = sum(cover.column_dimensions[column].width for column in ('E', 'F', 'G', 'H', 'I', 'J'))
+        value_width = sum(cover.column_dimensions[column].width for column in ('N', 'O', 'P', 'Q', 'R', 'S', 'T'))
+        total = harness._pmi_print_width(cover)
+        self.assertLess(label_width, value_width)
+        self.assertAlmostEqual(label_width / total, 0.17, places=2)
+        self.assertLessEqual(left_value_width / total, 0.36)
+        self.assertGreaterEqual(value_width / total, 0.26)
+        self.assertAlmostEqual(
+            total,
+            harness._pmi_print_width(data),
+            places=3,
+        )
+
+    def test_pmi_footer_tracks_bottom_of_report_box_and_aligns_with_margins(self):
+        workbook = Workbook()
+        workbook._fonts[0].name = "돋움"
+        cover = workbook.active
+        data = workbook.create_sheet()
+        harness = Harness()
+
+        # Simulate user's Korean Dotum 11pt PMI cover (~86.67 width, ~738.5pt content height)
+        for sheet in (cover, data):
+            for col in range(1, 21):
+                sheet.column_dimensions[chr(64 + col)].width = 86.67 / 20.0
+        for row in range(1, 51):
+            cover.row_dimensions[row].height = 738.5 / 50.0
+        for row in range(1, 19):
+            data.row_dimensions[row].height = (750.0 - 27 * 21.2) / 18.0
+
+        harness.enforce_pmi_standard_print_layout(cover, is_cover=True, cover_width=86.67)
+        harness.enforce_pmi_standard_print_layout(data, is_cover=False, cover_width=86.67)
+
+        for sheet in (cover, data):
+            self.assertTrue(sheet.HeaderFooter.alignWithMargins)
+            # Footer sits right below the report box (~1.10~1.40 in), balanced with 0.82 in top margin
+            self.assertGreaterEqual(sheet.page_margins.footer, 1.05)
+            self.assertLessEqual(sheet.page_margins.footer, 1.45)
+
+        # Shorter cover box raises the footer further so it stays right under the table
+        for row in range(1, 51):
+            cover.row_dimensions[row].height = 680.0 / 50.0
+        shorter_footer = harness._compute_pmi_footer_margin(cover, is_cover=True)
+        self.assertGreater(shorter_footer, cover.page_margins.footer)
+
+        # Very tall content clamps cleanly to >= 0.25 in without going negative
+        for row in range(1, 51):
+            cover.row_dimensions[row].height = 25.0
+        self.assertEqual(harness._compute_pmi_footer_margin(cover, is_cover=True), 0.25)
+
+    def test_stale_office_pc_custom_dimensions_cannot_override_pmi_layout(self):
+        config = {
+            'CUSTOM_ROWS_PMI_COVER': '1-50',
+            'CUSTOM_ROW_HEIGHT_PMI_COVER': 12.0,
+            'CUSTOM_COLS_PMI_COVER': 'A-T',
+            'CUSTOM_COL_WIDTH_PMI_COVER': 5.0,
+            'CUSTOM_COLS_PMI_DATA': 'A-T',
+            'CUSTOM_COL_WIDTH_PMI_DATA': 4.0,
+            'CUSTOM_ROWS_COVER': '1-50',
+            'CUSTOM_COLS_COVER': 'A-T',
+        }
+        apply_pmi_standard_print_config(config)
+
+        self.assertEqual(config['CUSTOM_ROWS_PMI_COVER'], '')
+        self.assertEqual(config['CUSTOM_COLS_PMI_COVER'], '')
+        self.assertEqual(config['CUSTOM_COLS_PMI_DATA'], '')
+
+        workbook = Workbook()
+        cover = workbook.active
+        cover.column_dimensions['A'].width = 6.5
+        cover.row_dimensions[11].height = 18.0
+
+        harness = Harness()
+        harness.config = config
+        harness.apply_custom_dimensions(cover, 'COVER')
+
+        self.assertEqual(cover.column_dimensions['A'].width, 6.5)
+        self.assertEqual(cover.row_dimensions[11].height, 18.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

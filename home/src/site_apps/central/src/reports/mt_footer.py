@@ -166,12 +166,20 @@ def restore_mt_footer_pictures(template, output):
             odd_footer = header_footer.find(f'{{{MAIN}}}oddFooter')
             source_hf = source_xml.find(f'{{{MAIN}}}headerFooter')
             source_odd = source_hf.find(f'{{{MAIN}}}oddFooter') if source_hf is not None else None
-            if odd_footer is not None and odd_footer.text:
+            if odd_footer is not None and (odd_footer.text or '').strip():
                 if '&G' not in odd_footer.text and source_odd is not None and '&G' in (source_odd.text or ''):
                     odd_footer.text += '&R&"바탕,굵게"&10 &G'
-            elif odd_footer is None and source_odd is not None:
+            elif source_odd is not None:
                 import copy
-                header_footer.append(copy.deepcopy(source_odd))
+                if odd_footer is not None:
+                    odd_footer.text = source_odd.text
+                    odd_footer.attrib.clear()
+                    odd_footer.attrib.update(source_odd.attrib)
+                else:
+                    # Maintain OpenXML XSD order: oddHeader -> oddFooter -> evenHeader -> ...
+                    odd_header = header_footer.find(f'{{{MAIN}}}oddHeader')
+                    insert_idx = list(header_footer).index(odd_header) + 1 if odd_header is not None else 0
+                    header_footer.insert(insert_idx, copy.deepcopy(source_odd))
 
         _insert_in_schema_order(target_xml, new_ref)
         result[target_sheet] = ET.tostring(target_xml, encoding='utf-8')

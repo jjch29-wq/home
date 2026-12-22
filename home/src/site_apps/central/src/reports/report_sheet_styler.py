@@ -10,7 +10,7 @@ import openpyxl
 from openpyxl.cell.cell import MergedCell
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.styles import Alignment, Font, Border, Side
-from openpyxl.utils.cell import coordinate_from_string, coordinate_to_tuple, column_index_from_string
+from openpyxl.utils.cell import coordinate_from_string, coordinate_to_tuple, column_index_from_string, get_column_letter
 
 thin_side = Side(style='thin')
 medium_side = Side(style='medium')
@@ -393,21 +393,23 @@ class ReportSheetStylerMixin:
             ws.page_margins.top    = _margin('TOP',    0.2)
             ws.page_margins.bottom = _margin('BOTTOM', 0.2)
             if mode == "PMI":
-                # [PMI 여백 표준화] 템플릿 원본 규격(0.25인치, 약 6.35mm / 5~7mm)으로 완전 복원하여
-                # 4페이지 분할을 원천 차단하고 갑지/을지 1장 맞춤 및 좌우 여백을 완벽 일치시킴
-                ws.page_margins.left  = 0.25
-                ws.page_margins.right = 0.25
-                ws.page_margins.top   = 0.25
+                # [PMI 여백 표준화] 좌우 0.40, 위 0.82, 아래 0.25인치로 통일한다.
+                # 세로 중앙 정렬을 끄고 위쪽 여백을 기준으로 갑지/을지 위치를 고정하며
+                # 상단 여백과 바닥글 하단 여백이 대칭(~22mm)이 되도록 맞춘다.
+                ws.print_options.verticalCentered = False
+                ws.page_margins.left  = 0.40
+                ws.page_margins.right = 0.40
+                ws.page_margins.top   = 0.82
                 ws.page_margins.bottom = 0.25
                 if hasattr(self, 'config'):
-                    self.config['MARGIN_PMI_COVER_LEFT'] = 0.25
-                    self.config['MARGIN_PMI_COVER_RIGHT'] = 0.25
-                    self.config['MARGIN_PMI_DATA_LEFT'] = 0.25
-                    self.config['MARGIN_PMI_DATA_RIGHT'] = 0.25
+                    self.config['MARGIN_PMI_COVER_LEFT'] = 0.40
+                    self.config['MARGIN_PMI_COVER_RIGHT'] = 0.40
+                    self.config['MARGIN_PMI_DATA_LEFT'] = 0.40
+                    self.config['MARGIN_PMI_DATA_RIGHT'] = 0.40
                 if hasattr(self, 'setting_vars'):
                     for k in ['MARGIN_PMI_COVER_LEFT', 'MARGIN_PMI_COVER_RIGHT', 'MARGIN_PMI_DATA_LEFT', 'MARGIN_PMI_DATA_RIGHT']:
                         if k in self.setting_vars:
-                            try: self.setting_vars[k].set("0.25")
+                            try: self.setting_vars[k].set("0.40")
                             except: pass
             else:
                 ws.page_margins.left   = _margin('LEFT',   0.5)
@@ -453,6 +455,12 @@ class ReportSheetStylerMixin:
             except: pass
 
             full_context = f"{mode}_{context}" if "_" not in context else context
+
+            # PMI uses the standardized company print geometry (cover 4-block widths,
+            # data rows 19-45 = 21.2pt, dynamic footer). Ignore stale per-PC custom
+            # row/column overrides so synced reports stay identical across machines.
+            if mode == "PMI":
+                return
 
             # Row Adjustment
             row_range_str = (self.config.get(f"CUSTOM_ROWS_{full_context}", "") or 
@@ -507,6 +515,151 @@ class ReportSheetStylerMixin:
                             ws.column_dimensions[c_clean].width = width
         except Exception as e:
             print(f"[DEBUG] Custom dimension failed for {context}: {e}")
+
+    @staticmethod
+    def _pmi_print_width(ws):
+        """Return the source width of the A:T PMI print area in Excel units."""
+        default_width = ws.sheet_format.defaultColWidth or 8.43
+        return sum(
+            ws.column_dimensions[get_column_letter(column)].width or default_width
+            for column in range(1, 21)
+        )
+
+    def fit_pmi_cover_width_preserving_details(self, cover, data_sheet):
+        """Match the data A:T width with balanced 4-block cover proportions (A:D, E:J, K:M, N:T)."""
+        cover_default = cover.sheet_format.defaultColWidth or 8.43
+        target_width = self._pmi_print_width(data_sheet)
+        if target_width <= 0:
+            return 1.0
+
+        def _block_width(cols):
+            return sum(
+                cover.column_dimensions[get_column_letter(c)].width or cover_default
+                for c in cols
+            )
+
+        def _scale_block(cols, target):
+            cur = _block_width(cols)
+            if cur <= 0 or target <= 0:
+                return
+            factor = target / cur
+            for c in cols:
+                letter = get_column_letter(c)
+                w = cover.column_dimensions[letter].width or cover_default
+                cover.column_dimensions[letter].width = round(w * factor, 4)
+
+        ad_cols = range(1, 5)    # 좌측 항목명 (A:D)
+        ej_cols = range(5, 11)   # 좌측 값 (E:J)
+        eh_cols = range(5, 9)    # 좌측 값 중 A:H 보호 영역
+        km_cols = range(11, 14)  # 우측 항목명 (K:M)
+        nt_cols = range(14, 21)  # 우측 값 (N:T)
+
+        orig_ad = _block_width(ad_cols)
+        orig_ej = _block_width(ej_cols)
+        orig_eh = _block_width(eh_cols)
+        orig_total = self._pmi_print_width(cover)
+
+        # Target balanced 50:50 split — Left: A:D (~18%) + E:J (~32%), Right: K:M (~17%) + N:T (~33%)
+        target_ad = max(orig_ad, target_width * 0.18)
+        target_km = target_width * 0.17
+        remaining = target_width - target_ad - target_km
+        if remaining <= 0:
+            return 1.0
+
+        # Ensure E:H columns never shrink below original widths while keeping E:J compact (~32%)
+        min_ej = orig_ej * (orig_eh / orig_eh) if orig_ej > 0 and orig_eh > 0 else 0.0
+        desired_ej = target_width * 0.32
+        target_ej = min(remaining * 0.56, max(desired_ej, min_ej if orig_total > target_width else 0.0))
+        target_nt = remaining - target_ej
+        if target_nt <= target_km:
+            target_nt = max(target_km + 1.0, remaining * 0.48)
+            target_ej = remaining - target_nt
+
+        _scale_block(ad_cols, target_ad)
+        _scale_block(ej_cols, target_ej)
+        _scale_block(km_cols, target_km)
+        _scale_block(nt_cols, target_nt)
+
+        return target_width / orig_total if orig_total > 0 else 1.0
+
+    def _compute_pmi_footer_margin(self, ws, *, is_cover):
+        """Place the native Excel footer cleanly right below the PMI report bottom border."""
+        a4_width_in = 210.0 / 25.4   # 8.2677 in
+        a4_height_in = 297.0 / 25.4  # 11.6929 in
+        left_in = float(ws.page_margins.left if ws.page_margins.left is not None else 0.40)
+        right_in = float(ws.page_margins.right if ws.page_margins.right is not None else 0.40)
+        top_in = float(ws.page_margins.top if ws.page_margins.top is not None else 0.82)
+        printable_width_pt = max(72.0, (a4_width_in - left_in - right_in) * 72.0)
+
+        # Match Excel's column width scaling: Korean 11pt default fonts (돋움/굴림/맑은 고딕/바탕)
+        # render wider per character (~7.75 px/char) than Calibri 11pt (~7.0 px/char).
+        px_per_char = 7.75
+        try:
+            wb_fonts = getattr(ws.parent, '_fonts', None)
+            if wb_fonts:
+                base_name = str(getattr(wb_fonts[0], 'name', '') or '').strip().lower()
+                if base_name in ('calibri', 'arial', 'tahoma', 'segoe ui', 'verdana'):
+                    px_per_char = 7.0
+        except Exception:
+            pass
+
+        default_col_w = float(ws.sheet_format.defaultColWidth or 8.43)
+        total_px = 0.0
+        for col in range(1, 21):
+            w = ws.column_dimensions[get_column_letter(col)].width
+            total_px += float(w if w is not None else default_col_w) * px_per_char + 5.0
+        source_width_pt = max(1.0, total_px * 0.75)
+        scale = min(1.0, printable_width_pt / source_width_pt)
+
+        box_end_row = 50 if is_cover else 45
+        default_row_h = float(ws.sheet_format.defaultRowHeight or 16.5)
+        box_height_pt = sum(
+            float(ws.row_dimensions[r].height if ws.row_dimensions[r].height is not None else default_row_h)
+            for r in range(1, box_end_row + 1)
+        )
+        printed_box_h_in = (box_height_pt * scale) / 72.0
+        bottom_space_in = a4_height_in - top_in - printed_box_h_in
+
+        # Excel renders the VML/text footer top ~0.10 in below page_margins.footer.
+        # Setting footer = bottom_space_in - 0.08 leaves a crisp ~0.18 in (~4.5 mm) gap
+        # directly under the report box bottom border without touching the line.
+        footer_in = max(0.25, bottom_space_in - 0.08)
+        return round(footer_in, 2)
+
+    def enforce_pmi_standard_print_layout(self, ws, *, is_cover, cover_width=None):
+        """Apply the approved PMI page geometry after all user/template overrides."""
+        ws.page_setup.orientation = 'portrait'
+        ws.page_setup.paperSize = 9
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        # Preserve the template's column proportions. Limiting the height to
+        # one page can shrink the entire sheet when the top margin is large.
+        ws.page_setup.fitToHeight = 0
+        ws.page_setup.scale = None
+        ws.print_options.horizontalCentered = True
+        ws.print_options.verticalCentered = False
+        ws.page_margins.left = 0.40
+        ws.page_margins.right = 0.40
+        ws.page_margins.top = 0.82
+        ws.page_margins.bottom = 0.25
+        ws.HeaderFooter.alignWithMargins = True
+
+        if is_cover:
+            ws.print_area = 'A1:T51'
+            ws.row_dimensions[51].height = 10.0
+            ws.page_margins.footer = self._compute_pmi_footer_margin(ws, is_cover=True)
+            return
+
+        ws.print_area = 'A1:T46'
+        for row in range(19, 46):
+            ws.row_dimensions[row].height = 21.2
+        # Both sheets are fitted to the same printable page width, but their
+        # source A:T widths differ. Scale the spacer below the outer border so
+        # its printed height matches the cover's 10pt row 51 spacer.
+        data_width = self._pmi_print_width(ws)
+        reference_width = float(cover_width or data_width)
+        ws.row_dimensions[46].height = round(10.0 * data_width / reference_width, 2)
+        ws.page_margins.footer = self._compute_pmi_footer_margin(ws, is_cover=False)
 
     def safe_set_value(self, ws, coord, value, align=None):
         """병합된 셀이라도 기준 셀(Top-Left)을 찾아 안전하게 값을 입력합니다. (성능 최적화 버전)"""

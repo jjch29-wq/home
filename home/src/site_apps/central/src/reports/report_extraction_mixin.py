@@ -1100,32 +1100,34 @@ class ReportExtractionMixin:
                 material_title = self.config.get('GAPJI_MATERIAL', '')
             material_title = material_title or grp['name']
 
-            ws.merge_cells('C24:H24')
+            ws.merge_cells('C24:I24')
             ws['C24'] = f"Acceptance Criteria(%) : {material_title}"
-            _style_range(ws, 'C24:H24', font=compact_title_font, alignment=align_c)
+            _style_range(ws, 'C24:I24', font=compact_title_font, alignment=align_c)
 
             ws.row_dimensions[25].height = 20.0
             ws.merge_cells('C25:E25')
             ws['C25'] = 'Element'
             _style_range(ws, 'C25:E25', font=compact_header_font, alignment=align_c, border=b_thin)
 
-            ws.merge_cells('F25:H25')
+            ws.merge_cells('F25:I25')
             ws['F25'] = 'Composition,%'
-            _style_range(ws, 'F25:H25', font=compact_header_font, alignment=align_c, border=b_thin)
+            _style_range(ws, 'F25:I25', font=compact_header_font, alignment=align_c, border=b_thin)
 
             for idx, el_k in enumerate(target_elems, start=26):
                 full_n = elem_full_names.get(el_k, el_k)
                 val_txt = _format_limit_korean(grp['limits'], el_k)
+                ws.row_dimensions[idx].height = 20.0
                 ws.merge_cells(f'C{idx}:E{idx}')
                 ws[f'C{idx}'] = full_n
                 _style_range(ws, f'C{idx}:E{idx}', font=compact_data_font, alignment=align_c, border=b_thin)
 
-                ws.merge_cells(f'F{idx}:H{idx}')
+                ws.merge_cells(f'F{idx}:I{idx}')
                 ws[f'F{idx}'] = val_txt
-                _style_range(ws, f'F{idx}:H{idx}', font=compact_data_font, alignment=align_c, border=b_thin)
+                _style_range(ws, f'F{idx}:I{idx}', font=compact_data_font, alignment=align_c, border=b_thin)
 
             tolerance_row = 26 + len(target_elems)
-            tolerance_range = f'C{tolerance_row}:H{tolerance_row}'
+            ws.row_dimensions[tolerance_row].height = 20.0
+            tolerance_range = f'C{tolerance_row}:I{tolerance_row}'
             ws.merge_cells(tolerance_range)
             ws[f'C{tolerance_row}'] = '* Tolerance ±10%'
             _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
@@ -3255,9 +3257,12 @@ class ReportExtractionMixin:
                 template_path = filedialog.askopenfilename(
                     title=f"{mode} / {code or '코드 미확인'} 성적서 양식 선택",
                     filetypes=[("Excel 양식", "*.xlsx *.xlsm")],
+                    initialdir=self.config.get(f'{mode}_LAST_OPEN_DIR') or None,
                 )
                 if not template_path:
                     return
+                self.config[f'{mode}_LAST_OPEN_DIR'] = os.path.dirname(template_path)
+                self.save_settings(silent=True)
             template_var.set(template_path)
         elif not smb_mode and not os.path.isfile(template_path):
             from site_apps.central.src.services.template_library import resolve_template
@@ -3337,9 +3342,12 @@ class ReportExtractionMixin:
                     return
                 template_path = filedialog.askopenfilename(
                     title=f"{mode} 성적서 양식 선택", filetypes=[("Excel 양식", "*.xlsx *.xlsm")],
+                    initialdir=self.config.get(f'{mode}_LAST_OPEN_DIR') or None,
                 )
                 if not template_path:
                     return
+                self.config[f'{mode}_LAST_OPEN_DIR'] = os.path.dirname(template_path)
+                self.save_settings(silent=True)
             if not os.path.isfile(template_path):
                 messagebox.showerror("양식 확인", f"{mode} 양식 파일을 선택해 주세요.\n{template_path}")
                 return
