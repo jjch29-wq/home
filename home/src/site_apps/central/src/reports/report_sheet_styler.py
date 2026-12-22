@@ -300,7 +300,7 @@ class ReportSheetStylerMixin:
                 else:
                     # [NEW] Highly Dynamic print area for Eulji
                     key = f"{mode}_PRINT_END_ROW" if mode != "PMI" else "PRINT_END_ROW"
-                    end_r = int(self.config.get(key, 47))
+                    end_r = int(self.config.get(key, 46 if mode == "PMI" else 47))
                     if end_r > 0:
                         if mode == "PAUT":
                             ws.print_area = f'A1:AH{end_r}'

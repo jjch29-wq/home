@@ -266,11 +266,13 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             'FOOTER_DATA_ANCHOR': "M46", 'FOOTER_DATA_W': 100.0, 'FOOTER_DATA_H': 15.0, 'FOOTER_DATA_X': 25.0, 'FOOTER_DATA_Y': 10.0,
             'FOOTER_PT_DATA_ANCHOR': "A46", 'FOOTER_PT_DATA_W': 100.0, 'FOOTER_PT_DATA_H': 25.0, 'FOOTER_PT_DATA_X': 3.0, 'FOOTER_PT_DATA_Y': 7.0,
             'MARGIN_DATA_TOP': 0.2, 'MARGIN_DATA_BOTTOM': 0.0, 'MARGIN_DATA_LEFT': 0.5, 'MARGIN_DATA_RIGHT': 0.3, 'PRINT_SCALE_DATA': 95,
-            'START_ROW': 19, 'DATA_END_ROW': 45, 'PRINT_END_ROW': 47,
+            'START_ROW': 19, 'DATA_END_ROW': 45, 'PRINT_END_ROW': 46,
+            'PMI_START_ROW': 19, 'PMI_DATA_END_ROW': 45, 'PMI_PRINT_END_ROW': 46,
             # [NEW] 선택적 행/열 조절용 설정
             'CUSTOM_ROWS_COVER': '23-38', 'CUSTOM_ROW_HEIGHT_COVER': 21.0,
             'CUSTOM_COLS_COVER': '', 'CUSTOM_COL_WIDTH_COVER': 10.0,
             'CUSTOM_ROWS_DATA': '', 'CUSTOM_ROW_HEIGHT_DATA': 20.55,
+            'CUSTOM_ROWS_PMI_DATA': '19-45', 'CUSTOM_ROW_HEIGHT_PMI_DATA': 21.2,
             'CUSTOM_COLS_DATA': '', 'CUSTOM_COL_WIDTH_DATA': 10.0,
             
             # PAUT Specific (B31.1)
@@ -1225,8 +1227,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
 
             # [NEW] 탭별 전용 행 설정 강제 저장
             self.config["PMI_START_ROW"] = self.config.get("START_ROW", 19)
-            self.config["PMI_DATA_END_ROW"] = self.config.get("DATA_END_ROW", 47)
-            self.config["PMI_PRINT_END_ROW"] = self.config.get("PRINT_END_ROW", 47)
+            self.config["PMI_DATA_END_ROW"] = self.config.get("DATA_END_ROW", 45)
+            self.config["PMI_PRINT_END_ROW"] = self.config.get("PRINT_END_ROW", 46)
 
             # [NEW] Window State Capture
             if not getattr(self, 'is_embedded', False) and hasattr(self.root, 'geometry'):
