@@ -739,10 +739,26 @@ class NDTReportRunnersMixin:
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
                             elif is_triple_mode:
-                                img.width = 84
-                                img.height = 84
+                                from openpyxl.utils.cell import get_column_letter
+                                stamp_px = 84
+                                right_margin_px = 3
+                                # Place 84x84px stamp right-aligned flush in front of Column K (0-based col 10)
+                                rem_px = float(stamp_px + right_margin_px)
+                                anchor_col = 9  # J열 (0-based)
+                                anchor_off_px = 0.0
+                                default_w = sheet.sheet_format.defaultColWidth or 8.43
+                                for col_i in range(9, -1, -1):
+                                    w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.58 + 5.0)
+                                    if col_px >= rem_px:
+                                        anchor_col = col_i
+                                        anchor_off_px = col_px - rem_px
+                                        break
+                                    rem_px -= col_px
+                                img.width = stamp_px
+                                img.height = stamp_px
                                 img.anchor = OneCellAnchor(
-                                    _from=AnchorMarker(col=8, colOff=140000, row=4, rowOff=0),
+                                    _from=AnchorMarker(col=anchor_col, colOff=pixels_to_EMU(round(anchor_off_px)), row=4, rowOff=0),
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
                             else:
@@ -1492,7 +1508,7 @@ class NDTReportRunnersMixin:
                             except: pass
                             cell = s["N3"]
 
-                    cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+                    cell.alignment = Alignment(horizontal='right', vertical='center', shrink_to_fit=True)
                     cell.font = Font(name='맑은 고딕', size=11, bold=True)
                     # 단어 사이의 간격을 인위적으로 늘림
                     self.safe_set_value(s, cell.coordinate, f"Page    {page_num}    of    {total_p}")
