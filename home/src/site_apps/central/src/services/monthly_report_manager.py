@@ -58,6 +58,11 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         'W-2026-A-09': '김종필',
         'W-2024-A-22': '김영준',
         'W-2024-A-36': '노정래',
+        'W-2026-A-22': '황의식',
+        'W-2026-A-20': '박은식',
+        'W-2026-A-21': '이종군',
+        'W-2026-A-23': '이동수',
+        'W-2026-A-19': '김태영',
     }
 
     def __init__(self, template_path):
