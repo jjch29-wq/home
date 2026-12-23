@@ -56,6 +56,21 @@ def hot_tapping_points(items):
     return result
 
 
+def fit_header_address(sheet):
+    """Ensure the company address in D6 fits completely without right-edge clipping."""
+    from copy import copy as _copy
+    cell = sheet['D6']
+    val = str(cell.value or '')
+    if '용진빌딩' in val or '바우뫼로' in val:
+        normalized = re.sub(r'\s{2,}', ' ', val).strip()
+        cell.value = normalized
+        if cell.font:
+            new_font = _copy(cell.font)
+            new_font.size = min(float(new_font.size or 10), 9.0)
+            cell.font = new_font
+        cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+
+
 def fit_equipment_labels(sheet):
     """Give bilingual equipment labels their full reserved label area."""
     for merged in list(sheet.merged_cells.ranges):
@@ -108,12 +123,20 @@ def mt_data_positions(workbook, count, copy_page):
     pages = [continuation]
     for number in range(1, (remaining + 28) // 29):
         pages.append(copy_page(number + 2))
+    from copy import copy as _copy
     for sheet in pages:
         for row in range(10, 39):
             for merged in list(sheet.merged_cells.ranges):
                 if merged.min_row == merged.max_row == row and merged.min_col == 1 and merged.max_col == 5:
+                    saved_borders = [_copy(sheet.cell(row, col).border) for col in range(1, 6)]
                     sheet.unmerge_cells(str(merged))
                     sheet.merge_cells(start_row=row, end_row=row, start_column=2, end_column=5)
+                    # Restore horizontal hair/thin gridlines on B:E and outer left border on A.
+                    for idx, col in enumerate(range(1, 6)):
+                        restored = _copy(saved_borders[idx])
+                        if col == 1:
+                            restored.right = None
+                        sheet.cell(row, col).border = restored
         rows = min(remaining, 29)
         positions.extend((sheet, row) for row in range(10, 10 + rows))
         remaining -= rows

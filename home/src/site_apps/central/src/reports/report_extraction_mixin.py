@@ -1632,8 +1632,6 @@ class ReportExtractionMixin:
                     seam_match = re.search(r'\(([^)]+)\)', work_cat)
                     if seam_match:
                         seam_label = seam_match.group(1).strip()
-                        if re.fullmatch(r'L(\d+.*)', joint, flags=re.IGNORECASE):
-                            joint = 'S' + joint[1:]
                         seam_tag = f"({seam_label})"
                         if seam_label.upper() not in joint.upper():
                             joint = f"{joint} {seam_tag}"

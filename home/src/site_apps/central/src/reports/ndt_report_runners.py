@@ -1419,8 +1419,10 @@ class NDTReportRunnersMixin:
 
             # 갑지 (Cover)
             ws0 = wb.worksheets[0]
-            from site_apps.central.src.reports.mt_report_layout import fit_equipment_labels
+            from site_apps.central.src.reports.mt_report_layout import fit_equipment_labels, fit_header_address
             fit_equipment_labels(ws0)
+            for sheet in wb.worksheets:
+                fit_header_address(sheet)
             self._write_gapji_metadata(ws0, mode="MT")
             temperature = self.mt_surface_temp.get().strip()
             if temperature:
@@ -1497,15 +1499,25 @@ class NDTReportRunnersMixin:
                     interpretation = '관련지시 없음'
                 self.safe_set_value(ws, interp_cell.coordinate, interpretation)
 
-                # [MT] Remarks (Col 21) 에는 비고
+                # [MT] Remarks (Col 21) 에는 비고 + 용접사 + 개별 검사길이(M)
                 remarks_cell = ws.cell(row=current_row, column=21)
                 remarks = str(item.get('Remarks', '') or '').strip()
                 welder = str(item.get('Welder', '') or '').strip()
-                self.safe_set_value(ws, remarks_cell.coordinate,
-                                    '\n'.join(value for value in (remarks, welder) if value))
+                raw_len = str(item.get('Tested Length') or item.get('_source_tested_length') or '').strip()
+                length_text = ''
+                if raw_len and 'Length:' not in remarks and not re.search(r'\d+(?:\.\d+)?\s*[Mm]\b', remarks):
+                    try:
+                        length_text = f"{float(raw_len):.4f} M"
+                    except ValueError:
+                        length_text = raw_len
+                remark_lines = [value for value in (remarks, welder, length_text) if value]
+                self.safe_set_value(ws, remarks_cell.coordinate, '\n'.join(remark_lines))
                 remarks_cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
-                if remarks and welder:
-                    ws.row_dimensions[current_row].height = max(ws.row_dimensions[current_row].height or 15, 30)
+                if len(remark_lines) >= 2:
+                    ws.row_dimensions[current_row].height = max(
+                        ws.row_dimensions[current_row].height or 15,
+                        28 if len(remark_lines) == 2 else 36,
+                    )
 
                 # 스타일링 (가운데 정렬)
                 for c in [1, 2, 6, 8, 11, 12]:
