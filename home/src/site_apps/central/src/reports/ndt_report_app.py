@@ -792,27 +792,28 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                     self.config.update(saved_data)
                     apply_pmi_standard_print_config(self.config)
                     
-                    # Restore Path StringVars in UI
-                    pmi_tp = self.config.get('PMI_TEMPLATE_PATH', "")
+                    # Restore Path StringVars in UI (auto-remap relocated Google Drive letters across PCs)
+                    from site_apps.central.src.reports.report_extraction_mixin import resolve_relocated_cloud_path
+                    pmi_tp = resolve_relocated_cloud_path(self.config.get('PMI_TEMPLATE_PATH', ""))
                     if pmi_tp and not os.path.exists(pmi_tp):
                         for candidate in ("home/data/PMI-템플릿보고서.xlsx", "home/data/SIT-PMI-001.xlsx", "home/data/SIT-PMI-K3 롯데 템플릿보고서.xlsm"):
                             full_c = os.path.abspath(candidate)
                             if os.path.exists(full_c):
                                 pmi_tp = full_c
                                 break
-                    self.target_file_path.set(self.config.get('PMI_TARGET_PATH', ""))
+                    self.target_file_path.set(resolve_relocated_cloud_path(self.config.get('PMI_TARGET_PATH', "")))
                     self.template_file_path.set(pmi_tp)
-                    self.rt_target_file_path.set(self.config.get('RT_TARGET_PATH', ""))
-                    self.rt_template_file_path.set(self.config.get('RT_TEMPLATE_PATH', ""))
-                    self.kogas_target_file_path.set(self.config.get('KOGAS_TARGET_PATH', ""))
-                    self.kogas_template_file_path.set(self.config.get('KOGAS_TEMPLATE_PATH', ""))
-                    self.pt_target_file_path.set(self.config.get('PT_TARGET_PATH', ""))
-                    self.pt_template_file_path.set(self.config.get('PT_TEMPLATE_PATH', ""))
-                    self.mt_target_file_path.set(self.config.get('MT_TARGET_PATH', ''))
-                    self.mt_template_file_path.set(self.config.get('MT_TEMPLATE_PATH', ''))
+                    self.rt_target_file_path.set(resolve_relocated_cloud_path(self.config.get('RT_TARGET_PATH', "")))
+                    self.rt_template_file_path.set(resolve_relocated_cloud_path(self.config.get('RT_TEMPLATE_PATH', "")))
+                    self.kogas_target_file_path.set(resolve_relocated_cloud_path(self.config.get('KOGAS_TARGET_PATH', "")))
+                    self.kogas_template_file_path.set(resolve_relocated_cloud_path(self.config.get('KOGAS_TEMPLATE_PATH', "")))
+                    self.pt_target_file_path.set(resolve_relocated_cloud_path(self.config.get('PT_TARGET_PATH', "")))
+                    self.pt_template_file_path.set(resolve_relocated_cloud_path(self.config.get('PT_TEMPLATE_PATH', "")))
+                    self.mt_target_file_path.set(resolve_relocated_cloud_path(self.config.get('MT_TARGET_PATH', '')))
+                    self.mt_template_file_path.set(resolve_relocated_cloud_path(self.config.get('MT_TEMPLATE_PATH', '')))
                     self.mt_surface_temp.set(str(self.config.get('MT_SURFACE_TEMP', '')))
-                    self.paut_target_file_path.set(self.config.get('PAUT_TARGET_PATH', ""))
-                    self.paut_template_file_path.set(self.config.get('PAUT_TEMPLATE_PATH', ""))
+                    self.paut_target_file_path.set(resolve_relocated_cloud_path(self.config.get('PAUT_TARGET_PATH', "")))
+                    self.paut_template_file_path.set(resolve_relocated_cloud_path(self.config.get('PAUT_TEMPLATE_PATH', "")))
                 self.log("[SUCCESS] 사용자 저장 설정을 모두 불러왔습니다.")
                 
                 # Restore Window Geometry/State

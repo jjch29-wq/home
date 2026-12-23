@@ -16,6 +16,123 @@ logger = logging.getLogger(__name__)
 
 class ReportPreviewViewMixin:
     """비파괴검사 보고서 미리보기 창, 공법별 툴바, 사이드바, 갑지 메타 UI 관리 Mixin"""
+
+    def _create_multiline_var_entry(self, parent, var, *, height=2, width=15, readonly=False):
+        """Create a compact 2-line Text input bound two-way to a StringVar (Enter / Alt+Enter wraps, Tab moves focus)."""
+        widget = tk.Text(
+            parent,
+            height=height,
+            width=width,
+            font=("Malgun Gothic", 9),
+            wrap="word",
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=1,
+            highlightbackground="#cbd5e1",
+            highlightcolor="#2563eb",
+            background="#f1f5f9" if readonly else "#ffffff",
+            padx=4,
+            pady=2,
+            undo=True,
+            exportselection=False,
+        )
+        initial = str(var.get() or "")
+        if initial:
+            widget.insert("1.0", initial)
+        if readonly:
+            widget.configure(state="disabled")
+
+        syncing = [False]
+
+        def _push_to_var(_event=None):
+            if readonly or syncing[0] or not widget.winfo_exists():
+                return
+            txt = widget.get("1.0", "end-1c").replace("\r\n", "\n").replace("\r", "\n")
+            if var.get() != txt:
+                syncing[0] = True
+                try:
+                    var.set(txt)
+                finally:
+                    syncing[0] = False
+
+        def _pull_from_var(*_args):
+            if syncing[0] or not widget.winfo_exists():
+                return
+            val = str(var.get() or "")
+            cur = widget.get("1.0", "end-1c")
+            if cur != val:
+                syncing[0] = True
+                try:
+                    if readonly:
+                        widget.configure(state="normal")
+                    widget.delete("1.0", "end")
+                    if val:
+                        widget.insert("1.0", val)
+                    if readonly:
+                        widget.configure(state="disabled")
+                finally:
+                    syncing[0] = False
+
+        def _on_focus_out(_event=None):
+            if not readonly and widget.winfo_exists():
+                raw = widget.get("1.0", "end-1c")
+                cleaned = "\n".join(ln.strip() for ln in raw.splitlines() if ln.strip())
+                if cleaned != raw:
+                    syncing[0] = True
+                    try:
+                        widget.delete("1.0", "end")
+                        if cleaned:
+                            widget.insert("1.0", cleaned)
+                        var.set(cleaned)
+                    finally:
+                        syncing[0] = False
+                else:
+                    _push_to_var()
+            if hasattr(self, "save_settings"):
+                self.save_settings()
+
+        def _insert_newline(_event=None):
+            if readonly:
+                return "break"
+            widget.insert(tk.INSERT, "\n")
+            _push_to_var()
+            return "break"
+
+        def _focus_next(_event=None):
+            nxt = widget.tk_focusNext()
+            if nxt is not None:
+                nxt.focus_set()
+            return "break"
+
+        def _focus_prev(_event=None):
+            prv = widget.tk_focusPrev()
+            if prv is not None:
+                prv.focus_set()
+            return "break"
+
+        def _on_modified(_event=None):
+            if not widget.winfo_exists():
+                return
+            if widget.edit_modified():
+                _push_to_var()
+                try:
+                    widget.edit_modified(False)
+                except tk.TclError:
+                    pass
+
+        widget.edit_modified(False)
+        var.trace_add("write", _pull_from_var)
+        widget.bind("<<Modified>>", _on_modified)
+        widget.bind("<KeyRelease>", _push_to_var)
+        widget.bind("<<Paste>>", lambda _e: widget.after_idle(_push_to_var))
+        widget.bind("<<Cut>>", lambda _e: widget.after_idle(_push_to_var))
+        widget.bind("<Alt-Return>", _insert_newline)
+        widget.bind("<Shift-Return>", _insert_newline)
+        widget.bind("<Tab>", _focus_next)
+        widget.bind("<Shift-Tab>", _focus_prev)
+        widget.bind("<FocusOut>", _on_focus_out)
+        return widget
+
     def _create_smb_result_preview_ui(self, parent, mode):
         from site_apps.central.src.reports.ndt_history_import import SMB_RESULT_FIELDS, uses_smb_result_columns
 
@@ -388,7 +505,7 @@ class ReportPreviewViewMixin:
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._apply_mt_item_selection())
             elif mode == 'PMI' and lbl == '품명:':
                 ent = ttk.Combobox(block, textvariable=var, width=15,
-                                   values=('PIPE', 'ELBOW', 'TEE', 'REDUCER', 'FLANGE', 'VALVE', 'FITTING', 'WELD', 'BEAM/COLUMN', 'HOT TAPPING'))
+                                   values=('PIPE', 'ELBOW', 'TEE', 'REDUCER', 'FLANGE', 'VALVE', 'FITTING', 'WELD', 'BEAM/COLUMN', 'HOT TAPPING', 'PAD'))
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._on_pmi_item_changed())
                 ent.bind('<FocusOut>', lambda _event: [self._on_pmi_item_changed(), self.save_settings()])
                 self.pmi_item_combobox = ent
@@ -417,6 +534,11 @@ class ReportPreviewViewMixin:
                     ),
                 )
                 ent.bind('<FocusOut>', lambda _event, m=mode: self._on_gapji_material_selected(m, from_focus_out=True))
+            elif mode == 'PMI' and lbl == '공사명:':
+                ent = self._create_multiline_var_entry(
+                    block, var, height=2, width=15, readonly=fixed_field
+                )
+                self.pmi_project_text = ent
             else:
                 ent = ttk.Entry(
                     block, textvariable=var, width=15,
@@ -424,7 +546,8 @@ class ReportPreviewViewMixin:
                 )
                 ent.bind("<FocusOut>", lambda e: self.save_settings())
             ent.grid(row=r, column=c+1, sticky='ew', padx=2, pady=2)
-            ent.bind("<Return>", lambda e: [self.root.focus_set(), self.save_settings()])
+            if not (mode == 'PMI' and lbl == '공사명:'):
+                ent.bind("<Return>", lambda e: [self.root.focus_set(), self.save_settings()])
             # Add to setting_vars for auto-save
             cfg_key = f"GAPJI_{lbl.replace(':', '').upper()}"
             if "공사명" in lbl: cfg_key = "GAPJI_PROJECT"

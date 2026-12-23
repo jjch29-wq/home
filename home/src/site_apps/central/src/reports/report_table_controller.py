@@ -17,6 +17,87 @@ logger = logging.getLogger(__name__)
 
 class ReportTableControllerMixin:
     """테이블 데이터 파퓰레이션, 정렬, 컬럼 설정, 일괄 변경 및 저장 컨트롤러 Mixin"""
+
+    def _remembered_dialog_dir(self, key):
+        cfg = getattr(self, 'config', None)
+        folder = str(cfg.get(key, '') if isinstance(cfg, dict) else '').strip()
+        return folder if folder and os.path.isdir(folder) else None
+
+    def _remember_dialog_path(self, key, file_path):
+        folder = os.path.dirname(os.path.abspath(file_path))
+        if not isinstance(getattr(self, 'config', None), dict):
+            self.config = {}
+        self.config[key] = folder
+        save_fn = getattr(self, 'save_settings', None)
+        if callable(save_fn):
+            try:
+                save_fn(silent=True)
+            except TypeError:
+                save_fn()
+            except Exception:
+                pass
+        return folder
+
+    def _sync_pmi_preview_element_columns(self):
+        """Keep PMI preview element headings and row keys aligned with output settings."""
+        tree = getattr(self, 'preview_tree', None)
+        if tree is None or not hasattr(self, 'pmi_chem_elements'):
+            return []
+        elements = []
+        for variable in getattr(self, 'pmi_chem_elements', ()):
+            element = variable.get().strip()
+            if element and element != '-' and element not in elements:
+                elements.append(element)
+        elements = elements[:5]
+
+        columns = (
+            'ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.',
+            'Joint No.', 'Location', *elements, 'Result',
+        )
+        existing_widths = {}
+        existing_headings = {}
+        try:
+            current_columns = tree['columns']
+        except Exception:
+            current_columns = ()
+        for column in current_columns:
+            try:
+                existing_widths[column] = tree.column(column, 'width')
+                existing_headings[column] = tree.heading(column, 'text')
+            except Exception:
+                pass
+
+        try:
+            tree['displaycolumns'] = '#all'
+        except Exception:
+            pass
+        tree['columns'] = columns
+        tree['displaycolumns'] = columns
+
+        default_widths = {
+            'ST': 40, 'V': 40, 'No': 50, 'Date': 90, 'Report No': 100,
+            'Drawing No.': 200, 'Joint No.': 130, 'Location': 140,
+            'Result': 150,
+        }
+        cfg = getattr(self, 'config', None)
+        saved_widths = cfg.get('PMI_COL_WIDTHS', {}) if isinstance(cfg, dict) else {}
+        for column in columns:
+            heading_text = column if column in elements else (existing_headings.get(column) or column)
+            tree.heading(
+                column,
+                text=heading_text,
+                anchor='center',
+                command=lambda _c=column: self.sort_by_column(_c, mode='PMI'),
+            )
+            width = saved_widths.get(column, existing_widths.get(column, default_widths.get(column, 65)))
+            tree.column(column, width=width, anchor='center', stretch=False)
+
+        self.column_keys = [
+            '_status', 'selected', 'No', 'Date', 'Report No', 'Dwg',
+            'Joint', 'Loc', *elements, 'Grade',
+        ]
+        return elements
+
     def manage_columns(self, mode="PMI"):
         """프로그램의 각 모드별 미리보기 컬럼 보이기/숨기기 관리"""
         from site_apps.central.src.reports.ndt_history_import import SMB_RESULT_FIELDS, uses_smb_result_columns
@@ -612,43 +693,9 @@ class ReportTableControllerMixin:
 
 
 
-    def _sync_pmi_preview_element_columns(self):
-        """Mirror the configured PMI elements into the right-hand preview."""
-        if not hasattr(self, 'preview_tree') or not hasattr(self, 'pmi_chem_elements'):
-            return
-
-        elements = []
-        for var in self.pmi_chem_elements:
-            value = var.get().strip()
-            if value and value != '-' and value not in elements:
-                elements.append(value)
-
-        tree_prefix = ('ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.', 'Joint No.', 'Location')
-        tree_columns = (*tree_prefix, *elements, 'Result')
-        self.preview_tree['displaycolumns'] = '#all'
-        self.preview_tree['columns'] = tree_columns
-        self.preview_tree['displaycolumns'] = tree_columns
-
-        self.column_keys = [
-            '_status', 'selected', 'No', 'Date', 'Report No', 'Dwg', 'Joint', 'Loc',
-            *elements, 'Grade',
-        ]
-
-        for column in tree_columns:
-            self.preview_tree.heading(
-                column,
-                text=column,
-                anchor='center',
-                command=lambda _c=column: self.sort_by_column(_c, mode='PMI'),
-            )
-            width = 70 if column in elements else 90
-            if column in ('Drawing No.', 'Joint No.', 'Location'):
-                width = 125
-            self.preview_tree.column(column, width=width, anchor='center', stretch=False)
-
     def populate_preview(self, data_list, switch_tab=True, mode="PMI"):
         """추출된 데이터를 미리보기 표에 채움 (필터 반영 및 그룹 색상 적용)"""
-        if mode == 'PMI':
+        if mode == "PMI" and hasattr(self, 'preview_tree'):
             self._sync_pmi_preview_element_columns()
         if mode == "PAUT":
             from site_apps.central.src.reports.paut_fields import normalize_tcg
@@ -847,11 +894,13 @@ class ReportTableControllerMixin:
                         if (k in ["Dwg", "ISO"] and item.get('is_merged_iso')) or (k == "Joint" and item.get('is_merged_joint')): val = ""
                         row_vals.append(val)
             else: # PMI
+                elem_keys = set(self.column_keys[8:-1])
                 for k in self.column_keys:
                     if k == "_status": row_vals.append(st_mark)
                     elif k == "selected": row_vals.append(v_mark)
-                    elif k in ["Ni", "Cr", "Mo", "Mn"]:
-                        row_vals.append(f"{self.to_float(item.get(k, 0)):.2f}")
+                    elif k in elem_keys:
+                        raw_elem = self._get_val_ci(item, k) if hasattr(self, '_get_val_ci') else item.get(k, 0)
+                        row_vals.append(f"{self.to_float(raw_elem if raw_elem is not None else 0):.2f}")
                     else:
                         val = str(item.get(k, "")).strip()
                         if (k in ["Dwg", "ISO"] and item.get('is_merged_iso')) or (k == "Joint" and item.get('is_merged_joint')): val = ""
@@ -1086,10 +1135,12 @@ class ReportTableControllerMixin:
         from tkinter import filedialog
         file_path = filedialog.askopenfilename(
             title="검사 요청서 / 도면 리스트 엑셀 파일 선택",
-            filetypes=[("Excel Files", "*.xlsx;*.xlsm;*.xls"), ("All Files", "*.*")]
+            filetypes=[("Excel Files", "*.xlsx;*.xlsm;*.xls"), ("All Files", "*.*")],
+            initialdir=self._remembered_dialog_dir(f'{mode}_REQUEST_MAPPING_DIR'),
         )
         if not file_path:
             return
+        self._remember_dialog_path(f'{mode}_REQUEST_MAPPING_DIR', file_path)
 
         try:
             import openpyxl

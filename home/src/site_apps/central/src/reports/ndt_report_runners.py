@@ -75,7 +75,8 @@ def normalize_pmi_cover_fonts(worksheet):
     """Keep the standard PMI cover readable without overflowing long values."""
     label_cells = ("A11", "K11", "A13", "K13", "A15", "K15", "A17", "K17", "A19", "A21", "A23")
     value_cells = ("E11", "N5", "N8", "N11", "E13", "N13", "E15", "N15", "E17", "N17", "E19", "E21")
-    multiline_cells = {"A11", "A13", "A15", "K11", "K13", "K15", "K17", "E11", "E13"}
+    multiline_label_cells = {"A11", "A13", "A15", "K11", "K13", "K15", "K17"}
+    wrap_value_cells = {"E11", "N5", "N8", "N11", "E13", "N13", "E15", "N15", "E17", "N17", "E21"}
 
     def _set_size(cell_ref, size):
         cell = worksheet[cell_ref]
@@ -86,7 +87,7 @@ def normalize_pmi_cover_fonts(worksheet):
     for cell_ref in label_cells:
         label_size = 12 if cell_ref == "A23" else (8 if cell_ref == "K11" else 9)
         _set_size(cell_ref, label_size)
-        if cell_ref in multiline_cells:
+        if cell_ref in multiline_label_cells:
             updated_alignment = copy.copy(worksheet[cell_ref].alignment)
             updated_alignment.wrap_text = True
             updated_alignment.shrink_to_fit = cell_ref == "K11"
@@ -102,8 +103,9 @@ def normalize_pmi_cover_fonts(worksheet):
                 size = 8
         _set_size(cell_ref, size)
         updated_alignment = copy.copy(worksheet[cell_ref].alignment)
-        updated_alignment.shrink_to_fit = cell_ref == "E19" and bool(text)
-        if cell_ref in multiline_cells:
+        if cell_ref == "E19" and "\n" not in text:
+            updated_alignment.shrink_to_fit = bool(text)
+        elif cell_ref in wrap_value_cells or "\n" in text:
             updated_alignment.wrap_text = True
             updated_alignment.shrink_to_fit = False
         worksheet[cell_ref].alignment = updated_alignment
@@ -285,24 +287,73 @@ def apply_pmi_eulji_right_columns_header(sheet):
         cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
 
 
-def apply_pmi_cover_reference_fields(worksheet, specification, site_name="", item_name=""):
-    """Apply the standard PMI cover references shown in the approved sample."""
-    site_text = str(site_name or "").strip()
-    _set_worksheet_value(worksheet, "E11", (
-        f"2026년 비파괴검사 연간단가\n{site_text}"
-        if site_text else "2026년 비파괴검사 연간단가"
-    ))
+def _get_worksheet_value(worksheet, cell_ref):
+    """Read a cell coordinate through its merged-cell anchor if merged."""
+    target = worksheet[cell_ref]
+    if target.__class__.__name__ == "MergedCell":
+        for merged_range in worksheet.merged_cells.ranges:
+            if cell_ref in merged_range:
+                target = worksheet.cell(merged_range.min_row, merged_range.min_col)
+                break
+    return target.value
+
+
+def extract_pmi_test_venue(project_text):
+    """Return a single-line Eulji Test Venue (last non-empty line when project name is multi-line)."""
+    lines = [ln.strip() for ln in str(project_text or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def apply_pmi_cover_reference_fields(
+    worksheet,
+    specification,
+    site_name="",
+    item_name="",
+    *,
+    contract_title="2026년 비파괴검사 연간단가",
+    dwg_reference="",
+):
+    """Apply the standard PMI cover references, scoping the annual contract title by profile."""
+    site_lines = [ln.strip() for ln in str(site_name or "").splitlines() if ln.strip()]
+    site_text = "\n".join(site_lines)
+    contract_text = str(contract_title or "").strip()
+    if len(site_lines) >= 2:
+        _set_worksheet_value(worksheet, "E11", site_text)
+    elif contract_text:
+        if site_text and site_text.startswith(contract_text):
+            _set_worksheet_value(worksheet, "E11", site_text)
+        else:
+            _set_worksheet_value(
+                worksheet,
+                "E11",
+                f"{contract_text}\n{site_text}" if site_text else contract_text,
+            )
+    elif site_text:
+        _set_worksheet_value(worksheet, "E11", site_text)
+
     _set_pmi_cover_bilingual_label(worksheet, 13, 14, 1, 4, "Item Name / No.\n제품명 / 제품번호")
     item_text = str(item_name or "").strip()
     _set_worksheet_value(worksheet, "E13", f'{item_text}\n제품번호 "을지" 참조' if item_text else '제품번호 "을지" 참조')
+
     _set_pmi_cover_bilingual_label(worksheet, 15, 16, 1, 4, "Item Size\n제품크기")
-    _set_worksheet_value(worksheet, "E15", "N/A")
+    if not str(_get_worksheet_value(worksheet, "E15") or "").strip():
+        _set_worksheet_value(worksheet, "E15", "N/A")
+
     _set_pmi_cover_bilingual_label(worksheet, 11, 12, 11, 13, "Doc. No./Dwg. No.\n계약 번호 / 도면 번호")
-    _set_worksheet_value(worksheet, "N11", '도면번호 "을지" 참조')
-    _set_worksheet_value(worksheet, "N15", "1.25Cr 0.5Mo")
+    _set_worksheet_value(worksheet, "N11", str(dwg_reference or "").strip() or '도면번호 "을지" 참조')
+
+    if not str(_get_worksheet_value(worksheet, "N15") or "").strip():
+        _set_worksheet_value(worksheet, "N15", "1.25Cr 0.5Mo")
+
     _set_pmi_cover_bilingual_label(worksheet, 17, 18, 11, 13, "Specification\n적용 규격")
     _set_worksheet_value(worksheet, "N17", str(specification or "").strip())
-    _set_worksheet_value(worksheet, "E19", "Alloy Analyzer 합금분석기 (XRF) / NITON XL2 100G (Serial No:200983)")
+
+    if not str(_get_worksheet_value(worksheet, "E19") or "").strip():
+        _set_worksheet_value(
+            worksheet,
+            "E19",
+            "Alloy Analyzer 합금분석기 (XRF) / NITON XL2 100G (Serial No:200983)",
+        )
     _set_worksheet_value(worksheet, "E21", '"을지" 참조')
 
     # Keep the Remarks heading independent from the large remarks body merge.
@@ -312,7 +363,7 @@ def apply_pmi_cover_reference_fields(worksheet, specification, site_name="", ite
             and merged_range.min_col <= 4 and merged_range.max_col >= 1
         ):
             worksheet.unmerge_cells(str(merged_range))
-    for row in worksheet.iter_rows(min_row=20, max_row=24, min_col=1, max_col=20):
+    for row in worksheet.iter_rows(min_row=22, max_row=29, min_col=1, max_col=20):
         for cell in row:
             if cell.__class__.__name__ != "MergedCell" and str(cell.value or "").strip().lower() == "remarks":
                 cell.value = None
@@ -324,8 +375,14 @@ def apply_pmi_cover_reference_fields(worksheet, specification, site_name="", ite
     worksheet["A23"].alignment = Alignment(horizontal="left", vertical="center")
 
 
-def merge_pmi_examiner_signature(worksheet, korean_name="주진철"):
-    """Use one bilingual examiner block and remove the duplicated lower block."""
+def merge_pmi_examiner_signature(worksheet, korean_name=None):
+    """Use one bilingual examiner block and remove the duplicated lower block when applicable."""
+    for row in worksheet.iter_rows(min_row=43, max_row=48, min_col=1, max_col=10):
+        for cell in row:
+            txt = str(cell.value or "").strip().lower()
+            if "interpreted" in txt or "approved" in txt or "판독" in txt or "승인" in txt:
+                return
+
     examiner_name = ""
     for row in worksheet.iter_rows(min_row=42, max_row=44, min_col=1, max_col=10):
         for cell in row:
@@ -335,9 +392,28 @@ def merge_pmi_examiner_signature(worksheet, korean_name="주진철"):
                 break
         if examiner_name:
             break
+
+    template_korean_name = ""
+    for row in worksheet.iter_rows(min_row=45, max_row=48, min_col=1, max_col=10):
+        for cell in row:
+            value = str(cell.value or "").strip()
+            compact = re.sub(r"\s+", "", value)
+            if compact and "검사자" not in compact and "서명" not in compact and "signature" not in compact.lower():
+                template_korean_name = compact
+                break
+        if template_korean_name:
+            break
+
     examiner_name = examiner_name or "JIN CHEOL, JU"
-    korean_name = str(korean_name or "").strip()
-    display_name = f"{examiner_name} / {korean_name}" if korean_name else examiner_name
+    if korean_name is not None:
+        resolved_korean = str(korean_name).strip()
+    elif template_korean_name:
+        resolved_korean = template_korean_name
+    elif "JIN CHEOL" in examiner_name.upper():
+        resolved_korean = "주진철"
+    else:
+        resolved_korean = ""
+    display_name = f"{examiner_name} / {resolved_korean}" if resolved_korean else examiner_name
 
     for merged_range in list(worksheet.merged_cells.ranges):
         if (
@@ -530,18 +606,37 @@ class NDTReportRunnersMixin:
                         self.safe_set_value(ws, 'N11', exam_date_val)
 
                 specification = ''
-                if hasattr(self, '_collect_pmi_active_criteria'):
+                material_raw = (self.gapji_material.get().strip() if hasattr(self, 'gapji_material') else '') or self.config.get('GAPJI_MATERIAL', '')
+                if material_raw and hasattr(self, '_lookup_pmi_material_spec'):
+                    mat_spec = self._lookup_pmi_material_spec(material_raw)
+                    if mat_spec:
+                        specification = mat_spec.get('title') or mat_spec.get('name', '')
+                if not specification and hasattr(self, '_collect_pmi_active_criteria'):
                     active_criteria = self._collect_pmi_active_criteria()
                     if active_criteria:
                         specification = active_criteria[0].get('name', '')
                 if not specification:
-                    material = (self.gapji_material.get().strip() if hasattr(self, 'gapji_material') else '') or self.config.get('GAPJI_MATERIAL', '')
-                    specification = material
+                    specification = material_raw
                 project_name = (self.gapji_project.get().strip() if hasattr(self, 'gapji_project') else '') or self.config.get('GAPJI_PROJECT', '')
                 item_name = combined_pmi_item
                 if not item_name:
                     item_name = (self.gapji_item.get().strip() if hasattr(self, 'gapji_item') else '') or self.config.get('GAPJI_ITEM', '')
-                apply_pmi_cover_reference_fields(ws, specification, project_name, item_name)
+                explicit_dwg = str(self.config.get('GAPJI_DWG', '') or '').strip()
+                try:
+                    from site_apps.central.src.site_profile import get_active_profile
+                    is_annual = get_active_profile().site_type == "annual_contract"
+                except Exception:
+                    is_annual = False
+                default_contract = "2026년 비파괴검사 연간단가" if is_annual else ""
+                contract_title = str(self.config.get('PMI_CONTRACT_TITLE', default_contract) or '').strip()
+                apply_pmi_cover_reference_fields(
+                    ws,
+                    specification,
+                    project_name,
+                    item_name,
+                    contract_title=contract_title,
+                    dwg_reference=explicit_dwg,
+                )
                 merge_pmi_examiner_signature(ws)
 
                 # 보고서 작성일자: K42 (또는 J40)
@@ -1050,7 +1145,7 @@ class NDTReportRunnersMixin:
             current_page = 1
             data_ptr = 0
             page_right_rows = []
-            default_venue = (
+            default_venue = extract_pmi_test_venue(
                 (self.gapji_project.get().strip() if hasattr(self, 'gapji_project') else '')
                 or self.config.get('GAPJI_PROJECT', '')
             )
