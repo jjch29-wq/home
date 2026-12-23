@@ -23,9 +23,14 @@ description: >-
   - `ws.HeaderFooter.alignWithMargins = True`
 - **외곽선 박스 목표 크기**: **폭 `190 mm` × 높이 `240 mm`**
 - **바닥글(VML) 위치**:
-  - 한글 기본 글꼴(`돋움`/`굴림`/`맑은 고딕`/`바탕` 11pt) 실측 폭 **`7.58 px/char`** (영문 `Calibri`/`Arial` 등은 `7.0 px/char`)로 `scale = min(1.0, printable_width_pt / source_width_pt)` 추정
+  - 한글 기본 글꼴(`돋움`/`굴림`/`맑은 고딕`/`바탕` 11pt) 실측 폭 **`7.58 px/char`** (영문 `Calibri`/`Arial` 등은 `7.0 px/char`)로 `scale = min(1.0, printable_width_pt / source_width_pt)` 추정 (숨긴 열 제외, 13열 이하 시트는 `scale * 0.971` 보정)
   - `bottom_space_in = (297.0 / 25.4) - top_in - (total_height_pt * scale / 72.0)`
   - **`footer = max(0.15, bottom_space_in - 0.24)`** → 표 하단선 바로 아래 **약 `3 mm`** 위치에 겹침 없이 자동 배치
+- **도장(직인) 위치 기준**:
+  - 크기 `84 × 84 px` (`OneCellAnchor`, `row = 4`), 특정 열 고정 오프셋 대신 **각 시트의 `주문주/Customer` 시작 열 경계선 바로 왼쪽(`right_margin = 3 px`)**에 열 너비(`w * 7.58 + 5.0 px`)를 역순으로 역산해 밀착 배치
+  - (예: PMI 갑지 `L열` 앞, 일반 을지 20열 `M열` 앞, 플랜트 을지 13열 `K열` 앞 — 시트 구조에 따라 자동 밀착)
+- **페이지 번호(`Page X of Y`) 위치 기준**:
+  - `3행` 우측 끝 병합 셀(20열 `N3:T3`, 13열 `L3:M3` 등 보고서 끝 열까지 병합)에 **`horizontal = 'right'`, `vertical = 'center'`, `shrink_to_fit = True`**로 통일해, 갑지·을지 열 개수와 무관하게 모든 페이지 번호가 외곽선 박스 우측 끝에 나란히 정렬되도록 유지
 
 ## 2. 보고서별 적용 절차 (내부 내용 무변경 원칙)
 
@@ -46,3 +51,4 @@ description: >-
 
 - **가로형 RT 보고서**에는 이 세로 규격을 적용하지 않는다.
 - 수정 후 실제 템플릿에 메모리 적용해 갑지·을지 박스 높이(`~240 mm`)와 `footer` 값을 확인하고, `py_compile` 및 `home/tests/test_site_isolation.py` 등 관련 단위 테스트를 실행한다.
+
