@@ -108,6 +108,23 @@ class PMIComplianceLabelTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_preview_data_dir_is_remembered_and_reused(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = Harness()
+            app.config = {}
+            saved_calls = []
+            app.save_settings = lambda silent=False: saved_calls.append(silent)
+
+            sample_file = os.path.join(tmpdir, "PMI_Data.json")
+            app._remember_preview_data_dir("PMI", sample_file)
+
+            self.assertEqual(app.config["PMI_PREVIEW_DATA_DIR"], tmpdir)
+            self.assertEqual(app._get_preview_data_initial_dir("PMI"), tmpdir)
+            self.assertEqual(saved_calls, [True])
+
 
 if __name__ == '__main__':
     unittest.main()

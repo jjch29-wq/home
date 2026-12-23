@@ -75,7 +75,11 @@ class PMIPrintAlignmentTests(unittest.TestCase):
         self.assertEqual(cover.page_setup.fitToHeight, 0)
         self.assertEqual(data.page_setup.fitToWidth, 1)
         self.assertEqual(data.page_setup.fitToHeight, 0)
-        self.assertTrue(all(data.row_dimensions[row].height == 21.2 for row in range(19, 46)))
+        data_heights = {data.row_dimensions[row].height for row in range(19, 46)}
+        self.assertEqual(len(data_heights), 1)
+        row_h = next(iter(data_heights))
+        self.assertGreaterEqual(row_h, 16.0)
+        self.assertLessEqual(row_h, 24.0)
         self.assertEqual(
             data.row_dimensions[46].height,
             round(10.0 * data_width / cover_width, 2),
@@ -135,9 +139,9 @@ class PMIPrintAlignmentTests(unittest.TestCase):
 
         for sheet in (cover, data):
             self.assertTrue(sheet.HeaderFooter.alignWithMargins)
-            # Footer sits right below the report box (~1.10~1.40 in), balanced with 0.82 in top margin
-            self.assertGreaterEqual(sheet.page_margins.footer, 1.05)
-            self.assertLessEqual(sheet.page_margins.footer, 1.45)
+            # Footer sits ~3 mm below the 240 mm report box without overlapping
+            self.assertGreaterEqual(sheet.page_margins.footer, 0.25)
+            self.assertLessEqual(sheet.page_margins.footer, 1.05)
 
         # Shorter cover box raises the footer further so it stays right under the table
         for row in range(1, 51):
@@ -145,10 +149,10 @@ class PMIPrintAlignmentTests(unittest.TestCase):
         shorter_footer = harness._compute_pmi_footer_margin(cover, is_cover=True)
         self.assertGreater(shorter_footer, cover.page_margins.footer)
 
-        # Very tall content clamps cleanly to >= 0.25 in without going negative
+        # Very tall content clamps cleanly to >= 0.15 in without overlapping the box
         for row in range(1, 51):
             cover.row_dimensions[row].height = 25.0
-        self.assertEqual(harness._compute_pmi_footer_margin(cover, is_cover=True), 0.25)
+        self.assertEqual(harness._compute_pmi_footer_margin(cover, is_cover=True), 0.15)
 
     def test_stale_office_pc_custom_dimensions_cannot_override_pmi_layout(self):
         config = {

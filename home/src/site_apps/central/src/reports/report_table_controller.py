@@ -361,6 +361,34 @@ class ReportTableControllerMixin:
                 if var is not None:
                     var.set(str(pmi_state.get(attr) or '').strip())
 
+    def _get_preview_data_initial_dir(self, mode="PMI"):
+        """Return the last used preview-data folder if it still exists."""
+        cfg = getattr(self, 'config', None)
+        if not isinstance(cfg, dict):
+            return None
+        for key in (f"{mode}_PREVIEW_DATA_DIR", f"{mode}_LAST_OPEN_DIR"):
+            candidate = str(cfg.get(key) or "").strip()
+            if candidate and os.path.isdir(candidate):
+                return candidate
+        return None
+
+    def _remember_preview_data_dir(self, mode, file_path):
+        """Persist the selected preview-data folder for subsequent save/load dialogs."""
+        folder = os.path.dirname(str(file_path or "").strip())
+        if not folder or not os.path.isdir(folder):
+            return
+        cfg = getattr(self, 'config', None)
+        if isinstance(cfg, dict):
+            cfg[f"{mode}_PREVIEW_DATA_DIR"] = folder
+        save_fn = getattr(self, 'save_settings', None)
+        if callable(save_fn):
+            try:
+                save_fn(silent=True)
+            except TypeError:
+                save_fn()
+            except Exception:
+                pass
+
     def save_preview_data(self, mode="PMI"):
         """현재 추출/편집된 데이터를 JSON 파일로 저장"""
         if mode == "RT": data = self.rt_extracted_data
@@ -373,12 +401,16 @@ class ReportTableControllerMixin:
             messagebox.showwarning("알림", f"{mode} 저장할 데이터가 없습니다.")
             return
             
-        file_path = filedialog.asksaveasfilename(
-            defaultextension=".json",
-            filetypes=[("JSON Files", "*.json")],
-            initialfile=f"{mode}_Data_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
-            title=f"{mode} 미리보기 데이터 저장"
-        )
+        dialog_kwargs = {
+            "defaultextension": ".json",
+            "filetypes": [("JSON Files", "*.json")],
+            "initialfile": f"{mode}_Data_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+            "title": f"{mode} 미리보기 데이터 저장",
+        }
+        initial_dir = self._get_preview_data_initial_dir(mode)
+        if initial_dir:
+            dialog_kwargs["initialdir"] = initial_dir
+        file_path = filedialog.asksaveasfilename(**dialog_kwargs)
         
         if file_path:
             try:
@@ -392,6 +424,7 @@ class ReportTableControllerMixin:
                     }
                 with open(file_path, 'w', encoding='utf-8') as f:
                     json.dump(payload, f, ensure_ascii=False, indent=4)
+                self._remember_preview_data_dir(mode, file_path)
                 self.log(f"💾 {mode} 데이터 저장 완료: {os.path.basename(file_path)}")
                 messagebox.showinfo("완료", "데이터가 성공적으로 저장되었습니다.")
             except Exception as e:
@@ -402,15 +435,20 @@ class ReportTableControllerMixin:
 
     def load_preview_data(self, mode="PMI"):
         """저장된 JSON 데이터를 불러와서 목록에 채움"""
-        file_path = filedialog.askopenfilename(
-            filetypes=[("JSON Files", "*.json")],
-            title=f"{mode} 미리보기 데이터 불러오기"
-        )
+        dialog_kwargs = {
+            "filetypes": [("JSON Files", "*.json")],
+            "title": f"{mode} 미리보기 데이터 불러오기",
+        }
+        initial_dir = self._get_preview_data_initial_dir(mode)
+        if initial_dir:
+            dialog_kwargs["initialdir"] = initial_dir
+        file_path = filedialog.askopenfilename(**dialog_kwargs)
         
         if file_path:
             try:
                 with open(file_path, 'r', encoding='utf-8') as f:
                     raw_payload = json.load(f)
+                self._remember_preview_data_dir(mode, file_path)
 
                 pmi_state = None
                 if isinstance(raw_payload, list):

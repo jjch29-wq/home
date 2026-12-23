@@ -582,18 +582,14 @@ class ReportSheetStylerMixin:
 
         return target_width / orig_total if orig_total > 0 else 1.0
 
-    def _compute_pmi_footer_margin(self, ws, *, is_cover):
-        """Place the native Excel footer cleanly right below the PMI report bottom border."""
+    def _compute_pmi_print_scale(self, ws):
+        """Estimate Excel's fitToWidth=1 scale factor for A4 portrait (left/right 0.40 in)."""
         a4_width_in = 210.0 / 25.4   # 8.2677 in
-        a4_height_in = 297.0 / 25.4  # 11.6929 in
         left_in = float(ws.page_margins.left if ws.page_margins.left is not None else 0.40)
         right_in = float(ws.page_margins.right if ws.page_margins.right is not None else 0.40)
-        top_in = float(ws.page_margins.top if ws.page_margins.top is not None else 0.82)
         printable_width_pt = max(72.0, (a4_width_in - left_in - right_in) * 72.0)
 
-        # Match Excel's column width scaling: Korean 11pt default fonts (돋움/굴림/맑은 고딕/바탕)
-        # render wider per character (~7.75 px/char) than Calibri 11pt (~7.0 px/char).
-        px_per_char = 7.75
+        px_per_char = 7.58
         try:
             wb_fonts = getattr(ws.parent, '_fonts', None)
             if wb_fonts:
@@ -609,25 +605,64 @@ class ReportSheetStylerMixin:
             w = ws.column_dimensions[get_column_letter(col)].width
             total_px += float(w if w is not None else default_col_w) * px_per_char + 5.0
         source_width_pt = max(1.0, total_px * 0.75)
-        scale = min(1.0, printable_width_pt / source_width_pt)
+        return min(1.0, printable_width_pt / source_width_pt)
+
+    def _fit_pmi_box_height(self, ws, *, is_cover, target_box_mm=240.0):
+        """Normalize PMI outer box height (rows 5..50 cover, 5..45 data) to ~240 mm."""
+        scale = self._compute_pmi_print_scale(ws)
+        target_box_pt = (target_box_mm / 25.4) * 72.0 / max(0.1, scale)
+        default_row_h = float(ws.sheet_format.defaultRowHeight or 16.5)
+
+        if is_cover:
+            current_box_pt = sum(
+                float(ws.row_dimensions[r].height if ws.row_dimensions[r].height is not None else default_row_h)
+                for r in range(5, 51)
+            )
+            diff = target_box_pt - current_box_pt
+            if abs(diff) <= 2.0:
+                return
+            empty_rows = [
+                r for r in range(28, 41)
+                if not any(ws.cell(r, c).value not in (None, "") for c in range(1, 21))
+            ]
+            if not empty_rows:
+                return
+            per_row_delta = diff / len(empty_rows)
+            for r in empty_rows:
+                orig_h = float(ws.row_dimensions[r].height if ws.row_dimensions[r].height is not None else default_row_h)
+                ws.row_dimensions[r].height = round(max(9.0, min(28.0, orig_h + per_row_delta)), 2)
+        else:
+            header_box_pt = sum(
+                float(ws.row_dimensions[r].height if ws.row_dimensions[r].height is not None else default_row_h)
+                for r in range(5, 19)
+            )
+            data_rows = list(range(19, 46))
+            target_row_h = (target_box_pt - header_box_pt) / len(data_rows)
+            clamped_h = round(max(16.0, min(24.0, target_row_h)), 2)
+            for r in data_rows:
+                ws.row_dimensions[r].height = clamped_h
+
+    def _compute_pmi_footer_margin(self, ws, *, is_cover):
+        """Place the native Excel footer cleanly right below the PMI report bottom border."""
+        a4_height_in = 297.0 / 25.4  # 11.6929 in
+        top_in = float(ws.page_margins.top if ws.page_margins.top is not None else 0.82)
+        scale = self._compute_pmi_print_scale(ws)
 
         box_end_row = 50 if is_cover else 45
         default_row_h = float(ws.sheet_format.defaultRowHeight or 16.5)
-        box_height_pt = sum(
+        total_height_pt = sum(
             float(ws.row_dimensions[r].height if ws.row_dimensions[r].height is not None else default_row_h)
             for r in range(1, box_end_row + 1)
         )
-        printed_box_h_in = (box_height_pt * scale) / 72.0
-        bottom_space_in = a4_height_in - top_in - printed_box_h_in
+        printed_total_h_in = (total_height_pt * scale) / 72.0
+        bottom_space_in = a4_height_in - top_in - printed_total_h_in
 
-        # Excel renders the VML/text footer top ~0.10 in below page_margins.footer.
-        # Setting footer = bottom_space_in - 0.08 leaves a crisp ~0.18 in (~4.5 mm) gap
-        # directly under the report box bottom border without touching the line.
-        footer_in = max(0.25, bottom_space_in - 0.08)
+        # Place the footer ~3 mm below the report bottom border.
+        footer_in = max(0.15, bottom_space_in - 0.24)
         return round(footer_in, 2)
 
     def enforce_pmi_standard_print_layout(self, ws, *, is_cover, cover_width=None):
-        """Apply the approved PMI page geometry after all user/template overrides."""
+        """Apply the approved PMI page geometry (190x225 mm box, 0.82 top, 0.40 L/R)."""
         ws.page_setup.orientation = 'portrait'
         ws.page_setup.paperSize = 9
         ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -646,13 +681,13 @@ class ReportSheetStylerMixin:
 
         if is_cover:
             ws.print_area = 'A1:T51'
+            self._fit_pmi_box_height(ws, is_cover=True, target_box_mm=240.0)
             ws.row_dimensions[51].height = 10.0
             ws.page_margins.footer = self._compute_pmi_footer_margin(ws, is_cover=True)
             return
 
         ws.print_area = 'A1:T46'
-        for row in range(19, 46):
-            ws.row_dimensions[row].height = 21.2
+        self._fit_pmi_box_height(ws, is_cover=False, target_box_mm=240.0)
         # Both sheets are fitted to the same printable page width, but their
         # source A:T widths differ. Scale the spacer below the outer border so
         # its printed height matches the cover's 10pt row 51 spacer.
