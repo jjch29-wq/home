@@ -247,11 +247,11 @@ def select_history_rows(parent, mode):
     ).pack(anchor='w', padx=10, pady=6)
     frame = ttk.Frame(dialog)
     frame.pack(fill='both', expand=True, padx=10)
-    columns = ('사업장', '작업일', '현장명', '검사방법', '라인번호', 'Joint No.', '구간', '결과')
+    columns = ('사업장', '작업일', '현장명', '검사방법', '작업구분', '라인번호', 'Joint No.', '구간', '결과')
     tree = ttk.Treeview(frame, columns=columns, show='headings', selectmode='extended')
     for column in columns:
         tree.heading(column, text=column)
-        tree.column(column, width=125, minwidth=70)
+        tree.column(column, width=115, minwidth=65)
     scroll = ttk.Scrollbar(frame, orient='vertical', command=tree.yview)
     tree.configure(yscrollcommand=scroll.set)
     scroll.pack(side='right', fill='y')
@@ -292,7 +292,7 @@ def select_history_rows(parent, mode):
             return
         for index, row in enumerate(rows):
             tree.insert('', 'end', iid=str(index), values=(site, row['Date'], row['_source_location'] or '(미기록)',
-                row.get('검사방법', ''), row.get('라인번호', ''), row.get('Joint No.', ''), row.get('구간', ''), row.get('결과', '')))
+                row.get('검사방법', ''), row.get('작업구분', ''), row.get('라인번호', ''), row.get('Joint No.', ''), row.get('구간', ''), row.get('결과', '')))
         status_var.set(
             f'{site} · {mode} 미발행 {len(rows)}건 · 발행 완료 제외 {issued_count}건 '
             '(원본 읽기 전용)'

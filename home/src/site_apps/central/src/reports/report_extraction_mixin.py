@@ -1623,8 +1623,20 @@ class ReportExtractionMixin:
                 elif "Dwg" in keys_attr: new_row["Dwg"] = dwg
                 elif "Drawing No." in keys_attr: new_row["Drawing No."] = dwg
                 
-                # Joint No.
+                # Joint No. (+ MT PAD C심/L심 구분)
                 joint = r.get("Joint No.", "")
+                work_cat = str(r.get("작업구분", "") or "").strip()
+                if work_cat and "TestItem" in keys_attr and not new_row.get("TestItem"):
+                    new_row["TestItem"] = work_cat
+                if mode == "MT" and joint and work_cat and "PAD" in work_cat.upper():
+                    seam_match = re.search(r'\(([^)]+)\)', work_cat)
+                    if seam_match:
+                        seam_label = seam_match.group(1).strip()
+                        if re.fullmatch(r'L(\d+.*)', joint, flags=re.IGNORECASE):
+                            joint = 'S' + joint[1:]
+                        seam_tag = f"({seam_label})"
+                        if seam_label.upper() not in joint.upper():
+                            joint = f"{joint} {seam_tag}"
                 if "Joint" in keys_attr: new_row["Joint"] = joint
                 elif "Joint No." in keys_attr: new_row["Joint No."] = joint
                 
