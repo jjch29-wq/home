@@ -17,6 +17,87 @@ logger = logging.getLogger(__name__)
 
 class ReportTableControllerMixin:
     """테이블 데이터 파퓰레이션, 정렬, 컬럼 설정, 일괄 변경 및 저장 컨트롤러 Mixin"""
+
+    def _remembered_dialog_dir(self, key):
+        cfg = getattr(self, 'config', None)
+        folder = str(cfg.get(key, '') if isinstance(cfg, dict) else '').strip()
+        return folder if folder and os.path.isdir(folder) else None
+
+    def _remember_dialog_path(self, key, file_path):
+        folder = os.path.dirname(os.path.abspath(file_path))
+        if not isinstance(getattr(self, 'config', None), dict):
+            self.config = {}
+        self.config[key] = folder
+        save_fn = getattr(self, 'save_settings', None)
+        if callable(save_fn):
+            try:
+                save_fn(silent=True)
+            except TypeError:
+                save_fn()
+            except Exception:
+                pass
+        return folder
+
+    def _sync_pmi_preview_element_columns(self):
+        """Keep PMI preview element headings and row keys aligned with output settings."""
+        tree = getattr(self, 'preview_tree', None)
+        if tree is None or not hasattr(self, 'pmi_chem_elements'):
+            return []
+        elements = []
+        for variable in getattr(self, 'pmi_chem_elements', ()):
+            element = variable.get().strip()
+            if element and element != '-' and element not in elements:
+                elements.append(element)
+        elements = elements[:5]
+
+        columns = (
+            'ST', 'V', 'No', 'Date', 'Report No', 'Drawing No.',
+            'Joint No.', 'Location', *elements, 'Result',
+        )
+        existing_widths = {}
+        existing_headings = {}
+        try:
+            current_columns = tree['columns']
+        except Exception:
+            current_columns = ()
+        for column in current_columns:
+            try:
+                existing_widths[column] = tree.column(column, 'width')
+                existing_headings[column] = tree.heading(column, 'text')
+            except Exception:
+                pass
+
+        try:
+            tree['displaycolumns'] = '#all'
+        except Exception:
+            pass
+        tree['columns'] = columns
+        tree['displaycolumns'] = columns
+
+        default_widths = {
+            'ST': 40, 'V': 40, 'No': 50, 'Date': 90, 'Report No': 100,
+            'Drawing No.': 200, 'Joint No.': 130, 'Location': 140,
+            'Result': 150,
+        }
+        cfg = getattr(self, 'config', None)
+        saved_widths = cfg.get('PMI_COL_WIDTHS', {}) if isinstance(cfg, dict) else {}
+        for column in columns:
+            heading_text = column if column in elements else (existing_headings.get(column) or column)
+            tree.heading(
+                column,
+                text=heading_text,
+                anchor='center',
+                command=lambda _c=column: self.sort_by_column(_c, mode='PMI'),
+            )
+            width = saved_widths.get(column, existing_widths.get(column, default_widths.get(column, 65)))
+            tree.column(column, width=width, anchor='center', stretch=False)
+
+        self.column_keys = [
+            '_status', 'selected', 'No', 'Date', 'Report No', 'Dwg',
+            'Joint', 'Loc', *elements, 'Grade',
+        ]
+        return elements
+
     def manage_columns(self, mode="PMI"):
         """프로그램의 각 모드별 미리보기 컬럼 보이기/숨기기 관리"""
         if mode == "RT":
@@ -282,6 +363,7 @@ class ReportTableControllerMixin:
                     current_cols.append(col_id)
                     header_mapping[col_id] = label_map.get(k, col_id)
 
+                tree["displaycolumns"] = "#all"
                 tree["columns"] = tuple(current_cols)
                 tree["displaycolumns"] = tuple(current_cols)
                 
@@ -299,6 +381,87 @@ class ReportTableControllerMixin:
 
 
 
+    def _collect_pmi_preview_state(self):
+        """Capture PMI element/spec/cover UI selections alongside saved preview rows."""
+        state = {}
+        if hasattr(self, 'pmi_chem_elements'):
+            state['chem_elements'] = [var.get().strip() for var in self.pmi_chem_elements]
+        if hasattr(self, 'pmi_chem_specs'):
+            state['chem_specs'] = [var.get().strip() for var in self.pmi_chem_specs]
+        spec_mats = []
+        for idx in (1, 2, 3):
+            var = getattr(self, f'pmi_spec{idx}_mat', None)
+            if var is not None:
+                spec_mats.append(var.get().strip())
+        if spec_mats:
+            state['spec_materials'] = spec_mats
+        for attr in (
+            'gapji_project', 'gapji_customer', 'gapji_item',
+            'gapji_material', 'gapji_report_no', 'gapji_exam_date',
+        ):
+            var = getattr(self, attr, None)
+            if var is not None:
+                state[attr] = var.get().strip()
+        return state
+
+    def _apply_pmi_preview_state(self, pmi_state):
+        """Restore saved PMI element/spec/cover UI selections when loading a session."""
+        if not isinstance(pmi_state, dict):
+            return
+        chem_elements = pmi_state.get('chem_elements')
+        if isinstance(chem_elements, list) and hasattr(self, 'pmi_chem_elements'):
+            for idx, var in enumerate(self.pmi_chem_elements):
+                val = str(chem_elements[idx]).strip() if idx < len(chem_elements) else ''
+                var.set(val if val else '-')
+        chem_specs = pmi_state.get('chem_specs')
+        if isinstance(chem_specs, list) and hasattr(self, 'pmi_chem_specs'):
+            for idx, var in enumerate(self.pmi_chem_specs):
+                val = str(chem_specs[idx]).strip() if idx < len(chem_specs) else ''
+                var.set(val)
+        spec_mats = pmi_state.get('spec_materials')
+        if isinstance(spec_mats, list):
+            for idx in (1, 2, 3):
+                var = getattr(self, f'pmi_spec{idx}_mat', None)
+                if var is not None:
+                    val = str(spec_mats[idx - 1]).strip() if (idx - 1) < len(spec_mats) else ''
+                    var.set(val)
+        for attr in (
+            'gapji_project', 'gapji_customer', 'gapji_item',
+            'gapji_material', 'gapji_report_no', 'gapji_exam_date',
+        ):
+            if attr in pmi_state:
+                var = getattr(self, attr, None)
+                if var is not None:
+                    var.set(str(pmi_state.get(attr) or '').strip())
+
+    def _get_preview_data_initial_dir(self, mode="PMI"):
+        """Return the last used preview-data folder if it still exists."""
+        cfg = getattr(self, 'config', None)
+        if not isinstance(cfg, dict):
+            return None
+        for key in (f"{mode}_PREVIEW_DATA_DIR", f"{mode}_LAST_OPEN_DIR"):
+            candidate = str(cfg.get(key) or "").strip()
+            if candidate and os.path.isdir(candidate):
+                return candidate
+        return None
+
+    def _remember_preview_data_dir(self, mode, file_path):
+        """Persist the selected preview-data folder for subsequent save/load dialogs."""
+        folder = os.path.dirname(str(file_path or "").strip())
+        if not folder or not os.path.isdir(folder):
+            return
+        cfg = getattr(self, 'config', None)
+        if isinstance(cfg, dict):
+            cfg[f"{mode}_PREVIEW_DATA_DIR"] = folder
+        save_fn = getattr(self, 'save_settings', None)
+        if callable(save_fn):
+            try:
+                save_fn(silent=True)
+            except TypeError:
+                save_fn()
+            except Exception:
+                pass
+
     def save_preview_data(self, mode="PMI"):
         """현재 추출/편집된 데이터를 JSON 파일로 저장"""
         if mode == "RT": data = self.rt_extracted_data
@@ -310,48 +473,70 @@ class ReportTableControllerMixin:
         if not data:
             messagebox.showwarning("알림", f"{mode} 저장할 데이터가 없습니다.")
             return
-            
-        file_path = filedialog.asksaveasfilename(
-            defaultextension=".json",
-            filetypes=[("JSON Files", "*.json")],
-            initialfile=f"{mode}_Data_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
-            title=f"{mode} 미리보기 데이터 저장"
-        )
-        
+
+        dialog_kwargs = {
+            "defaultextension": ".json",
+            "filetypes": [("JSON Files", "*.json")],
+            "initialfile": f"{mode}_Data_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+            "title": f"{mode} 미리보기 데이터 저장",
+        }
+        initial_dir = self._get_preview_data_initial_dir(mode)
+        if initial_dir:
+            dialog_kwargs["initialdir"] = initial_dir
+        file_path = filedialog.asksaveasfilename(**dialog_kwargs)
+
         if file_path:
             try:
+                payload = data
+                if mode == "PMI":
+                    payload = {
+                        "format": "ndt_preview_v2",
+                        "mode": mode,
+                        "data": data,
+                        "pmi_state": self._collect_pmi_preview_state(),
+                    }
                 with open(file_path, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=4)
+                    json.dump(payload, f, ensure_ascii=False, indent=4)
+                self._remember_preview_data_dir(mode, file_path)
                 self.log(f"💾 {mode} 데이터 저장 완료: {os.path.basename(file_path)}")
                 messagebox.showinfo("완료", "데이터가 성공적으로 저장되었습니다.")
             except Exception as e:
                 self.log(f"❌ {mode} 저장 오류: {e}")
                 messagebox.showerror("오류", f"파일 저장 중 오류가 발생했습니다: {e}")
 
-
-
     def load_preview_data(self, mode="PMI"):
         """저장된 JSON 데이터를 불러와서 목록에 채움"""
-        file_path = filedialog.askopenfilename(
-            filetypes=[("JSON Files", "*.json")],
-            title=f"{mode} 미리보기 데이터 불러오기"
-        )
-        
+        dialog_kwargs = {
+            "filetypes": [("JSON Files", "*.json")],
+            "title": f"{mode} 미리보기 데이터 불러오기",
+        }
+        initial_dir = self._get_preview_data_initial_dir(mode)
+        if initial_dir:
+            dialog_kwargs["initialdir"] = initial_dir
+        file_path = filedialog.askopenfilename(**dialog_kwargs)
+
         if file_path:
             try:
                 with open(file_path, 'r', encoding='utf-8') as f:
-                    loaded_data = json.load(f)
-                    
-                if not isinstance(loaded_data, list):
+                    raw_payload = json.load(f)
+                self._remember_preview_data_dir(mode, file_path)
+
+                pmi_state = None
+                if isinstance(raw_payload, list):
+                    loaded_data = raw_payload
+                elif isinstance(raw_payload, dict) and isinstance(raw_payload.get("data"), list):
+                    loaded_data = raw_payload["data"]
+                    pmi_state = raw_payload.get("pmi_state")
+                else:
                     raise ValueError("올바른 데이터 형식이 아닙니다.")
-                
+
                 if mode == "RT": data = self.rt_extracted_data
                 elif mode == "KOGAS": data = self.kogas_extracted_data
                 elif mode == "PT": data = self.pt_extracted_data
                 elif mode == "MT": data = self.mt_extracted_data
                 elif mode == "PAUT": data = self.paut_extracted_data
                 else: data = self.extracted_data
-                
+
                 if data and not messagebox.askyesno("확인", f"현재 작업 중인 {mode} 데이터가 있습니다. 불러온 데이터로 덮어쓰시겠습니까?\n(아니오를 선택하면 기존 데이터에 추가됩니다.)"):
                     data.extend(loaded_data)
                 else:
@@ -362,13 +547,16 @@ class ReportTableControllerMixin:
                     elif mode == "PAUT": self.paut_extracted_data = loaded_data
                     else: self.extracted_data = loaded_data
                     data = loaded_data
-            
+
                 # [FIX] 필수 속성 보정
                 for i, item in enumerate(data):
                     if 'date_filtered' not in item: item['date_filtered'] = True
                     if 'selected' not in item: item['selected'] = True
                     if 'order_index' not in item: item['order_index'] = i
-                    
+
+                if mode == "PMI" and pmi_state:
+                    self._apply_pmi_preview_state(pmi_state)
+
                 self.update_date_listbox(mode)
                 getattr(self, '_last_auto_material_sig', {}).pop(mode, None)
                 self.populate_preview(data, mode=mode)
@@ -497,6 +685,8 @@ class ReportTableControllerMixin:
 
     def populate_preview(self, data_list, switch_tab=True, mode="PMI"):
         """추출된 데이터를 미리보기 표에 채움 (필터 반영 및 그룹 색상 적용)"""
+        if mode == "PMI" and hasattr(self, 'preview_tree'):
+            self._sync_pmi_preview_element_columns()
         if mode == "PAUT":
             from site_apps.central.src.reports.paut_fields import normalize_tcg
             for item in data_list:
@@ -692,11 +882,13 @@ class ReportTableControllerMixin:
                         if (k in ["Dwg", "ISO"] and item.get('is_merged_iso')) or (k == "Joint" and item.get('is_merged_joint')): val = ""
                         row_vals.append(val)
             else: # PMI
+                elem_keys = set(self.column_keys[8:-1])
                 for k in self.column_keys:
                     if k == "_status": row_vals.append(st_mark)
                     elif k == "selected": row_vals.append(v_mark)
-                    elif k in ["Ni", "Cr", "Mo", "Mn"]:
-                        row_vals.append(f"{self.to_float(item.get(k, 0)):.2f}")
+                    elif k in elem_keys:
+                        raw_elem = self._get_val_ci(item, k) if hasattr(self, '_get_val_ci') else item.get(k, 0)
+                        row_vals.append(f"{self.to_float(raw_elem if raw_elem is not None else 0):.2f}")
                     else:
                         val = str(item.get(k, "")).strip()
                         if (k in ["Dwg", "ISO"] and item.get('is_merged_iso')) or (k == "Joint" and item.get('is_merged_joint')): val = ""
@@ -931,10 +1123,12 @@ class ReportTableControllerMixin:
         from tkinter import filedialog
         file_path = filedialog.askopenfilename(
             title="검사 요청서 / 도면 리스트 엑셀 파일 선택",
-            filetypes=[("Excel Files", "*.xlsx;*.xlsm;*.xls"), ("All Files", "*.*")]
+            filetypes=[("Excel Files", "*.xlsx;*.xlsm;*.xls"), ("All Files", "*.*")],
+            initialdir=self._remembered_dialog_dir(f'{mode}_REQUEST_MAPPING_DIR'),
         )
         if not file_path:
             return
+        self._remember_dialog_path(f'{mode}_REQUEST_MAPPING_DIR', file_path)
 
         try:
             import openpyxl

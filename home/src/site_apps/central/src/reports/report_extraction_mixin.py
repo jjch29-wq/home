@@ -21,6 +21,7 @@ import io
 import base64
 import time
 import copy
+from contextlib import contextmanager
 
 
 
@@ -39,6 +40,350 @@ from openpyxl.utils.units import pixels_to_EMU
 from openpyxl.utils.cell import coordinate_from_string, coordinate_to_tuple, column_index_from_string
 # Ignore library warnings
 warnings.simplefilter("ignore")
+
+_CLOUD_DRIVE_PATH_RE = re.compile(
+    r'^[A-Za-z]:[\\/](내 드라이브|My Drive|공유 드라이브|Shared drives)[\\/](.+)$'
+)
+
+
+def _safe_isfile(path_str):
+    """Return True if path_str is an existing regular file without failing on unready removable drives."""
+    if not path_str:
+        return False
+    try:
+        return os.path.isfile(path_str)
+    except OSError:
+        return False
+
+
+def resolve_relocated_cloud_path(raw_path):
+    """Remap Google Drive paths when the mounted drive letter changed across PCs (e.g. F: -> G:)."""
+    text = str(raw_path or "").strip()
+    if not text:
+        return text
+    if "|" in text:
+        return "|".join(resolve_relocated_cloud_path(part) for part in text.split("|") if part.strip())
+    if _safe_isfile(text):
+        return text
+    match = _CLOUD_DRIVE_PATH_RE.match(text)
+    if not match:
+        return text
+    cloud_folder, rel_subpath = match.group(1), match.group(2)
+    rel_norm = rel_subpath.replace("/", os.sep).replace("\\", os.sep)
+    for drv in "GHIJDEFKLMNOPQRSTUVWXYZC":
+        candidate = f"{drv}:{os.sep}{cloud_folder}{os.sep}{rel_norm}"
+        if _safe_isfile(candidate):
+            return candidate
+    return text
+
+
+def _copy_with_windows_share(source_path, dest_path):
+    """Read a potentially shared/locked file on Windows into dest_path using full FILE_SHARE_* flags."""
+    import shutil
+    try:
+        shutil.copyfile(source_path, dest_path)
+        return True
+    except PermissionError:
+        if os.name != 'nt':
+            return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        GENERIC_READ = 0x80000000
+        FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004  # READ | WRITE | DELETE
+        OPEN_EXISTING = 3
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        handle = kernel32.CreateFileW(
+            str(source_path), GENERIC_READ, FILE_SHARE_ALL,
+            None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None,
+        )
+        if handle == INVALID_HANDLE_VALUE or handle is None:
+            return False
+        try:
+            buf = ctypes.create_string_buffer(65536)
+            bytes_read = wintypes.DWORD(0)
+            with open(dest_path, 'wb') as out_fh:
+                while kernel32.ReadFile(handle, buf, len(buf), ctypes.byref(bytes_read), None):
+                    if bytes_read.value == 0:
+                        break
+                    out_fh.write(buf.raw[:bytes_read.value])
+            return os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def _try_convert_text_or_xml_xls(raw_xls_path, dest_xlsx_path):
+    """Convert TSV/CSV, XML Spreadsheet 2003, or HTML-table .xls exports into .xlsx."""
+    try:
+        raw_bytes = Path(raw_xls_path).read_bytes()
+    except OSError:
+        return False
+    if not raw_bytes:
+        return False
+
+    text = None
+    for enc in ('utf-8-sig', 'utf-16', 'cp949', 'latin-1'):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not text:
+        return False
+
+    stripped = text.lstrip()
+    rows = []
+    if stripped.startswith('<?xml') or '<Workbook' in stripped[:500] or '<Table' in stripped[:1000]:
+        import xml.etree.ElementTree as ET
+        try:
+            root = ET.fromstring(stripped)
+            for row_el in root.iter():
+                if row_el.tag.endswith('Row'):
+                    row_vals = []
+                    for cell_el in row_el:
+                        if not cell_el.tag.endswith('Cell'):
+                            continue
+                        idx_attr = next((v for k, v in cell_el.attrib.items() if k.endswith('Index')), None)
+                        if idx_attr and idx_attr.isdigit():
+                            target_idx = int(idx_attr) - 1
+                            while len(row_vals) < target_idx:
+                                row_vals.append('')
+                        cell_txt = ''.join(cell_el.itertext()).strip()
+                        row_vals.append(cell_txt)
+                    rows.append(row_vals)
+        except Exception:
+            rows = []
+    elif '<table' in stripped[:2000].lower() or '<tr' in stripped[:2000].lower():
+        from html.parser import HTMLParser
+
+        class _TableParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.rows = []
+                self._cur_row = None
+                self._cur_cell = None
+
+            def handle_starttag(self, tag, attrs):
+                t = tag.lower()
+                if t == 'tr':
+                    self._cur_row = []
+                elif t in ('td', 'th') and self._cur_row is not None:
+                    self._cur_cell = []
+
+            def handle_data(self, data):
+                if self._cur_cell is not None:
+                    self._cur_cell.append(data)
+
+            def handle_endtag(self, tag):
+                t = tag.lower()
+                if t in ('td', 'th') and self._cur_cell is not None and self._cur_row is not None:
+                    self._cur_row.append(''.join(self._cur_cell).strip())
+                    self._cur_cell = None
+                elif t == 'tr' and self._cur_row is not None:
+                    if any(self._cur_row):
+                        self.rows.append(self._cur_row)
+                    self._cur_row = None
+
+        parser = _TableParser()
+        try:
+            parser.feed(stripped)
+            rows = parser.rows
+        except Exception:
+            rows = []
+    else:
+        import csv
+        delim = '\t' if '\t' in stripped[:2000] else ','
+        try:
+            rows = list(csv.reader(io.StringIO(stripped), delimiter=delim))
+        except Exception:
+            rows = []
+
+    if not rows:
+        return False
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in rows:
+        converted_row = []
+        for cell_val in r:
+            if isinstance(cell_val, str):
+                s = cell_val.strip()
+                if re.fullmatch(r'[+-]?\d+\.\d+', s):
+                    try:
+                        converted_row.append(float(s))
+                        continue
+                    except ValueError:
+                        pass
+                elif re.fullmatch(r'[+-]?\d+', s) and not (len(s) > 1 and s.startswith('0')):
+                    try:
+                        converted_row.append(int(s))
+                        continue
+                    except ValueError:
+                        pass
+            converted_row.append(cell_val)
+        ws.append(converted_row)
+    wb.save(dest_xlsx_path)
+    return True
+
+
+@contextmanager
+def _pandas_excel_source(source_path):
+    """Yield a pandas-readable path for OOXML, text/XML, locked, and legacy BIFF .xls inputs."""
+    resolved = resolve_relocated_cloud_path(source_path)
+    source_path = os.path.abspath(str(resolved or source_path))
+    if not _safe_isfile(source_path):
+        raise FileNotFoundError(
+            f"선택한 데이터 파일을 찾을 수 없습니다:\n{source_path}\n\n"
+            f"좌측 상단 [데이터:] 칸의 [...] 버튼을 눌러 현재 PC의 파일을 다시 선택해 주세요."
+        )
+    ext = os.path.splitext(source_path)[1].lower()
+
+    if ext != '.xls':
+        try:
+            with open(source_path, 'rb') as fh:
+                fh.read(4)
+            yield source_path
+            return
+        except PermissionError as exc:
+            with tempfile.TemporaryDirectory(prefix='central_pmi_lock_') as tmp_dir:
+                copied = os.path.join(tmp_dir, f'locked_copy{ext or ".xlsx"}')
+                if _copy_with_windows_share(source_path, copied):
+                    yield copied
+                    return
+                raise PermissionError(
+                    f"파일이 다른 프로그램(Excel 등)에서 열려 있거나 클라우드(Google 드라이브) 동기화 잠금 상태입니다:\n"
+                    f"{os.path.basename(source_path)}\n\n"
+                    f"Excel에서 해당 파일을 닫고 오프라인 다운로드 상태를 확인한 뒤 다시 추출해 주세요."
+                ) from exc
+
+    with tempfile.TemporaryDirectory(prefix='central_pmi_xls_') as tmp_dir:
+        working_source = source_path
+        try:
+            with open(source_path, 'rb') as fh:
+                head = fh.read(16)
+        except PermissionError as exc:
+            raw_copy = os.path.join(tmp_dir, 'pmi_locked_source.xls')
+            if _copy_with_windows_share(source_path, raw_copy):
+                working_source = raw_copy
+                with open(working_source, 'rb') as fh:
+                    head = fh.read(16)
+            else:
+                raise PermissionError(
+                    f"구형 Excel 파일(.xls)이 Excel에서 열려 있거나 Google 드라이브 잠금 상태여서 읽을 수 없습니다:\n"
+                    f"{os.path.basename(source_path)}\n\n"
+                    f"Excel에서 해당 .xls 파일을 닫거나(구형 .xls는 Excel이 독점 잠금함), "
+                    f"로컬 폴더로 복사/.xlsx로 저장한 뒤 다시 추출해 주세요."
+                ) from exc
+
+        converted = os.path.join(tmp_dir, 'pmi_source.xlsx')
+        # 1. OOXML disguised with .xls suffix
+        if head.startswith(b'PK\x03\x04'):
+            import shutil
+            shutil.copyfile(working_source, converted)
+            yield converted
+            return
+
+        # 2. Text / TSV / CSV / HTML / XML Spreadsheet 2003 disguised with .xls suffix (e.g. XRF/OES export)
+        if not head.startswith(b'\xd0\xcf\x11\xe0'):
+            if _try_convert_text_or_xml_xls(working_source, converted):
+                yield converted
+                return
+
+        # 3. True BIFF .xls: pandas can open it directly when xlrd is available.
+        try:
+            import xlrd  # type: ignore  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            yield working_source
+            return
+
+        # 4. Convert via pywin32 Excel COM if installed.
+        com_initialized = False
+        excel = None
+        workbook = None
+        try:
+            import pythoncom  # type: ignore
+            import win32com.client  # type: ignore
+
+            pythoncom.CoInitialize()
+            com_initialized = True
+            excel = win32com.client.DispatchEx('Excel.Application')
+            excel.Visible = False
+            excel.DisplayAlerts = False
+            workbook = excel.Workbooks.Open(working_source, ReadOnly=True)
+            workbook.SaveAs(converted, FileFormat=51)
+            workbook.Close(False)
+            workbook = None
+            excel.Quit()
+            excel = None
+            if os.path.isfile(converted):
+                yield converted
+                return
+        except ImportError:
+            pass
+        except Exception:
+            pass
+        finally:
+            if workbook is not None:
+                try:
+                    workbook.Close(False)
+                except Exception:
+                    pass
+            if excel is not None:
+                try:
+                    excel.Quit()
+                except Exception:
+                    pass
+            if com_initialized:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+        # 5. Fallback: Windows PowerShell COM automation (works without pywin32/xlrd in venv).
+        if os.name == 'nt':
+            import subprocess
+            ps_script = (
+                "$ErrorActionPreference = 'Stop'; "
+                "$xl = New-Object -ComObject Excel.Application; "
+                "try { "
+                "$xl.Visible = $false; $xl.DisplayAlerts = $false; "
+                "$wb = $xl.Workbooks.Open($env:PMI_XLS_SRC, 0, $true); "
+                "try { $wb.SaveAs($env:PMI_XLS_DST, 51) } finally { $wb.Close($false) } "
+                "} finally { $xl.Quit() }"
+            )
+            env = os.environ.copy()
+            env['PMI_XLS_SRC'] = working_source
+            env['PMI_XLS_DST'] = converted
+            creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+            res = subprocess.run(
+                ['powershell', '-NoProfile', '-NonInteractive', '-Command', ps_script],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=45,
+                creationflags=creationflags,
+            )
+            if res.returncode == 0 and os.path.isfile(converted):
+                yield converted
+                return
+
+        raise ValueError(
+            f"구형 PMI Excel 파일(.xls)을 읽을 수 없습니다: {os.path.basename(source_path)}\n"
+            "Microsoft Excel에서 .xlsx 형식으로 저장한 뒤 다시 선택해 주세요."
+        )
 
 # --- Constants & Paths ---
 NAN_PATTERN = re.compile(r'^nan(\.0+)?$|^none$|^null$|^0\.0+|-0\.0+$', re.IGNORECASE)
@@ -340,12 +685,11 @@ class ReportExtractionMixin:
         self._update_pmi_spec_labels()
         self.save_settings()
         self.log(f"📋 PMI 재질 기준 적용: {spec['name']}")
-        return True
-        
+
         # 4. If extracted data exists, re-evaluate automatically
         if getattr(self, 'extracted_data', None):
             self.evaluate_pmi_data_compliance(show_msg=False)
-            
+
         return True
 
     def _on_pmi_item_changed(self, event=None):
@@ -429,6 +773,16 @@ class ReportExtractionMixin:
                 if new_item and (not cur_item or cur_item in ("PIPE", "FLANGE", "VALVE", "FITTING", "ELBOW", "TEE", "REDUCER", "WELD", "H-BEAM", "BEAM", "HOT TAPPING")):
                     self.gapji_item.set(new_item)
                     self.save_settings()
+
+            # The selected cover material is the primary acceptance criterion.
+            # Keep criteria 2+ intact because they may describe a weld or second base material.
+            if getattr(self, 'pmi_chem_specs', None):
+                self.apply_current_to_spec(1)
+
+            if getattr(self, 'extracted_data', None):
+                self.evaluate_pmi_data_compliance(show_msg=False)
+            elif hasattr(self, 'populate_preview') and getattr(self, 'preview_tree', None) is not None:
+                self.populate_preview([], switch_tab=False, mode='PMI')
 
     def _get_pmi_spec_item_title(self, slot_idx, mat_txt="", spec_txt=""):
         """기준 슬롯(1, 2, 3)의 재질 및 규격에 대응하는 품명(Item Name)을 도출"""
@@ -722,8 +1076,6 @@ class ReportExtractionMixin:
         idx = slot_idx - 1
         if idx < len(self.pmi_chem_specs):
             spec_text = spec["specs"][0]
-            if cur_item and cur_item not in spec_text.upper():
-                spec_text = f"{spec['name']} ({cur_item}): " + spec_text.split(":", 1)[-1].strip()
             self.pmi_chem_specs[idx].set(spec_text)
 
         mat_var = getattr(self, f'pmi_spec{slot_idx}_mat', None)
@@ -888,7 +1240,17 @@ class ReportExtractionMixin:
 
     def _apply_pmi_acceptance_criteria(self, ws):
         """갑지 1. Acceptance Criteria (%) 표(24~39행, A~T열)를 [방안 B] 가로 비교 매트릭스 형태로 작성"""
-        if ws.cell(row=24, column=1).value is None:
+        has_criteria_zone = ws.cell(row=24, column=1).value is not None
+        if not has_criteria_zone:
+            for r_chk in range(23, 36):
+                for c_chk in range(1, 16):
+                    v_chk = str(ws.cell(row=r_chk, column=c_chk).value or "").strip().lower()
+                    if v_chk and ("remarks" in v_chk or "acceptance criteria" in v_chk or "비고" in v_chk):
+                        has_criteria_zone = True
+                        break
+                if has_criteria_zone:
+                    break
+        if not has_criteria_zone:
             return
 
         from openpyxl.styles import Font, Alignment, Border, Side
@@ -907,14 +1269,19 @@ class ReportExtractionMixin:
             return
 
         # 1. 기존 24~39행, A~T열의 병합 셀 해제 및 내용 초기화
-        to_unmerge = [rng for rng in ws.merged_cells.ranges if 24 <= rng.min_row <= 39 and (rng.min_col <= 20 or rng.max_col <= 20)]
+        to_unmerge = [
+            rng for rng in ws.merged_cells.ranges
+            if rng.min_row <= 39 and rng.max_row >= 24
+            and rng.min_col <= 20 and rng.max_col >= 1
+        ]
         for rng in to_unmerge:
             try: ws.unmerge_cells(str(rng))
             except: pass
         for r in range(24, 40):
             for c in range(1, 21):
                 cell = ws.cell(row=r, column=c)
-                cell.value = None
+                if cell.__class__.__name__ != 'MergedCell':
+                    cell.value = None
                 cell.border = Border()
 
         num_groups = len(grouped)
@@ -960,7 +1327,9 @@ class ReportExtractionMixin:
                 target_elems.append(e)
         if not target_elems:
             target_elems = ["Cr", "Ni", "Mo"]
-        target_elems = target_elems[:3]
+        # A single comparison table has room for up to five configured elements.
+        target_elems = target_elems[:3 if num_groups > 3 else 5]
+        tolerance_row = 28 + len(target_elems)
 
         def _format_limit(limits_dict, el_key):
             if el_key in limits_dict:
@@ -973,6 +1342,18 @@ class ReportExtractionMixin:
                     return f"Max {l_max:.2f}"
             return "-"
 
+        def _format_limit_korean(limits_dict, el_key):
+            if el_key not in limits_dict:
+                return "-"
+            l_min, l_max = limits_dict[el_key]
+            if l_min > 0 and l_max < 900.0:
+                return f"{l_min:.2f}% 이상 ~ {l_max:.2f}% 이하"
+            if l_min > 0:
+                return f"{l_min:.2f}% 이상"
+            if l_max < 900.0:
+                return f"{l_max:.2f}% 이하"
+            return "-"
+
         def _get_hdr_label(grp):
             name = grp.get('name', '')
             item = grp.get('item', '')
@@ -980,36 +1361,50 @@ class ReportExtractionMixin:
                 return f"{name}\n({item})"
             return name
 
-        # [케이스 1] 고유 기준 1개: 기존 10열(A~J) 단일 표
+        # [케이스 1] 고유 기준 1개: 컴팩트 표준 표 (C24:I{tolerance_row})
         if num_groups == 1:
             grp = grouped[0]
-            ws.merge_cells('A24:J26')
-            ws['A24'] = f"1. Acceptance Criteria (%)\n{grp['name']} — {grp['item']}"
-            _style_range(ws, 'A24:J26', font=f_title, alignment=align_c, border=b_thin)
+            compact_title_font = Font(name='Times New Roman', size=9, bold=False)
+            compact_header_font = Font(name='Times New Roman', size=9, bold=True)
+            compact_data_font = Font(name='Times New Roman', size=9, bold=False)
+            material_title = ''
+            if hasattr(self, 'gapji_material'):
+                material_title = self.gapji_material.get().strip()
+            if not material_title and hasattr(self, 'config'):
+                material_title = self.config.get('GAPJI_MATERIAL', '')
+            material_title = material_title or grp['name']
 
-            ws.row_dimensions[27].height = 20.0
-            ws.merge_cells('A27:F27')
-            ws['A27'] = 'Element'
-            _style_range(ws, 'A27:F27', font=f_hdr, alignment=align_c, border=b_thin)
+            ws.merge_cells('C24:I24')
+            ws['C24'] = f"Acceptance Criteria(%) : {material_title}"
+            _style_range(ws, 'C24:I24', font=compact_title_font, alignment=align_c)
 
-            ws.merge_cells('G27:J27')
-            ws['G27'] = 'Composition, %'
-            _style_range(ws, 'G27:J27', font=f_hdr, alignment=align_c, border=b_thin)
+            ws.row_dimensions[25].height = 20.0
+            ws.merge_cells('C25:E25')
+            ws['C25'] = 'Element'
+            _style_range(ws, 'C25:E25', font=compact_header_font, alignment=align_c, border=b_thin)
 
-            for idx, el_k in enumerate(target_elems, start=28):
+            ws.merge_cells('F25:I25')
+            ws['F25'] = 'Composition,%'
+            _style_range(ws, 'F25:I25', font=compact_header_font, alignment=align_c, border=b_thin)
+
+            for idx, el_k in enumerate(target_elems, start=26):
                 full_n = elem_full_names.get(el_k, el_k)
-                val_txt = _format_limit(grp['limits'], el_k)
-                ws.merge_cells(f'A{idx}:F{idx}')
-                ws[f'A{idx}'] = full_n
-                _style_range(ws, f'A{idx}:F{idx}', font=f_data, alignment=align_c, border=b_thin)
+                val_txt = _format_limit_korean(grp['limits'], el_k)
+                ws.row_dimensions[idx].height = 20.0
+                ws.merge_cells(f'C{idx}:E{idx}')
+                ws[f'C{idx}'] = full_n
+                _style_range(ws, f'C{idx}:E{idx}', font=compact_data_font, alignment=align_c, border=b_thin)
 
-                ws.merge_cells(f'G{idx}:J{idx}')
-                ws[f'G{idx}'] = val_txt
-                _style_range(ws, f'G{idx}:J{idx}', font=f_data, alignment=align_c, border=b_thin)
+                ws.merge_cells(f'F{idx}:I{idx}')
+                ws[f'F{idx}'] = val_txt
+                _style_range(ws, f'F{idx}:I{idx}', font=compact_data_font, alignment=align_c, border=b_thin)
 
-            ws.merge_cells('A31:J31')
-            ws['A31'] = '* Tolerance ±10%'
-            _style_range(ws, 'A31:J31', font=f_note, alignment=align_c, border=b_thin)
+            tolerance_row = 26 + len(target_elems)
+            ws.row_dimensions[tolerance_row].height = 20.0
+            tolerance_range = f'C{tolerance_row}:I{tolerance_row}'
+            ws.merge_cells(tolerance_range)
+            ws[f'C{tolerance_row}'] = '* Tolerance ±10%'
+            _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
 
         # [케이스 2] 고유 기준 2개: [방안 B] 가로 비교 2열 매트릭스 (A~F: 원소, G~M: 기준1, N~T: 기준2)
         elif num_groups == 2:
@@ -1017,7 +1412,6 @@ class ReportExtractionMixin:
             ws['A24'] = '1. Acceptance Criteria (%)'
             _style_range(ws, 'A24:T26', font=f_title, alignment=align_c, border=b_thin)
 
-            # 27행 헤더 2줄 텍스트가 잘리지 않도록 높이 34pt 지정, 빈 32행에서 상쇄하여 총 세로높이 100% 보존
             ws.row_dimensions[27].height = 34.0
             ws.row_dimensions[32].height = 1.77
 
@@ -1050,9 +1444,10 @@ class ReportExtractionMixin:
                 ws[f'N{idx}'] = v2
                 _style_range(ws, f'N{idx}:T{idx}', font=f_data, alignment=align_c, border=b_thin)
 
-            ws.merge_cells('A31:T31')
-            ws['A31'] = '* Tolerance ±10%'
-            _style_range(ws, 'A31:T31', font=f_note, alignment=align_c, border=b_thin)
+            tolerance_range = f'A{tolerance_row}:T{tolerance_row}'
+            ws.merge_cells(tolerance_range)
+            ws[f'A{tolerance_row}'] = '* Tolerance ±10%'
+            _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
 
         # [케이스 3] 고유 기준 3개: [방안 B] 가로 비교 3열 매트릭스 (A~E, F~J, K~O, P~T)
         elif num_groups == 3:
@@ -1060,7 +1455,6 @@ class ReportExtractionMixin:
             ws['A24'] = '1. Acceptance Criteria (%)'
             _style_range(ws, 'A24:T26', font=f_title, alignment=align_c, border=b_thin)
 
-            # 27행 헤더 2줄 텍스트가 잘리지 않도록 높이 34pt 지정, 빈 32행에서 상쇄하여 총 세로높이 100% 보존
             ws.row_dimensions[27].height = 34.0
             ws.row_dimensions[32].height = 1.77
 
@@ -1088,9 +1482,10 @@ class ReportExtractionMixin:
                     ws[f"{c_start}{idx}"] = v
                     _style_range(ws, rng_txt, font=f_data, alignment=align_c, border=b_thin)
 
-            ws.merge_cells('A31:T31')
-            ws['A31'] = '* Tolerance ±10%'
-            _style_range(ws, 'A31:T31', font=f_note, alignment=align_c, border=b_thin)
+            tolerance_range = f'A{tolerance_row}:T{tolerance_row}'
+            ws.merge_cells(tolerance_range)
+            ws[f'A{tolerance_row}'] = '* Tolerance ±10%'
+            _style_range(ws, tolerance_range, font=f_note, alignment=align_c, border=b_thin)
 
         # [케이스 4] 고유 기준 4~6개: 상단(24~31행) 1차 + 하단(32~39행) 2차 분할 2단 매트릭스
         else:
@@ -1203,30 +1598,34 @@ class ReportExtractionMixin:
 
         for item in self.extracted_data:
             mismatches = []
+            instrument_result = str(item.get('Result', '') or '').strip()
+            if instrument_result and instrument_result not in ('MATCH',) and not instrument_result.startswith(('OUT OF SPEC', 'NG (')):
+                item.setdefault('InstrumentResult', instrument_result)
             for elem_k, (f_min, f_max) in limits.items():
                 val = self.to_float(self._get_val_ci(item, elem_k))
                 tol_min = round(f_min * (1.0 - margin), 2) if f_min > 0 else 0.0
                 tol_max = round(f_max * (1.0 + margin), 2) if f_max > 0 else 999.9
 
                 if f_min > 0 and val < tol_min:
-                    mismatches.append(f"{elem_k}미달({val:.2f}%)")
+                    mismatches.append(f"LOW {elem_k}")
                 elif f_max > 0 and val > tol_max:
-                    mismatches.append(f"{elem_k}초과({val:.2f}%)")
+                    mismatches.append(f"HIGH {elem_k}")
 
             if not mismatches:
-                item['Grade'] = "ALL MATCH"
-                item['Result'] = "ALL MATCH"
+                item['Grade'] = "MATCH"
+                item['Result'] = "MATCH"
                 item['is_deficient'] = False
                 pass_count += 1
             else:
                 reason = ", ".join(mismatches)
-                item['Grade'] = f"MISMATCH ({reason})"
-                item['Result'] = "MISMATCH"
+                judgment = f"NG ({reason})"
+                item['Grade'] = judgment
+                item['Result'] = judgment
                 item['is_deficient'] = True
                 fail_count += 1
 
         self.populate_preview(self.extracted_data, switch_tab=False, mode="PMI")
-        msg = f"⚖️ 규격 판정 완료: 전체 {len(self.extracted_data)}건 중 합격(ALL MATCH) {pass_count}건, 부적합(MISMATCH) {fail_count}건"
+        msg = f"⚖️ 규격 판정 완료: 전체 {len(self.extracted_data)}건 중 적합(MATCH) {pass_count}건, 규격 이탈(NG) {fail_count}건"
         self.log(msg)
         if show_msg:
             messagebox.showinfo("판정 결과", msg)
@@ -1235,10 +1634,15 @@ class ReportExtractionMixin:
         """추출된 데이터 또는 전체 화학 원소 목록에서 리포트에 표기할 원소(최대 5개)를 선택하는 다이얼로그"""
         detected_elements = set()
         if getattr(self, 'extracted_data', None):
-            ignore_keys = {"_status", "selected", "No", "Date", "Report No", "Dwg", "Joint", "Loc", "Grade", "Result", "Remarks", "Welder", "order_index"}
+            ignore_keys = {
+                "_status", "selected", "No", "Date", "Report No", "Dwg", "Joint",
+                "Loc", "Grade", "Result", "Remarks", "Welder", "order_index",
+                "date_filtered", "is_deficient", "is_merged_joint", "is_merged_iso",
+                "InstrumentResult", "TestVenue", "Venue",
+            }
             for item in self.extracted_data[:30]:
                 for k, v in item.items():
-                    if k not in ignore_keys and isinstance(v, (int, float)) and v > 0:
+                    if k not in ignore_keys and not isinstance(v, bool) and isinstance(v, (int, float)) and v > 0:
                         detected_elements.add(k)
         
         common_elements = ["Ni", "Cr", "Mo", "Ti", "Nb", "Mn", "Si", "Cu", "V", "W", "Co", "Fe", "Al", "C", "P", "S"]
@@ -1277,7 +1681,8 @@ class ReportExtractionMixin:
             for idx in range(5):
                 val = chosen[idx] if idx < len(chosen) else "-"
                 self.pmi_chem_elements[idx].set(val)
-                
+
+            self.populate_preview(self.extracted_data, switch_tab=False, mode="PMI")
             self.save_settings()
             self.log(f"✅ PMI 출력 원소 설정 완료: {', '.join(chosen)}")
             dialog.destroy()
@@ -1745,55 +2150,136 @@ class ReportExtractionMixin:
                 parent=self.root,
             )
 
+    def _get_dialog_parent(self):
+        """Return the top-level Tk window so messageboxes stay centered on the app."""
+        root = getattr(self, 'root', None)
+        if root is None:
+            return None
+        try:
+            return root.winfo_toplevel()
+        except Exception:
+            return root
+
+    def _show_centered_info(self, title, message):
+        """Show a centered modal info dialog without the Windows MessageBox corner flash."""
+        parent = self._get_dialog_parent()
+        if parent is None:
+            messagebox.showinfo(title, message)
+            return
+        try:
+            parent.update_idletasks()
+            dlg = tk.Toplevel(parent)
+            dlg.withdraw()
+            dlg.title(title)
+            dlg.resizable(False, False)
+            dlg.transient(parent)
+            dlg.configure(background="#ffffff")
+
+            body = ttk.Frame(dlg, padding=(22, 18, 22, 14))
+            body.pack(fill="both", expand=True)
+            ttk.Label(
+                body,
+                text=message,
+                font=("Malgun Gothic", 9),
+                justify="left",
+            ).pack(anchor="w", pady=(0, 14))
+            ok_btn = ttk.Button(body, text="확인", width=11, command=dlg.destroy)
+            ok_btn.pack(anchor="center")
+
+            dlg.update_idletasks()
+            w = max(300, dlg.winfo_reqwidth())
+            h = max(120, dlg.winfo_reqheight())
+            px = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
+            py = parent.winfo_rooty() + (parent.winfo_height() - h) // 2
+            dlg.geometry(f"{w}x{h}+{max(0, px)}+{max(0, py)}")
+            dlg.bind("<Return>", lambda _e: dlg.destroy())
+            dlg.bind("<Escape>", lambda _e: dlg.destroy())
+            dlg.deiconify()
+            dlg.grab_set()
+            ok_btn.focus_set()
+            parent.wait_window(dlg)
+        except Exception:
+            messagebox.showinfo(title, message, parent=parent)
+
     def extract_only(self, show_msg=True):
         """데이터만 추출하여 리스트와 미리보기에 반영 (PMI/RT 대응)"""
-        self.save_settings() # [FIX] UI 설정(컬럼명 등)을 즉시 반영하여 리셋 방지
-        # 현재 활성 탭에 따른 모드 결정
-        try:
-            main_tab = self.mode_notebook.tab(self.mode_notebook.select(), "text")
-            if "RT" in main_tab:
-                # [FIX] 하부 탭 이름을 직접 확인하여 모드 결정
-                sub_tab_text = self.rt_preview_nb.tab(self.rt_preview_nb.select(), "text")
-                mode = "KOGAS" if "가스공사" in sub_tab_text else "RT"
-            elif "PT" in main_tab: mode = "PT"
-            elif "MT" in main_tab: mode = "MT"
-            elif "PAUT" in main_tab: mode = "PAUT"
-            else: mode = "PMI"
-        except Exception as e:
-            self.log(f"⚠️ 모드 판별 오류: {e}")
-            mode = "PMI"
-
-        if mode == "PT":
-            target_file_str = self.pt_target_file_path.get()
-        elif mode == "MT":
-            target_file_str = self.mt_target_file_path.get()
-        elif mode == "PAUT":
-            target_file_str = self.paut_target_file_path.get()
-        elif mode == "RT":
-            target_file_str = self.rt_target_file_path.get()
-        elif mode == "KOGAS":
-            target_file_str = self.kogas_target_file_path.get()
-        else:
-            target_file_str = self.target_file_path.get()
-            
-        if not target_file_str:
-            messagebox.showwarning("파일 미선택", f"{mode} 데이터 파일을 선택해주세요.")
+        if getattr(self, '_extracting_data', False):
             return False
-            
-        target_files = target_file_str.split('|') if '|' in target_file_str else [target_file_str]
-        
-        if not target_files: return False
-        
-        success_count = 0
-        for i, tf in enumerate(target_files):
-            if not tf.strip(): continue
-            is_last = (i == len(target_files) - 1)
-            if self._extract_single_file(mode, tf.strip(), show_msg=(show_msg and is_last)):
-                success_count += 1
-                
-        return success_count > 0
+        self._extracting_data = True
+        try:
+            self.save_settings()  # [FIX] UI 설정(컬럼명 등)을 즉시 반영하여 리셋 방지
+            # 현재 활성 탭에 따른 모드 결정
+            try:
+                main_tab = self.mode_notebook.tab(self.mode_notebook.select(), "text")
+                if "RT" in main_tab:
+                    sub_tab_text = self.rt_preview_nb.tab(self.rt_preview_nb.select(), "text")
+                    mode = "KOGAS" if "가스공사" in sub_tab_text else "RT"
+                elif "PT" in main_tab: mode = "PT"
+                elif "MT" in main_tab: mode = "MT"
+                elif "PAUT" in main_tab: mode = "PAUT"
+                else: mode = "PMI"
+            except Exception as e:
+                self.log(f"⚠️ 모드 판별 오류: {e}")
+                mode = "PMI"
+
+            if mode == "PT":
+                target_file_str = self.pt_target_file_path.get()
+            elif mode == "MT":
+                target_file_str = self.mt_target_file_path.get()
+            elif mode == "PAUT":
+                target_file_str = self.paut_target_file_path.get()
+            elif mode == "RT":
+                target_file_str = self.rt_target_file_path.get()
+            elif mode == "KOGAS":
+                target_file_str = self.kogas_target_file_path.get()
+            else:
+                target_file_str = self.target_file_path.get()
+
+            if not target_file_str:
+                messagebox.showwarning(
+                    "파일 미선택",
+                    f"{mode} 데이터 파일을 선택해주세요.",
+                    parent=self._get_dialog_parent(),
+                )
+                return False
+
+            target_files = target_file_str.split('|') if '|' in target_file_str else [target_file_str]
+            if not target_files:
+                return False
+
+            success_count = 0
+            for i, tf in enumerate(target_files):
+                if not tf.strip():
+                    continue
+                is_last = (i == len(target_files) - 1)
+                if self._extract_single_file(mode, tf.strip(), show_msg=(show_msg and is_last)):
+                    success_count += 1
+
+            return success_count > 0
+        finally:
+            self._extracting_data = False
 
     def _extract_single_file(self, mode, target_file, show_msg=True):
+        resolved_target = resolve_relocated_cloud_path(target_file)
+        if resolved_target and resolved_target != target_file and _safe_isfile(resolved_target):
+            self.log(f"🔄 클라우드 드라이브 경로 자동 보정: {target_file} -> {resolved_target}")
+            target_file = resolved_target
+            mode_var_map = {
+                "PMI": getattr(self, "target_file_path", None),
+                "RT": getattr(self, "rt_target_file_path", None),
+                "KOGAS": getattr(self, "kogas_target_file_path", None),
+                "PT": getattr(self, "pt_target_file_path", None),
+                "MT": getattr(self, "mt_target_file_path", None),
+                "PAUT": getattr(self, "paut_target_file_path", None),
+            }
+            m_var = mode_var_map.get(mode)
+            if m_var is not None and hasattr(m_var, "get") and "|" not in str(m_var.get() or ""):
+                m_var.set(resolved_target)
+                if hasattr(self, "_update_file_info"):
+                    try:
+                        self._update_file_info(mode, resolved_target)
+                    except Exception:
+                        pass
         self.log(f"🔍 {mode} 데이터 추출 시작: {os.path.basename(target_file)}")
         
         # [NEW] Extract date from filename
@@ -1893,7 +2379,7 @@ class ReportExtractionMixin:
             target_input = self.sequence_filter.get().strip()
             target_no_list = [x.strip() for x in target_input.replace(',', ' ').split() if target_input and x.strip()] if target_input else []
             
-            with pd.ExcelFile(target_file) as xls:
+            with _pandas_excel_source(target_file) as readable_file, pd.ExcelFile(readable_file) as xls:
                 for s_idx, sheet_name in enumerate(xls.sheet_names):
                     self.log(f"📄 시트 스캔: {sheet_name}")
                     try: temp_df = pd.read_excel(xls, sheet_name=sheet_name, header=None, nrows=50)
@@ -2553,19 +3039,8 @@ class ReportExtractionMixin:
                         messagebox.showinfo("알림", f"'{ext_mode}'에 해당하는 데이터가 없습니다.")
                         return False
 
-            # [NEW] 원소 함량 필터링 적용 (PMI 전용)
-            if mode == "PMI" and hasattr(self, 'element_filters') and self.element_filters:
-                for f_item in self.element_filters:
-                    f_key = f_item['key'].get().strip()
-                    if not f_key: continue
-                    f_min = self.to_float(f_item['min'].get())
-                    f_max = self.to_float(f_item['max'].get())
-                    
-                    if f_min > 0 or f_max > 0:
-                        original_count = len(all_extracted_data)
-                        all_extracted_data = [d for d in all_extracted_data if (f_min <= d.get(f_key, 0.0) <= (f_max if f_max > 0 else 999.9))]
-                        if len(all_extracted_data) != original_count:
-                             self.log(f"🔍 원소 필터 적용 ({f_key}: {f_min}~{f_max}): {original_count} -> {len(all_extracted_data)}건 남음")
+            # PMI element limits are acceptance criteria, not import filters.
+            # Keep every measurement so out-of-spec rows remain visible and can be printed with their judgment.
 
             if mode == "PT":
                 # [NEW] [Refinement] Duplicate removal for PT (ISO + Joint)
@@ -2606,21 +3081,31 @@ class ReportExtractionMixin:
                 total_count = len(self.pt_extracted_data)
             else:
                 self.extracted_data.extend(all_extracted_data)
-                self.pmi_sort_col = "" # [NEW] Force Ascending
+                self.evaluate_pmi_data_compliance(show_msg=False)
+                self.pmi_sort_col = ""  # [NEW] Force Ascending
                 self.sort_by_column("Dwg", mode="PMI")
-                # Refresh after sorting/populating so the visible PMI sidebar is
-                # updated last and cannot be left with its initial empty state.
                 self.update_date_listbox("PMI")
-                # Run once more through Tk's event loop. This guarantees that the
-                # visible widget is updated after all preview redraw callbacks.
                 self.root.after_idle(lambda: self.update_date_listbox("PMI"))
                 total_count = len(self.extracted_data)
-            
+
             self.progress['value'] = 100
             if show_msg:
                 self.log(f"✅ {mode} 데이터 누적 완료 (현재 총 {total_count} 건)")
-                messagebox.showinfo("완료", f"데이터가 추가되었습니다.\n현재 목록에는 총 {total_count}건의 데이터가 있습니다.")
+                self._show_centered_info(
+                    "완료",
+                    f"데이터가 추가되었습니다.\n현재 목록에는 총 {total_count}건의 데이터가 있습니다.",
+                )
             return True
+        except FileNotFoundError as e:
+            self.log(f"❌ {mode} 파일 없음: {e}")
+            if show_msg:
+                messagebox.showwarning("데이터 파일 확인", str(e), parent=self._get_dialog_parent())
+            return False
+        except PermissionError as e:
+            self.log(f"❌ {mode} 추출 오류: {e}")
+            if show_msg:
+                messagebox.showerror("파일 접근 잠금", str(e), parent=self._get_dialog_parent())
+            return False
         except Exception as e:
             self.log(f"❌ {mode} 추출 오류: {e}")
             traceback.print_exc()

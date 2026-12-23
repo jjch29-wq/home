@@ -70,6 +70,400 @@ def remove_unused_report_sheets(workbook, used_sheets):
         if id(sheet) not in used_ids:
             workbook.remove(sheet)
 
+
+def normalize_pmi_cover_fonts(worksheet):
+    """Keep the standard PMI cover readable without overflowing long values."""
+    label_cells = ("A11", "K11", "A13", "K13", "A15", "K15", "A17", "K17", "A19", "A21", "A23")
+    value_cells = ("E11", "N5", "N8", "N11", "E13", "N13", "E15", "N15", "E17", "N17", "E19", "E21")
+    multiline_label_cells = {"A11", "A13", "A15", "K11", "K13", "K15", "K17"}
+    wrap_value_cells = {"E11", "N5", "N8", "N11", "E13", "N13", "E15", "N15", "E17", "N17", "E21"}
+
+    def _set_size(cell_ref, size):
+        cell = worksheet[cell_ref]
+        updated_font = copy.copy(cell.font)
+        updated_font.sz = size
+        cell.font = updated_font
+
+    for cell_ref in label_cells:
+        label_size = 12 if cell_ref == "A23" else (8 if cell_ref == "K11" else 9)
+        _set_size(cell_ref, label_size)
+        if cell_ref in multiline_label_cells:
+            updated_alignment = copy.copy(worksheet[cell_ref].alignment)
+            updated_alignment.wrap_text = True
+            updated_alignment.shrink_to_fit = cell_ref == "K11"
+            worksheet[cell_ref].alignment = updated_alignment
+
+    for cell_ref in value_cells:
+        text = str(worksheet[cell_ref].value or "").strip()
+        size = 9
+        if cell_ref == "E19":
+            if len(text) > 70:
+                size = 7
+            elif len(text) > 45:
+                size = 8
+        _set_size(cell_ref, size)
+        updated_alignment = copy.copy(worksheet[cell_ref].alignment)
+        if cell_ref == "E19" and "\n" not in text:
+            updated_alignment.shrink_to_fit = bool(text)
+        elif cell_ref in wrap_value_cells or "\n" in text:
+            updated_alignment.wrap_text = True
+            updated_alignment.shrink_to_fit = False
+        worksheet[cell_ref].alignment = updated_alignment
+
+    for row in worksheet.iter_rows(min_row=20, max_row=24, min_col=1, max_col=20):
+        for cell in row:
+            if str(cell.value or "").strip().lower() == "remarks":
+                updated_font = copy.copy(cell.font)
+                updated_font.sz = 12
+                cell.font = updated_font
+
+
+def _get_worksheet_value(worksheet, cell_ref):
+    """Read a cell coordinate through its merged-cell anchor if merged."""
+    target = worksheet[cell_ref]
+    if target.__class__.__name__ == "MergedCell":
+        for merged_range in worksheet.merged_cells.ranges:
+            if cell_ref in merged_range:
+                target = worksheet.cell(merged_range.min_row, merged_range.min_col)
+                break
+    return target.value
+
+
+def _set_worksheet_value(worksheet, cell_ref, value):
+    """Write through a merged-cell coordinate using its writable anchor."""
+    target = worksheet[cell_ref]
+    if target.__class__.__name__ == "MergedCell":
+        for merged_range in worksheet.merged_cells.ranges:
+            if cell_ref in merged_range:
+                target = worksheet.cell(merged_range.min_row, merged_range.min_col)
+                break
+    target.value = value
+    return target
+
+
+def _set_pmi_cover_bilingual_label(worksheet, min_row, max_row, min_col, max_col, value):
+    """Merge a 2-row PMI cover label block and clear any leftover lower-row label."""
+    effective_max_col = max_col
+    for merged_range in list(worksheet.merged_cells.ranges):
+        overlaps_rows = merged_range.min_row <= max_row and merged_range.max_row >= min_row
+        overlaps_cols = merged_range.min_col <= max_col and merged_range.max_col >= min_col
+        if not (overlaps_rows and overlaps_cols):
+            continue
+        if merged_range.max_col > max_col:
+            effective_max_col = min(effective_max_col, merged_range.min_col - 1)
+            continue
+        if (
+            merged_range.min_row >= min_row and merged_range.max_row <= max_row
+            and merged_range.min_col >= min_col and merged_range.max_col <= max_col
+        ):
+            worksheet.unmerge_cells(str(merged_range))
+
+    effective_max_col = max(min_col, effective_max_col)
+    for row in worksheet.iter_rows(
+        min_row=min_row,
+        max_row=max_row,
+        min_col=min_col,
+        max_col=effective_max_col,
+    ):
+        for cell in row:
+            if cell.__class__.__name__ != "MergedCell":
+                cell.value = None
+
+    worksheet.merge_cells(
+        start_row=min_row,
+        start_column=min_col,
+        end_row=max_row,
+        end_column=effective_max_col,
+    )
+    anchor = worksheet.cell(min_row, min_col)
+    anchor.value = value
+    anchor.alignment = Alignment(
+        horizontal="center", vertical="center", wrap_text=True
+    )
+    return anchor
+
+
+def resolve_pmi_print_elements(
+    configured_elements=None,
+    column_keys=None,
+    default_cols=(8, 9, 10),
+    start_col=8,
+):
+    """Map PMI chemical composition header slots to (element_key, column_index)."""
+    if configured_elements is not None:
+        mapped = []
+        for offset, raw_elem in enumerate(configured_elements):
+            elem = str(raw_elem or "").strip()
+            if not elem or elem == "-":
+                continue
+            mapped.append((elem, start_col + offset))
+        if mapped:
+            return mapped
+
+    non_element_keys = {
+        "_status", "selected", "No", "Date", "Report No", "Dwg", "Joint",
+        "Loc", "Grade", "Result", "Remarks", "Welder", "order_index", "V", "ST",
+        "Ni", "Cr", "Mo",
+    }
+    custom_elements = [
+        k for k in (column_keys or ())
+        if k not in non_element_keys
+    ]
+    ni_col, cr_col, mo_col = default_cols
+    print_elements = [("Ni", ni_col), ("Cr", cr_col), ("Mo", mo_col)]
+    if len(custom_elements) > 0:
+        print_elements.append((custom_elements[0], 11))
+    if len(custom_elements) > 1:
+        print_elements.append((custom_elements[1], 12))
+    return print_elements
+
+
+def get_pmi_element_value(item, element_key):
+    """Fetch an element measurement from a PMI row dict with case-insensitive fallback."""
+    if not isinstance(item, dict) or not element_key:
+        return 0.0
+    if element_key in item:
+        return item.get(element_key, 0.0)
+    target = str(element_key).strip().lower()
+    for key, value in item.items():
+        if str(key).strip().lower() == target:
+            return value
+    return 0.0
+
+
+def format_pmi_short_date(raw_date):
+    """Format a PMI inspection date as YY.MM.DD (e.g. 2026-12-21 -> 26.12.21)."""
+    if isinstance(raw_date, (datetime.datetime, datetime.date)):
+        return raw_date.strftime("%y.%m.%d")
+    text = str(raw_date or "").strip()
+    if not text:
+        return ""
+    for fmt in ("%Y-%m-%d", "%Y.%m.%d", "%Y/%m/%d", "%Y%m%d"):
+        try:
+            return datetime.datetime.strptime(text[:10], fmt).strftime("%y.%m.%d")
+        except ValueError:
+            continue
+    return text
+
+
+def format_pmi_ditto_column(values):
+    """Show actual value on the first and last row of each identical run, and '\"' in between."""
+    normalized = [str(v or "").strip() for v in values]
+    result = list(normalized)
+    idx = 0
+    total = len(normalized)
+    while idx < total:
+        val = normalized[idx]
+        if not val:
+            idx += 1
+            continue
+        end = idx
+        while end + 1 < total and normalized[end + 1] == val:
+            end += 1
+        for mid in range(idx + 1, end):
+            result[mid] = '"'
+        idx = end + 1
+    return result
+
+
+def resolve_pmi_result_header_label(items):
+    """Return the N17:N18 summary label for PMI data sheets."""
+    if not items:
+        return "ALL\nMATCH"
+    ng_count = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        res = str(item.get("Grade", "") or item.get("Result", "") or "").strip().upper()
+        if item.get("is_deficient") or res.startswith("NG") or "OUT OF SPEC" in res or "UNMATCH" in res or "MISMATCH" in res:
+            ng_count += 1
+    if ng_count == 0:
+        return "ALL\nMATCH"
+    if ng_count == len(items):
+        return "ALL\nNG"
+    return "PARTIAL\nNG"
+
+
+def apply_pmi_eulji_right_columns_header(sheet):
+    """Set standard PMI data-sheet right columns to Date / Test Venue / Remark."""
+    _set_worksheet_value(sheet, "O11", "Date\n검사일")
+    _set_worksheet_value(sheet, "P11", "Test\nVenue\n검사장소")
+    if not str(sheet["T11"].value or "").strip():
+        _set_worksheet_value(sheet, "T11", "Remark\n비   고")
+    for coord in ("O11", "P11", "T11"):
+        cell = sheet[coord]
+        cell.font = Font(name='바탕', size=9, bold=False)
+        cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+
+
+def extract_pmi_test_venue(project_text):
+    """Return a single-line Eulji Test Venue (last non-empty line when project name is multi-line)."""
+    lines = [ln.strip() for ln in str(project_text or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def apply_pmi_cover_reference_fields(
+    worksheet,
+    specification,
+    site_name="",
+    item_name="",
+    *,
+    contract_title="",
+    dwg_reference="",
+):
+    """Apply standardized PMI cover bilingual labels and reference fields without hardcoding site contracts."""
+    site_lines = [ln.strip() for ln in str(site_name or "").splitlines() if ln.strip()]
+    site_text = "\n".join(site_lines)
+    contract_text = str(contract_title or "").strip()
+    if len(site_lines) >= 2:
+        _set_worksheet_value(worksheet, "E11", site_text)
+    elif contract_text:
+        if site_text and site_text.startswith(contract_text):
+            _set_worksheet_value(worksheet, "E11", site_text)
+        else:
+            _set_worksheet_value(
+                worksheet,
+                "E11",
+                f"{contract_text}\n{site_text}" if site_text else contract_text,
+            )
+    elif site_text:
+        _set_worksheet_value(worksheet, "E11", site_text)
+
+    _set_pmi_cover_bilingual_label(worksheet, 13, 14, 1, 4, "Item Name / No.\n제품명 / 제품번호")
+    item_text = str(item_name or "").strip()
+    _set_worksheet_value(worksheet, "E13", f'{item_text}\n제품번호 "을지" 참조' if item_text else '제품번호 "을지" 참조')
+
+    _set_pmi_cover_bilingual_label(worksheet, 15, 16, 1, 4, "Item Size\n제품크기")
+    if not str(_get_worksheet_value(worksheet, "E15") or "").strip():
+        _set_worksheet_value(worksheet, "E15", "N/A")
+
+    _set_pmi_cover_bilingual_label(worksheet, 11, 12, 11, 13, "Doc. No./Dwg. No.\n계약 번호 / 도면 번호")
+    _set_worksheet_value(worksheet, "N11", str(dwg_reference or "").strip() or '도면번호 "을지" 참조')
+
+    if not str(_get_worksheet_value(worksheet, "N15") or "").strip():
+        _set_worksheet_value(worksheet, "N15", "1.25Cr 0.5Mo")
+
+    _set_pmi_cover_bilingual_label(worksheet, 17, 18, 11, 13, "Specification\n적용 규격")
+    _set_worksheet_value(worksheet, "N17", str(specification or "").strip())
+
+    if not str(_get_worksheet_value(worksheet, "E19") or "").strip():
+        _set_worksheet_value(
+            worksheet,
+            "E19",
+            "Alloy Analyzer 합금분석기 (XRF) / NITON XL2 100G (Serial No:200983)",
+        )
+    _set_worksheet_value(worksheet, "E21", '"을지" 참조')
+
+    # Keep the Remarks heading independent from the large remarks body merge.
+    for merged_range in list(worksheet.merged_cells.ranges):
+        if (
+            merged_range.min_row <= 23 <= merged_range.max_row
+            and merged_range.min_col <= 4 and merged_range.max_col >= 1
+        ):
+            worksheet.unmerge_cells(str(merged_range))
+    for row in worksheet.iter_rows(min_row=22, max_row=29, min_col=1, max_col=20):
+        for cell in row:
+            if cell.__class__.__name__ != "MergedCell" and str(cell.value or "").strip().lower() == "remarks":
+                cell.value = None
+    worksheet.merge_cells("A23:D23")
+    worksheet["A23"] = "Remarks"
+    remarks_font = copy.copy(worksheet["A23"].font)
+    remarks_font.sz = 12
+    worksheet["A23"].font = remarks_font
+    worksheet["A23"].alignment = Alignment(horizontal="left", vertical="center")
+
+
+def merge_pmi_examiner_signature(worksheet, korean_name=None):
+    """Use one bilingual examiner block and remove the duplicated lower block when applicable."""
+    # Do not overwrite multi-role signature tables (Examined / Interpreted / Approved in K1/K3 templates).
+    for row in worksheet.iter_rows(min_row=43, max_row=48, min_col=1, max_col=10):
+        for cell in row:
+            txt = str(cell.value or "").strip().lower()
+            if "interpreted" in txt or "approved" in txt or "판독" in txt or "승인" in txt:
+                return
+
+    examiner_name = ""
+    for row in worksheet.iter_rows(min_row=42, max_row=44, min_col=1, max_col=10):
+        for cell in row:
+            value = str(cell.value or "").strip()
+            if value and "Examined" not in value and "검사자" not in value:
+                examiner_name = value
+                break
+        if examiner_name:
+            break
+
+    template_korean_name = ""
+    for row in worksheet.iter_rows(min_row=45, max_row=48, min_col=1, max_col=10):
+        for cell in row:
+            value = str(cell.value or "").strip()
+            compact = re.sub(r"\s+", "", value)
+            if compact and "검사자" not in compact and "서명" not in compact and "signature" not in compact.lower():
+                template_korean_name = compact
+                break
+        if template_korean_name:
+            break
+
+    examiner_name = examiner_name or "JIN CHEOL, JU"
+    if korean_name is not None:
+        resolved_korean = str(korean_name).strip()
+    elif template_korean_name:
+        resolved_korean = template_korean_name
+    elif "JIN CHEOL" in examiner_name.upper():
+        resolved_korean = "주진철"
+    else:
+        resolved_korean = ""
+    display_name = f"{examiner_name} / {resolved_korean}" if resolved_korean else examiner_name
+
+    for merged_range in list(worksheet.merged_cells.ranges):
+        if (
+            merged_range.min_row <= 47 and merged_range.max_row >= 42
+            and merged_range.min_col <= 10 and merged_range.max_col >= 1
+        ):
+            worksheet.unmerge_cells(str(merged_range))
+    for row in worksheet.iter_rows(min_row=42, max_row=47, min_col=1, max_col=10):
+        for cell in row:
+            if cell.__class__.__name__ != "MergedCell":
+                cell.value = None
+    worksheet.merge_cells("A44:F47")
+    worksheet.merge_cells("G44:J47")
+    worksheet["A44"] = f"Examined by / 검사자\n\n{display_name}"
+    worksheet["G44"] = "서명\n\nSignature"
+    label_font = copy.copy(worksheet["A44"].font)
+    label_font.sz = 10
+    for cell in (worksheet["A44"], worksheet["G44"]):
+        cell.font = copy.copy(label_font)
+        cell.alignment = Alignment(
+            horizontal="center", vertical="center", wrap_text=True, shrink_to_fit=False
+        )
+
+    for row in worksheet.iter_rows(min_row=46, max_row=49, min_col=1, max_col=9):
+        for cell in row:
+            if cell.__class__.__name__ != "MergedCell":
+                cell.value = None
+
+    for column_number in range(4, 10):
+        cell = worksheet.cell(row=45, column=column_number)
+        current_border = cell.border
+        cell.border = Border(
+            left=current_border.left,
+            right=current_border.right,
+            top=current_border.top,
+            bottom=Side(style=None),
+        )
+
+    # Keep one continuous divider between the examiner and approval/date areas.
+    for row_number in range(41, 50):
+        left_cell = worksheet.cell(row=row_number, column=10)
+        right_cell = worksheet.cell(row=row_number, column=11)
+        left_border = left_cell.border
+        right_border = right_cell.border
+        left_cell.border = Border(
+            left=left_border.left, right=Side(style='thin'), top=left_border.top, bottom=left_border.bottom
+        )
+        right_cell.border = Border(
+            left=Side(style='thin'), right=right_border.right, top=right_border.top, bottom=right_border.bottom
+        )
+
 thin_side = Side(style='thin')
 medium_side = Side(style='medium')
 thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
@@ -210,6 +604,34 @@ class NDTReportRunnersMixin:
                     if exam_date_val:
                         self.safe_set_value(ws, 'N11', exam_date_val)
 
+                specification = ''
+                material_raw = (self.gapji_material.get().strip() if hasattr(self, 'gapji_material') else '') or self.config.get('GAPJI_MATERIAL', '')
+                if material_raw and hasattr(self, '_lookup_pmi_material_spec'):
+                    mat_spec = self._lookup_pmi_material_spec(material_raw)
+                    if mat_spec:
+                        specification = mat_spec.get('title') or mat_spec.get('name', '')
+                if not specification and hasattr(self, '_collect_pmi_active_criteria'):
+                    active_criteria = self._collect_pmi_active_criteria()
+                    if active_criteria:
+                        specification = active_criteria[0].get('name', '')
+                if not specification:
+                    specification = material_raw
+                project_name = (self.gapji_project.get().strip() if hasattr(self, 'gapji_project') else '') or self.config.get('GAPJI_PROJECT', '')
+                item_name = combined_pmi_item
+                if not item_name:
+                    item_name = (self.gapji_item.get().strip() if hasattr(self, 'gapji_item') else '') or self.config.get('GAPJI_ITEM', '')
+                explicit_dwg = str(self.config.get('GAPJI_DWG', '') or '').strip()
+                contract_title = str(self.config.get('PMI_CONTRACT_TITLE', '') or '').strip()
+                apply_pmi_cover_reference_fields(
+                    ws,
+                    specification,
+                    project_name,
+                    item_name,
+                    contract_title=contract_title,
+                    dwg_reference=explicit_dwg,
+                )
+                merge_pmi_examiner_signature(ws)
+
                 # 보고서 작성일자: K42 (또는 J40)
                 exam_date = (self.gapji_exam_date.get().strip() if hasattr(self, 'gapji_exam_date') else '') or self.config.get('GAPJI_EXAM_DATE', '')
                 if exam_date:
@@ -218,9 +640,10 @@ class NDTReportRunnersMixin:
                     elif ws.cell(row=40, column=10).value is not None:
                         self.safe_set_value(ws, 'J40', exam_date)
 
-                # [NEW] 갑지 1. Acceptance Criteria (%) 표(24~39행, A~T열)를 [방안 B] 가로 비교 매트릭스 형태로 자동 갱신
+                # [NEW] 갑지 1. Acceptance Criteria (%) 표(24~39행, A~T열)를 자동 갱신
                 if hasattr(self, '_apply_pmi_acceptance_criteria'):
                     self._apply_pmi_acceptance_criteria(ws)
+                normalize_pmi_cover_fonts(ws)
             else:
                 # PMI templates already contain their own date field. Do not use B9
                 # as a fallback because it belongs to the cover logo/header area.
@@ -381,26 +804,78 @@ class NDTReportRunnersMixin:
                         elif 2 <= r <= 6 and 7 <= c <= 12 and 0.65 <= aspect <= 1.35:
                             is_triple_mode = hasattr(self, 'pmi_layout_mode') and self.pmi_layout_mode.get() == "PLANT_TRIPLE"
                             if is_cover:
-                                img.width = 84
-                                img.height = 84
+                                from openpyxl.utils.cell import get_column_letter
+                                stamp_px = 84
+                                right_margin_px = 1
+                                # Place 84x84px stamp right-aligned flush (1~2px) in front of Column L (0-based col 11)
+                                rem_px = float(stamp_px + right_margin_px)
+                                anchor_col = 10  # K열 (0-based)
+                                anchor_off_px = 0.0
+                                default_w = sheet.sheet_format.defaultColWidth or 8.43
+                                for col_i in range(10, -1, -1):
+                                    w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.95 + 5.0)
+                                    if col_px >= rem_px:
+                                        anchor_col = col_i
+                                        anchor_off_px = col_px - rem_px
+                                        break
+                                    rem_px -= col_px
+                                img.width = stamp_px
+                                img.height = stamp_px
                                 img.anchor = OneCellAnchor(
-                                    _from=AnchorMarker(col=8, colOff=179300, row=4, rowOff=0),
+                                    _from=AnchorMarker(col=anchor_col, colOff=pixels_to_EMU(round(anchor_off_px)), row=4, rowOff=0),
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
                             elif is_triple_mode:
-                                img.width = 84
-                                img.height = 84
+                                from openpyxl.utils.cell import get_column_letter
+                                stamp_px = 84
+                                right_margin_px = 3
+                                # Place 84x84px stamp right-aligned flush in front of Column K (0-based col 10)
+                                rem_px = float(stamp_px + right_margin_px)
+                                anchor_col = 9  # J열 (0-based)
+                                anchor_off_px = 0.0
+                                default_w = sheet.sheet_format.defaultColWidth or 8.43
+                                for col_i in range(9, -1, -1):
+                                    w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.58 + 5.0)
+                                    if col_px >= rem_px:
+                                        anchor_col = col_i
+                                        anchor_off_px = col_px - rem_px
+                                        break
+                                    rem_px -= col_px
+                                img.width = stamp_px
+                                img.height = stamp_px
                                 img.anchor = OneCellAnchor(
-                                    _from=AnchorMarker(col=8, colOff=140000, row=4, rowOff=0),
+                                    _from=AnchorMarker(col=anchor_col, colOff=pixels_to_EMU(round(anchor_off_px)), row=4, rowOff=0),
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
                             else:
-                                # 20열 단일행 표준 모드: 회사 정보 박스는 E~L열, M열부터 Customer
-                                # 상호명 "株式會社" 위에 정확히 날인되며, L열 우측(M열 Customer 경계선) 침범 없이 마감
-                                img.width = 84
-                                img.height = 84
+                                # 20열 단일행 표준 모드: 주문주/Customer(M열, 0-based col 12) 경계선 바로 왼쪽에 밀착 배치
+                                from openpyxl.utils.cell import get_column_letter
+                                stamp_px = 84
+                                right_margin_px = 3
+                                customer_col = 12  # M열 (0-based)
+                                for scan_c in range(10, 15):
+                                    v = str(sheet.cell(5, scan_c + 1).value or "")
+                                    if "주문주" in v or "Customer" in v:
+                                        customer_col = scan_c
+                                        break
+                                rem_px = float(stamp_px + right_margin_px)
+                                anchor_col = max(0, customer_col - 1)
+                                anchor_off_px = 0.0
+                                default_w = sheet.sheet_format.defaultColWidth or 8.43
+                                for col_i in range(customer_col - 1, -1, -1):
+                                    w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.95 + 5.0)
+                                    if col_px >= rem_px:
+                                        anchor_col = col_i
+                                        anchor_off_px = col_px - rem_px
+                                        break
+                                    rem_px -= col_px
+                                img.width = stamp_px
+                                img.height = stamp_px
                                 img.anchor = OneCellAnchor(
-                                    _from=AnchorMarker(col=9, colOff=161925, row=4, rowOff=0),
+                                    _from=AnchorMarker(col=anchor_col, colOff=pixels_to_EMU(round(anchor_off_px)), row=4, rowOff=0),
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
 
@@ -465,7 +940,7 @@ class NDTReportRunnersMixin:
 
                         pmi_20col_widths = {
                             'H': 4.83, 'I': 4.83, 'J': 4.61, 'K': 4.61, 'L': 4.61, 'M': 4.61,
-                            'N': 11.00, 'O': 6.00
+                            'N': 11.00, 'O': 8.20
                         }
                         for col_l, col_w in pmi_20col_widths.items():
                             ws.column_dimensions[col_l].width = col_w
@@ -554,6 +1029,13 @@ class NDTReportRunnersMixin:
                                 sheet.cell(row=elem_row, column=col_idx).font = Font(name='바탕', size=9, bold=True)
                                 sheet.cell(row=elem_row, column=col_idx).alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
 
+                    apply_pmi_eulji_right_columns_header(sheet)
+                    result_summary_label = resolve_pmi_result_header_label(all_extracted_data)
+                    _set_worksheet_value(sheet, "N17", result_summary_label)
+                    n17_cell = sheet["N17"]
+                    n17_cell.font = Font(name='바탕', size=9, bold=False)
+                    n17_cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+
             apply_pmi_variable_header(ws)
             # Preserve a pristine copy of the PMI data-sheet header. Additional
             # pages must restore it after copying a populated worksheet.
@@ -607,7 +1089,8 @@ class NDTReportRunnersMixin:
                             pass
                 for (header_row, header_col), snapshot in header_cells.items():
                     target_cell = sheet.cell(row=header_row, column=header_col)
-                    target_cell.value = snapshot['value']
+                    if target_cell.__class__.__name__ != 'MergedCell':
+                        target_cell.value = snapshot['value']
                     target_cell._style = copy.copy(snapshot['style'])
                     target_cell.hyperlink = copy.copy(snapshot['hyperlink'])
                     target_cell.comment = copy.copy(snapshot['comment'])
@@ -616,18 +1099,16 @@ class NDTReportRunnersMixin:
                 for merged_ref in header_merges:
                     sheet.merge_cells(merged_ref)
                 if not is_triple:
-                    sheet.cell(5, 13).value = '주문주\nCustomer'
-                    sheet.cell(8, 13).value = '보고서 번호\nReport No.'
-                    sheet.cell(15, 8).value = 'Chemical Composition'
+                    _set_worksheet_value(sheet, sheet.cell(5, 13).coordinate, '주문주\nCustomer')
+                    _set_worksheet_value(sheet, sheet.cell(8, 13).coordinate, '보고서 번호\nReport No.')
+                    _set_worksheet_value(sheet, sheet.cell(15, 8).coordinate, 'Chemical Composition')
 
             def reset_pmi_data_area(sheet):
                 clear_merges_in_range(sheet, pmi_start_row, pmi_data_end_row)
                 for (data_row, data_col), snapshot in data_cells.items():
                     target_cell = sheet.cell(row=data_row, column=data_col)
-                    # Preserve the template style only. The template may still
-                    # contain sample/previous report values, which must never
-                    # appear below the last row on a partially filled page.
-                    target_cell.value = None
+                    if target_cell.__class__.__name__ != 'MergedCell':
+                        target_cell.value = None
                     target_cell._style = copy.copy(snapshot['style'])
                 for row_idx, row_height in data_row_heights.items():
                     sheet.row_dimensions[row_idx].height = row_height
@@ -635,30 +1116,61 @@ class NDTReportRunnersMixin:
             reset_pmi_data_area(ws)
             ws.add_data_validation(dv_q)
 
-            non_element_keys = {
-                "_status", "selected", "No", "Date", "Report No", "Dwg", "Joint",
-                "Loc", "Grade", "Result", "Remarks", "Welder", "order_index", "V", "ST",
-                "Ni", "Cr", "Mo"
-            }
-            custom_elements = [
-                k for k in self.column_keys
-                if k not in non_element_keys
-            ]
+            configured_elements = (
+                [var.get().strip() for var in self.pmi_chem_elements]
+                if hasattr(self, 'pmi_chem_elements') and self.pmi_chem_elements
+                else None
+            )
             ni_col = self.col_to_num(self.config.get('PMI_COL_NI', '8'))
             cr_col = self.col_to_num(self.config.get('PMI_COL_CR', '9'))
             mo_col = self.col_to_num(self.config.get('PMI_COL_MO', '10'))
-            print_elements = [('Ni', ni_col), ('Cr', cr_col), ('Mo', mo_col)]
-            if len(custom_elements) > 0:
-                print_elements.append((custom_elements[0], 11))
-            if len(custom_elements) > 1:
-                print_elements.append((custom_elements[1], 12))
+            print_elements = resolve_pmi_print_elements(
+                configured_elements=configured_elements,
+                column_keys=getattr(self, 'column_keys', None),
+                default_cols=(ni_col, cr_col, mo_col),
+                start_col=8,
+            )
 
             current_row = pmi_start_row
             current_page = 1
             data_ptr = 0
+            page_right_rows = []
+            default_venue = extract_pmi_test_venue(
+                (self.gapji_project.get().strip() if hasattr(self, 'gapji_project') else '')
+                or self.config.get('GAPJI_PROJECT', '')
+            )
+
+            def flush_page_right_columns(sheet, rows_info):
+                if not rows_info:
+                    return
+                date_displays = format_pmi_ditto_column([entry[1] for entry in rows_info])
+                venue_displays = format_pmi_ditto_column([entry[2] for entry in rows_info])
+                remark_displays = format_pmi_ditto_column([entry[3] for entry in rows_info])
+                for (row_num, _, _, _), date_disp, venue_disp, remark_disp in zip(
+                    rows_info, date_displays, venue_displays, remark_displays
+                ):
+                    self.safe_set_value(sheet, f'O{row_num}', date_disp, align='center')
+                    date_cell = sheet.cell(row=row_num, column=15)
+                    date_cell.font = Font(name='바탕', size=8.5)
+                    date_cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+
+                    self.safe_set_value(sheet, f'P{row_num}', venue_disp, align='center')
+                    venue_cell = sheet.cell(row=row_num, column=16)
+                    venue_cell.font = Font(name='바탕', size=8.5)
+                    venue_cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+
+                    if remark_disp:
+                        self.safe_set_value(sheet, f'T{row_num}', remark_disp, align='center')
+                        remark_cell = sheet.cell(row=row_num, column=20)
+                        remark_cell.font = Font(name='바탕', size=8.5)
+                        remark_cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+
             while data_ptr < len(all_extracted_data):
                 rows_left = pmi_data_end_row - current_row + 1
                 if rows_left <= 0:
+                    if not is_triple:
+                        flush_page_right_columns(ws, page_right_rows)
+                        page_right_rows = []
                     current_page += 1
                     ws = self.prepare_next_sheet(wb, data_sheet_id, current_page, mode="PMI")
                     if ws not in used_pmi_sheets:
@@ -765,7 +1277,7 @@ class NDTReportRunnersMixin:
 
                         for val_key, col_idx in print_elements:
                             if col_idx < 1: continue
-                            raw_v = item.get(val_key, 0.0)
+                            raw_v = get_pmi_element_value(item, val_key)
                             v = self.to_float(raw_v)
                             cell = ws.cell(row=r, column=col_idx)
                             self.safe_set_value(ws, cell.coordinate, v if v > 0 else "", align='center')
@@ -776,7 +1288,10 @@ class NDTReportRunnersMixin:
                         res_col = self.col_to_num(self.config.get('PMI_COL_RES', '13'))
                         if res_col >= 1:
                             self.safe_set_value(ws, ws.cell(row=r, column=res_col).coordinate, item.get('Grade', ''), align='center')
-                            cell_l = ws.cell(row=r, column=res_col); cell_l.font = Font(size=8.5); dv_q.add(cell_l)
+                            cell_l = ws.cell(row=r, column=res_col)
+                            cell_l.font = Font(size=8.5)
+                            cell_l.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+                            dv_q.add(cell_l)
                 else:
                     # 일반 단일행 (1포인트 = 1행, 표준 SIT-PMI-001 서식)
                     for i, item in enumerate(batch):
@@ -827,7 +1342,7 @@ class NDTReportRunnersMixin:
                         # H~M열 (Chemical Composition)
                         for val_key, col_idx in print_elements:
                             if col_idx < 1: continue
-                            raw_v = item.get(val_key, 0.0)
+                            raw_v = get_pmi_element_value(item, val_key)
                             v = self.to_float(raw_v)
                             cell = ws.cell(row=r, column=col_idx)
                             self.safe_set_value(ws, cell.coordinate, v if v > 0 else "", align='center')
@@ -835,31 +1350,29 @@ class NDTReportRunnersMixin:
                             cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
                             if v > 0: cell.number_format = '0.00'
 
-                        # N열(Result / ALL MATCH)
+                        # N열(Result / MATCH / NG)
                         res_val = item.get('Grade', '') or item.get('Result', '')
                         if res_val:
                             self.safe_set_value(ws, f'N{r}', res_val, align='center')
-                            ws.cell(row=r, column=14).font = Font(size=8.5)
-                            dv_q.add(ws.cell(row=r, column=14))
+                            res_cell = ws.cell(row=r, column=14)
+                            res_cell.font = Font(size=8.5)
+                            res_cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+                            dv_q.add(res_cell)
 
-                        # O열(Examiner)
-                        examiner_val = self.config.get('GAPJI_EXAMINER', '') or 'B.H.JIN'
-                        self.safe_set_value(ws, f'O{r}', examiner_val, align='center')
-                        ws.cell(row=r, column=15).font = Font(size=8.5)
-
-                        # P열(Date: P~S)
-                        date_val = item.get('Date', '') or self.gapji_exam_date.get().strip() or self.config.get('GAPJI_EXAM_DATE', '')
-                        self.safe_set_value(ws, f'P{r}', date_val, align='center')
-                        ws.cell(row=r, column=16).font = Font(size=8.5)
-
-                        # T열(Remark)
-                        remark_val = item.get('Remarks', '')
-                        if remark_val:
-                            self.safe_set_value(ws, f'T{r}', remark_val, align='center')
+                        # O(Date), P:S(Test Venue), T(Remark)는 페이지 단위로 첫 행·마지막 행 실제값 + 중간 " 처리
+                        raw_date_val = item.get('Date', '') or self.gapji_exam_date.get().strip() or self.config.get('GAPJI_EXAM_DATE', '')
+                        date_str = format_pmi_short_date(raw_date_val)
+                        venue_str = str(item.get('TestVenue', '') or item.get('Venue', '') or default_venue or '').strip()
+                        remark_str = str(item.get('Remarks', '') or '').strip()
+                        page_right_rows.append((r, date_str, venue_str, remark_str))
 
                 data_ptr += len(batch)
                 current_row += actual_block_rows
                 self.progress['value'] = 30 + (data_ptr / len(all_extracted_data)) * 65
+
+            if not is_triple:
+                flush_page_right_columns(ws, page_right_rows)
+                page_right_rows = []
 
             # [NEW] 마지막 데이터 기입 직후 다음 행에 BLANK 표시 (병합 적용)
             if is_triple:
@@ -902,7 +1415,7 @@ class NDTReportRunnersMixin:
                     dv_q.add(ws.cell(row=current_row, column=13))
                     current_row += this_block_size
             else:
-                # 단일행 BLANK 표시 및 잔여 빈 행 서식 유지
+                # 단일행 BLANK / Total Points 표시 및 잔여 빈 행 서식 유지
                 try:
                     last_data_r = current_row
                     if last_data_r <= int(self.config.get('DATA_END_ROW', 47)):
@@ -910,6 +1423,17 @@ class NDTReportRunnersMixin:
                         self.safe_set_value(ws, ws.cell(row=last_data_r, column=8).coordinate, "BLANK")
                         ws.cell(row=last_data_r, column=8).alignment = Alignment(horizontal='center', vertical='center')
                         ws.cell(row=last_data_r, column=8).font = Font(size=9, bold=True)
+
+                        self.safe_set_value(ws, f'O{last_data_r}', "Total :", align='center')
+                        total_lbl_cell = ws.cell(row=last_data_r, column=15)
+                        total_lbl_cell.font = Font(name='바탕', size=8.5)
+                        total_lbl_cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+
+                        self.safe_merge_cells(ws, start_row=last_data_r, start_column=16, end_row=last_data_r, end_column=19)
+                        self.safe_set_value(ws, f'P{last_data_r}', f"{len(all_extracted_data)} Points", align='center')
+                        total_cnt_cell = ws.cell(row=last_data_r, column=16)
+                        total_cnt_cell.font = Font(name='바탕', size=8.5)
+                        total_cnt_cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
                 except: pass
 
                 d_height = float(self.config.get('ROW_HEIGHT_DATA', 19.5))
@@ -979,7 +1503,7 @@ class NDTReportRunnersMixin:
                             cell = s.cell(row=r_sub, column=c)
                             cb = cell.border
                             if r_sub == 45:
-                                if (4 <= c <= 9) or (11 <= c <= 20):
+                                if 11 <= c <= 20:
                                     b_side = Side(style='thin')
                                 else:
                                     b_side = Side(style=None)
@@ -1040,13 +1564,26 @@ class NDTReportRunnersMixin:
                                 cell.font = Font(name='맑은 고딕', size=10)
 
             total_p = len(wb.worksheets)
+            is_triple_mode = hasattr(self, 'pmi_layout_mode') and self.pmi_layout_mode.get() == "PLANT_TRIPLE"
+            if len(wb.worksheets) > 1:
+                self.fit_pmi_cover_width_preserving_details(
+                    wb.worksheets[0],
+                    wb.worksheets[1],
+                    target_width_override=90.0,
+                )
+            pmi_cover_width = self._pmi_print_width(wb.worksheets[0])
             for p_idx, s in enumerate(wb.worksheets):
                 page_num = p_idx + 1
-                # [NEW] 최종 저장 직전 사용자의 인쇄 설정 및 행/열 커스텀 설정을 모든 시트에 다시 한번 적용 (최우선순위)
                 ctx = "COVER" if p_idx == 0 else "DATA"
                 self.force_print_settings(s, context=ctx)
                 self.apply_custom_dimensions(s, ctx)
                 normalize_pmi_header_stamp(s, is_cover=(p_idx == 0))
+                self.enforce_pmi_standard_print_layout(
+                    s,
+                    is_cover=(p_idx == 0),
+                    cover_width=pmi_cover_width,
+                    is_triple=is_triple_mode,
+                )
                 # 원본 템플릿 상호 로고(E5:K7) 이미지 보존 (불필요한 텍스트 덮어쓰기 방지)
                 self.safe_set_value(s, 'E5', None)
 
@@ -1076,7 +1613,7 @@ class NDTReportRunnersMixin:
                             except: pass
                             cell = s["N3"]
 
-                    cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+                    cell.alignment = Alignment(horizontal='right', vertical='center', shrink_to_fit=True)
                     cell.font = Font(name='맑은 고딕', size=11, bold=True)
                     # 단어 사이의 간격을 인위적으로 늘림
                     self.safe_set_value(s, cell.coordinate, f"Page    {page_num}    of    {total_p}")
