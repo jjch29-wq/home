@@ -79,7 +79,7 @@ class PMIPrintAlignmentTests(unittest.TestCase):
         self.assertEqual(len(data_heights), 1)
         row_h = next(iter(data_heights))
         self.assertGreaterEqual(row_h, 16.0)
-        self.assertLessEqual(row_h, 24.0)
+        self.assertLessEqual(row_h, 32.0)
         self.assertEqual(
             data.row_dimensions[46].height,
             round(10.0 * data_width / cover_width, 2),
@@ -215,8 +215,74 @@ class PMIPrintAlignmentTests(unittest.TestCase):
         box_pt = sum(data.row_dimensions[r].height for r in range(5, 46))
         box_mm = (box_pt * scale / 72.0) * 25.4
         self.assertAlmostEqual(box_mm, 240.0, delta=1.5)
+        self.assertGreaterEqual(data.page_margins.footer, 0.25)
+        self.assertLessEqual(data.page_margins.footer, 0.55)
+
+    def test_standard_20_col_data_sheet_reaches_240mm_box_without_24pt_clamp(self):
+        workbook = Workbook()
+        workbook._fonts[0].name = "돋움"
+        cover = workbook.active
+        data = workbook.create_sheet("을")
+        harness = Harness()
+
+        for col in range(1, 21):
+            letter = chr(64 + col)
+            cover.column_dimensions[letter].width = 113.47 / 20.0
+            data.column_dimensions[letter].width = 113.47 / 20.0
+        for r in range(1, 5):
+            data.row_dimensions[r].height = 17.5
+        for r in range(5, 19):
+            data.row_dimensions[r].height = 244.0 / 14.0
+
+        harness.enforce_pmi_standard_print_layout(
+            data, is_cover=False, cover_width=113.47, is_triple=False
+        )
+
+        scale = harness._compute_pmi_print_scale(data, max_col=20)
+        box_pt = sum(data.row_dimensions[r].height for r in range(5, 46))
+        box_mm = (box_pt * scale / 72.0) * 25.4
+        self.assertGreater(data.row_dimensions[19].height, 24.0)
+        self.assertAlmostEqual(box_mm, 240.0, delta=1.5)
         self.assertGreaterEqual(data.page_margins.footer, 0.35)
-        self.assertLessEqual(data.page_margins.footer, 0.65)
+        self.assertLessEqual(data.page_margins.footer, 0.70)
+
+    def test_plant_triple_cover_uses_balanced_pmi_frame_and_240mm_box(self):
+        workbook = Workbook()
+        workbook._fonts[0].name = "돋움"
+        cover = workbook.active
+        data = workbook.create_sheet("PMI(을)")
+        harness = Harness()
+
+        # Simulate unbalanced PLANT_TRIPLE raw cover (narrow A:D ~10%, wide K:M ~31%)
+        for col in range(1, 5):
+            cover.column_dimensions[chr(64 + col)].width = 3.0
+        for col in range(5, 11):
+            cover.column_dimensions[chr(64 + col)].width = 6.5
+        for col in range(11, 14):
+            cover.column_dimensions[chr(64 + col)].width = 12.5
+        for col in range(14, 21):
+            cover.column_dimensions[chr(64 + col)].width = 5.0
+        for r in range(1, 51):
+            cover.row_dimensions[r].height = 15.0
+        cover['A23'] = 'Remarks'
+        cover['C24'] = 'Acceptance Criteria(%) : SM355A'
+
+        harness.fit_pmi_cover_width_preserving_details(cover, data, target_width_override=90.0)
+        harness.enforce_pmi_standard_print_layout(cover, is_cover=True, cover_width=90.0, is_triple=True)
+
+        total = harness._pmi_print_width(cover, max_col=20)
+        ad_w = sum(cover.column_dimensions[chr(64 + c)].width for c in range(1, 5))
+        km_w = sum(cover.column_dimensions[chr(64 + c)].width for c in range(11, 14))
+        self.assertAlmostEqual(total, 90.0, places=1)
+        self.assertAlmostEqual(ad_w / total, 0.18, places=2)
+        self.assertAlmostEqual(km_w / total, 0.17, places=2)
+        scale = harness._compute_pmi_print_scale(cover, max_col=20)
+        self.assertGreaterEqual(scale, 0.80)
+        box_pt = sum(cover.row_dimensions[r].height for r in range(5, 51))
+        box_mm = (box_pt * scale / 72.0) * 25.4
+        self.assertAlmostEqual(box_mm, 240.0, delta=1.5)
+        self.assertGreaterEqual(cover.page_margins.footer, 0.30)
+        self.assertLessEqual(cover.page_margins.footer, 0.60)
 
 
 if __name__ == "__main__":

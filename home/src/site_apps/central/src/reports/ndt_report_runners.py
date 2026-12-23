@@ -718,15 +718,15 @@ class NDTReportRunnersMixin:
                             if is_cover:
                                 from openpyxl.utils.cell import get_column_letter
                                 stamp_px = 84
-                                right_margin_px = 3
-                                # Place 84x84px stamp right-aligned flush in front of Column L (0-based col 11)
+                                right_margin_px = 1
+                                # Place 84x84px stamp right-aligned flush (1~2px) in front of Column L (0-based col 11)
                                 rem_px = float(stamp_px + right_margin_px)
                                 anchor_col = 10  # K열 (0-based)
                                 anchor_off_px = 0.0
                                 default_w = sheet.sheet_format.defaultColWidth or 8.43
                                 for col_i in range(10, -1, -1):
                                     w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
-                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.0 + 5.0)
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.95 + 5.0)
                                     if col_px >= rem_px:
                                         anchor_col = col_i
                                         anchor_off_px = col_px - rem_px
@@ -762,12 +762,32 @@ class NDTReportRunnersMixin:
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
                             else:
-                                # 20열 단일행 표준 모드: 회사 정보 박스는 E~L열, M열부터 Customer
-                                # 상호명 "株式會社" 위에 정확히 날인되며, L열 우측(M열 Customer 경계선) 침범 없이 마감
-                                img.width = 84
-                                img.height = 84
+                                # 20열 단일행 표준 모드: 주문주/Customer(M열, 0-based col 12) 경계선 바로 왼쪽에 밀착 배치
+                                from openpyxl.utils.cell import get_column_letter
+                                stamp_px = 84
+                                right_margin_px = 3
+                                customer_col = 12  # M열 (0-based)
+                                for scan_c in range(10, 15):
+                                    v = str(sheet.cell(5, scan_c + 1).value or "")
+                                    if "주문주" in v or "Customer" in v:
+                                        customer_col = scan_c
+                                        break
+                                rem_px = float(stamp_px + right_margin_px)
+                                anchor_col = max(0, customer_col - 1)
+                                anchor_off_px = 0.0
+                                default_w = sheet.sheet_format.defaultColWidth or 8.43
+                                for col_i in range(customer_col - 1, -1, -1):
+                                    w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.95 + 5.0)
+                                    if col_px >= rem_px:
+                                        anchor_col = col_i
+                                        anchor_off_px = col_px - rem_px
+                                        break
+                                    rem_px -= col_px
+                                img.width = stamp_px
+                                img.height = stamp_px
                                 img.anchor = OneCellAnchor(
-                                    _from=AnchorMarker(col=9, colOff=161925, row=4, rowOff=0),
+                                    _from=AnchorMarker(col=anchor_col, colOff=pixels_to_EMU(round(anchor_off_px)), row=4, rowOff=0),
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
 
@@ -1460,8 +1480,14 @@ class NDTReportRunnersMixin:
 
             total_p = len(wb.worksheets)
             is_triple_mode = hasattr(self, 'pmi_layout_mode') and self.pmi_layout_mode.get() == "PLANT_TRIPLE"
-            if len(wb.worksheets) > 1 and not is_triple_mode:
-                self.fit_pmi_cover_width_preserving_details(wb.worksheets[0], wb.worksheets[1])
+            if len(wb.worksheets) > 1:
+                # Keep cover A:T compact (~90 chars) with balanced 4-block proportions so fitToWidth=1
+                # prints crisp larger text (~82-84% scale) while matching the exact 190x240 mm frame.
+                self.fit_pmi_cover_width_preserving_details(
+                    wb.worksheets[0],
+                    wb.worksheets[1],
+                    target_width_override=90.0,
+                )
             pmi_cover_width = self._pmi_print_width(wb.worksheets[0])
             for p_idx, s in enumerate(wb.worksheets):
                 page_num = p_idx + 1
