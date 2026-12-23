@@ -1923,53 +1923,114 @@ class ReportExtractionMixin:
                 parent=self.root,
             )
 
+    def _get_dialog_parent(self):
+        """Return the top-level Tk window so messageboxes stay centered on the app."""
+        root = getattr(self, 'root', None)
+        if root is None:
+            return None
+        try:
+            return root.winfo_toplevel()
+        except Exception:
+            return root
+
+    def _show_centered_info(self, title, message):
+        """Show a centered modal info dialog without the Windows MessageBox corner flash."""
+        parent = self._get_dialog_parent()
+        if parent is None:
+            messagebox.showinfo(title, message)
+            return
+        try:
+            parent.update_idletasks()
+            dlg = tk.Toplevel(parent)
+            dlg.withdraw()
+            dlg.title(title)
+            dlg.resizable(False, False)
+            dlg.transient(parent)
+            dlg.configure(background="#ffffff")
+
+            body = ttk.Frame(dlg, padding=(22, 18, 22, 14))
+            body.pack(fill="both", expand=True)
+            ttk.Label(
+                body,
+                text=message,
+                font=("Malgun Gothic", 9),
+                justify="left",
+            ).pack(anchor="w", pady=(0, 14))
+            ok_btn = ttk.Button(body, text="확인", width=11, command=dlg.destroy)
+            ok_btn.pack(anchor="center")
+
+            dlg.update_idletasks()
+            w = max(300, dlg.winfo_reqwidth())
+            h = max(120, dlg.winfo_reqheight())
+            px = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
+            py = parent.winfo_rooty() + (parent.winfo_height() - h) // 2
+            dlg.geometry(f"{w}x{h}+{max(0, px)}+{max(0, py)}")
+            dlg.bind("<Return>", lambda _e: dlg.destroy())
+            dlg.bind("<Escape>", lambda _e: dlg.destroy())
+            dlg.deiconify()
+            dlg.grab_set()
+            ok_btn.focus_set()
+            parent.wait_window(dlg)
+        except Exception:
+            messagebox.showinfo(title, message, parent=parent)
+
     def extract_only(self, show_msg=True):
         """데이터만 추출하여 리스트와 미리보기에 반영 (PMI/RT 대응)"""
-        self.save_settings() # [FIX] UI 설정(컬럼명 등)을 즉시 반영하여 리셋 방지
-        # 현재 활성 탭에 따른 모드 결정
-        try:
-            main_tab = self.mode_notebook.tab(self.mode_notebook.select(), "text")
-            if "RT" in main_tab:
-                # [FIX] 하부 탭 이름을 직접 확인하여 모드 결정
-                sub_tab_text = self.rt_preview_nb.tab(self.rt_preview_nb.select(), "text")
-                mode = "KOGAS" if "가스공사" in sub_tab_text else "RT"
-            elif "PT" in main_tab: mode = "PT"
-            elif "MT" in main_tab: mode = "MT"
-            elif "PAUT" in main_tab: mode = "PAUT"
-            else: mode = "PMI"
-        except Exception as e:
-            self.log(f"⚠️ 모드 판별 오류: {e}")
-            mode = "PMI"
-
-        if mode == "PT":
-            target_file_str = self.pt_target_file_path.get()
-        elif mode == "MT":
-            target_file_str = self.mt_target_file_path.get()
-        elif mode == "PAUT":
-            target_file_str = self.paut_target_file_path.get()
-        elif mode == "RT":
-            target_file_str = self.rt_target_file_path.get()
-        elif mode == "KOGAS":
-            target_file_str = self.kogas_target_file_path.get()
-        else:
-            target_file_str = self.target_file_path.get()
-            
-        if not target_file_str:
-            messagebox.showwarning("파일 미선택", f"{mode} 데이터 파일을 선택해주세요.")
+        if getattr(self, '_extracting_data', False):
             return False
-            
-        target_files = target_file_str.split('|') if '|' in target_file_str else [target_file_str]
-        
-        if not target_files: return False
-        
-        success_count = 0
-        for i, tf in enumerate(target_files):
-            if not tf.strip(): continue
-            is_last = (i == len(target_files) - 1)
-            if self._extract_single_file(mode, tf.strip(), show_msg=(show_msg and is_last)):
-                success_count += 1
+        self._extracting_data = True
+        try:
+            self.save_settings() # [FIX] UI 설정(컬럼명 등)을 즉시 반영하여 리셋 방지
+            # 현재 활성 탭에 따른 모드 결정
+            try:
+                main_tab = self.mode_notebook.tab(self.mode_notebook.select(), "text")
+                if "RT" in main_tab:
+                    # [FIX] 하부 탭 이름을 직접 확인하여 모드 결정
+                    sub_tab_text = self.rt_preview_nb.tab(self.rt_preview_nb.select(), "text")
+                    mode = "KOGAS" if "가스공사" in sub_tab_text else "RT"
+                elif "PT" in main_tab: mode = "PT"
+                elif "MT" in main_tab: mode = "MT"
+                elif "PAUT" in main_tab: mode = "PAUT"
+                else: mode = "PMI"
+            except Exception as e:
+                self.log(f"⚠️ 모드 판별 오류: {e}")
+                mode = "PMI"
+
+            if mode == "PT":
+                target_file_str = self.pt_target_file_path.get()
+            elif mode == "MT":
+                target_file_str = self.mt_target_file_path.get()
+            elif mode == "PAUT":
+                target_file_str = self.paut_target_file_path.get()
+            elif mode == "RT":
+                target_file_str = self.rt_target_file_path.get()
+            elif mode == "KOGAS":
+                target_file_str = self.kogas_target_file_path.get()
+            else:
+                target_file_str = self.target_file_path.get()
                 
-        return success_count > 0
+            if not target_file_str:
+                messagebox.showwarning(
+                    "파일 미선택",
+                    f"{mode} 데이터 파일을 선택해주세요.",
+                    parent=self._get_dialog_parent(),
+                )
+                return False
+                
+            target_files = target_file_str.split('|') if '|' in target_file_str else [target_file_str]
+            
+            if not target_files: return False
+            
+            success_count = 0
+            for i, tf in enumerate(target_files):
+                if not tf.strip(): continue
+                is_last = (i == len(target_files) - 1)
+                if self._extract_single_file(mode, tf.strip(), show_msg=(show_msg and is_last)):
+                    success_count += 1
+                    
+            return success_count > 0
+        finally:
+            self._extracting_data = False
 
     def _extract_single_file(self, mode, target_file, show_msg=True):
         self.log(f"🔍 {mode} 데이터 추출 시작: {os.path.basename(target_file)}")
@@ -2788,7 +2849,10 @@ class ReportExtractionMixin:
             self.progress['value'] = 100
             if show_msg:
                 self.log(f"✅ {mode} 데이터 누적 완료 (현재 총 {total_count} 건)")
-                messagebox.showinfo("완료", f"데이터가 추가되었습니다.\n현재 목록에는 총 {total_count}건의 데이터가 있습니다.")
+                self._show_centered_info(
+                    "완료",
+                    f"데이터가 추가되었습니다.\n현재 목록에는 총 {total_count}건의 데이터가 있습니다.",
+                )
             return True
         except Exception as e:
             self.log(f"❌ {mode} 추출 오류: {e}")

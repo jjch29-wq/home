@@ -125,6 +125,25 @@ class PMIComplianceLabelTests(unittest.TestCase):
             self.assertEqual(app._get_preview_data_initial_dir("PMI"), tmpdir)
             self.assertEqual(saved_calls, [True])
 
+    def test_extract_only_blocks_reentrant_calls_and_releases_lock(self):
+        app = Harness()
+        app.save_settings = lambda: None
+        app.target_file_path = Var("dummy.xls")
+        calls = []
+
+        def fake_extract(mode, path, show_msg=True):
+            calls.append((mode, path, show_msg))
+            # Simulate a second click arriving while extraction is still running
+            nested = app.extract_only(show_msg=True)
+            self.assertFalse(nested)
+            return True
+
+        app._extract_single_file = fake_extract
+
+        self.assertTrue(app.extract_only(show_msg=True))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(app._extracting_data)
+
 
 if __name__ == '__main__':
     unittest.main()
