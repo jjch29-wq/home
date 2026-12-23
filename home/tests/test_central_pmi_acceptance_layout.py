@@ -33,6 +33,8 @@ class PMIAcceptanceLayoutTests(unittest.TestCase):
         self.assertNotIn('H-BEAM', worksheet['C24'].value)
         self.assertEqual(worksheet['C26'].value, 'Manganese')
         self.assertEqual(worksheet['F26'].value, '0.90% 이상 ~ 1.50% 이하')
+        self.assertIn('F26:I26', {str(rng) for rng in worksheet.merged_cells.ranges})
+        self.assertEqual(worksheet.row_dimensions[26].height, 20.0)
         self.assertEqual(worksheet['C27'].value, '* Tolerance ±10%')
         for ref in ('C24', 'C25', 'F25', 'C26', 'F26', 'C27'):
             self.assertEqual(worksheet[ref].font.sz, 9)

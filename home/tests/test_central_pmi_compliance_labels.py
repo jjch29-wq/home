@@ -108,6 +108,42 @@ class PMIComplianceLabelTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_preview_data_dir_is_remembered_and_reused(self):
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = Harness()
+            app.config = {}
+            saved_calls = []
+            app.save_settings = lambda silent=False: saved_calls.append(silent)
+
+            sample_file = os.path.join(tmpdir, "PMI_Data.json")
+            app._remember_preview_data_dir("PMI", sample_file)
+
+            self.assertEqual(app.config["PMI_PREVIEW_DATA_DIR"], tmpdir)
+            self.assertEqual(app._get_preview_data_initial_dir("PMI"), tmpdir)
+            self.assertEqual(saved_calls, [True])
+
+    def test_extract_only_blocks_reentrant_calls_and_releases_lock(self):
+        app = Harness()
+        app.save_settings = lambda: None
+        app.target_file_path = Var("dummy.xls")
+        calls = []
+
+        def fake_extract(mode, path, show_msg=True):
+            calls.append((mode, path, show_msg))
+            # Simulate a second click arriving while extraction is still running
+            nested = app.extract_only(show_msg=True)
+            self.assertFalse(nested)
+            return True
+
+        app._extract_single_file = fake_extract
+
+        self.assertTrue(app.extract_only(show_msg=True))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(app._extracting_data)
+
 
 if __name__ == '__main__':
     unittest.main()

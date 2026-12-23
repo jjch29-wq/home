@@ -56,6 +56,38 @@ warnings.simplefilter("ignore")
 NAN_PATTERN = re.compile(r'^nan(\.0+)?$|^none$|^null$|^0\.0+|-0\.0+$', re.IGNORECASE)
 DOT_ZERO_PATTERN = re.compile(r'\.0$')
 
+PMI_STANDARD_PRINT_CONFIG = {
+    'START_ROW': 19,
+    'DATA_END_ROW': 45,
+    'PRINT_END_ROW': 46,
+    'PMI_START_ROW': 19,
+    'PMI_DATA_END_ROW': 45,
+    'PMI_PRINT_END_ROW': 46,
+    'GAPJI_PRINT_END_ROW': 51,
+    'CUSTOM_ROWS_PMI_COVER': '',
+    'CUSTOM_COLS_PMI_COVER': '',
+    'CUSTOM_ROWS_PMI_DATA': '19-45',
+    'CUSTOM_ROW_HEIGHT_PMI_DATA': 21.2,
+    'CUSTOM_COLS_PMI_DATA': '',
+    'ROW_HEIGHT_DATA': 21.2,
+    'PRINT_AREA_PMI_COVER': 'A1:T51',
+    'PRINT_AREA_PMI_DATA': 'A1:T46',
+    'MARGIN_PMI_COVER_TOP': 0.82,
+    'MARGIN_PMI_COVER_BOTTOM': 0.25,
+    'MARGIN_PMI_COVER_LEFT': 0.40,
+    'MARGIN_PMI_COVER_RIGHT': 0.40,
+    'MARGIN_PMI_DATA_TOP': 0.82,
+    'MARGIN_PMI_DATA_BOTTOM': 0.25,
+    'MARGIN_PMI_DATA_LEFT': 0.40,
+    'MARGIN_PMI_DATA_RIGHT': 0.40,
+}
+
+
+def apply_pmi_standard_print_config(config):
+    """Replace legacy/user PMI print values with the approved company standard."""
+    config.update(PMI_STANDARD_PRINT_CONFIG)
+    return config
+
 
 def find_exact_column(df, keywords):
     """Return a column only when its header exactly matches a keyword.
@@ -758,6 +790,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                                     loaded_paut_keys.append(dk)
                         self.paut_column_keys = loaded_paut_keys
                     self.config.update(saved_data)
+                    apply_pmi_standard_print_config(self.config)
                     
                     # Restore Path StringVars in UI
                     pmi_tp = self.config.get('PMI_TEMPLATE_PATH', "")
@@ -1226,9 +1259,14 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                 self.config["PMI_FILTERS"] = filter_data
 
             # [NEW] 탭별 전용 행 설정 강제 저장
-            self.config["PMI_START_ROW"] = self.config.get("START_ROW", 19)
-            self.config["PMI_DATA_END_ROW"] = self.config.get("DATA_END_ROW", 45)
-            self.config["PMI_PRINT_END_ROW"] = self.config.get("PRINT_END_ROW", 46)
+            apply_pmi_standard_print_config(self.config)
+            if hasattr(self, 'setting_vars'):
+                for key, value in PMI_STANDARD_PRINT_CONFIG.items():
+                    if key in self.setting_vars:
+                        try:
+                            self.setting_vars[key].set(str(value))
+                        except Exception:
+                            pass
 
             # [NEW] Window State Capture
             if not getattr(self, 'is_embedded', False) and hasattr(self.root, 'geometry'):
@@ -3763,10 +3801,26 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
     def _browse_file(self, var, types):
         current = var.get()
         first_current = current.split('|')[0] if current else ""
-        init_dir = os.path.dirname(first_current) if first_current and os.path.exists(first_current) else BASE_DIR
+        mode_by_var = {
+            id(self.target_file_path): 'PMI',
+            id(self.rt_target_file_path): 'RT',
+            id(self.kogas_target_file_path): 'KOGAS',
+            id(self.pt_target_file_path): 'PT',
+            id(self.mt_target_file_path): 'MT',
+            id(self.paut_target_file_path): 'PAUT',
+        }
+        mode = mode_by_var.get(id(var), 'COMMON')
+        remembered = str(self.config.get(f'{mode}_LAST_OPEN_DIR', '')).strip()
+        current_dir = os.path.dirname(first_current) if first_current else ''
+        init_dir = next(
+            (folder for folder in (current_dir, remembered, BASE_DIR) if folder and os.path.isdir(folder)),
+            BASE_DIR,
+        )
         paths = filedialog.askopenfilenames(initialdir=init_dir, filetypes=types)
         if paths: 
             var.set("|".join(paths))
+            self.config[f'{mode}_LAST_OPEN_DIR'] = os.path.dirname(paths[0])
+            self.save_settings(silent=True)
             # Find which mode this belongs to and update info
             for mode, m_var in [('PMI', self.target_file_path), ('RT', self.rt_target_file_path), 
                                ('KOGAS', self.kogas_target_file_path), ('PT', self.pt_target_file_path), ('MT', self.mt_target_file_path), 

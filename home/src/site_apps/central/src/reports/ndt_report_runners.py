@@ -716,17 +716,49 @@ class NDTReportRunnersMixin:
                         elif 2 <= r <= 6 and 7 <= c <= 12 and 0.65 <= aspect <= 1.35:
                             is_triple_mode = hasattr(self, 'pmi_layout_mode') and self.pmi_layout_mode.get() == "PLANT_TRIPLE"
                             if is_cover:
-                                img.width = 84
-                                img.height = 84
+                                from openpyxl.utils.cell import get_column_letter
+                                stamp_px = 84
+                                right_margin_px = 3
+                                # Place 84x84px stamp right-aligned flush in front of Column L (0-based col 11)
+                                rem_px = float(stamp_px + right_margin_px)
+                                anchor_col = 10  # K열 (0-based)
+                                anchor_off_px = 0.0
+                                default_w = sheet.sheet_format.defaultColWidth or 8.43
+                                for col_i in range(10, -1, -1):
+                                    w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.0 + 5.0)
+                                    if col_px >= rem_px:
+                                        anchor_col = col_i
+                                        anchor_off_px = col_px - rem_px
+                                        break
+                                    rem_px -= col_px
+                                img.width = stamp_px
+                                img.height = stamp_px
                                 img.anchor = OneCellAnchor(
-                                    _from=AnchorMarker(col=8, colOff=179300, row=4, rowOff=0),
+                                    _from=AnchorMarker(col=anchor_col, colOff=pixels_to_EMU(round(anchor_off_px)), row=4, rowOff=0),
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
                             elif is_triple_mode:
-                                img.width = 84
-                                img.height = 84
+                                from openpyxl.utils.cell import get_column_letter
+                                stamp_px = 84
+                                right_margin_px = 3
+                                # Place 84x84px stamp right-aligned flush in front of Column K (0-based col 10)
+                                rem_px = float(stamp_px + right_margin_px)
+                                anchor_col = 9  # J열 (0-based)
+                                anchor_off_px = 0.0
+                                default_w = sheet.sheet_format.defaultColWidth or 8.43
+                                for col_i in range(9, -1, -1):
+                                    w = sheet.column_dimensions[get_column_letter(col_i + 1)].width
+                                    col_px = max(1.0, float(w if w is not None else default_w) * 7.58 + 5.0)
+                                    if col_px >= rem_px:
+                                        anchor_col = col_i
+                                        anchor_off_px = col_px - rem_px
+                                        break
+                                    rem_px -= col_px
+                                img.width = stamp_px
+                                img.height = stamp_px
                                 img.anchor = OneCellAnchor(
-                                    _from=AnchorMarker(col=8, colOff=140000, row=4, rowOff=0),
+                                    _from=AnchorMarker(col=anchor_col, colOff=pixels_to_EMU(round(anchor_off_px)), row=4, rowOff=0),
                                     ext=XDRPositiveSize2D(800100, 800100)
                                 )
                             else:
@@ -1427,6 +1459,10 @@ class NDTReportRunnersMixin:
                                 cell.font = Font(name='맑은 고딕', size=10)
 
             total_p = len(wb.worksheets)
+            is_triple_mode = hasattr(self, 'pmi_layout_mode') and self.pmi_layout_mode.get() == "PLANT_TRIPLE"
+            if len(wb.worksheets) > 1 and not is_triple_mode:
+                self.fit_pmi_cover_width_preserving_details(wb.worksheets[0], wb.worksheets[1])
+            pmi_cover_width = self._pmi_print_width(wb.worksheets[0])
             for p_idx, s in enumerate(wb.worksheets):
                 page_num = p_idx + 1
                 # [NEW] 최종 저장 직전 사용자의 인쇄 설정 및 행/열 커스텀 설정을 모든 시트에 다시 한번 적용 (최우선순위)
@@ -1434,6 +1470,15 @@ class NDTReportRunnersMixin:
                 self.force_print_settings(s, context=ctx)
                 self.apply_custom_dimensions(s, ctx)
                 normalize_pmi_header_stamp(s, is_cover=(p_idx == 0))
+                # Keep the approved company PMI geometry authoritative. Older
+                # saved profile values (47 rows / 19.5pt) and template cleanup
+                # must not override the final workbook layout.
+                self.enforce_pmi_standard_print_layout(
+                    s,
+                    is_cover=(p_idx == 0),
+                    cover_width=pmi_cover_width,
+                    is_triple=is_triple_mode,
+                )
                 # 원본 템플릿 상호 로고(E5:K7) 이미지 보존 (불필요한 텍스트 덮어쓰기 방지)
                 self.safe_set_value(s, 'E5', None)
 
@@ -1463,7 +1508,7 @@ class NDTReportRunnersMixin:
                             except: pass
                             cell = s["N3"]
 
-                    cell.alignment = Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+                    cell.alignment = Alignment(horizontal='right', vertical='center', shrink_to_fit=True)
                     cell.font = Font(name='맑은 고딕', size=11, bold=True)
                     # 단어 사이의 간격을 인위적으로 늘림
                     self.safe_set_value(s, cell.coordinate, f"Page    {page_num}    of    {total_p}")

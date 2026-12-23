@@ -34,6 +34,16 @@ description: 한국지역난방 중앙지사 자재 관리 앱의 코드·화면
 - 날짜 이동은 날짜 칸만 바꾸지 말고 필요한 목록·메모·선택 상태를 함께 갱신한다. 작성 중인 내용을 교체할 때는 기존 확인 절차를 재사용한다. 같은 날짜 재선택과 취소 시 보존도 고려한다.
 - 메모·조회 연결은 필요한 날짜와 현장 범위를 유지하고, 목록 미리보기와 상세 원문을 구분한다.
 
+## 성적서 인쇄·외곽선 표준 기준 (PMI 기준)
+
+A4 세로 성적서(PMI·MT·PT·UT·PAUT 등)의 외곽선 박스·여백·바닥글을 정비하거나 사용자가 "PMI 표준 외곽선 박스" 기준을 요청하면 `home/src/site_apps/central/src/reports/report_sheet_styler.py`의 `enforce_pmi_standard_print_layout()`·`_compute_pmi_footer_margin()` 구현을 기준으로 아래 원리를 적용한다. (가로형 RT는 세로 규격을 그대로 쓰지 않고 가로 전용 규격을 유지한다.)
+
+- **외곽선 박스·여백 기준**: A4 세로, 좌·우 `0.40 in`(표 가로 폭 약 `190 mm`), 상단 `0.82 in`, 하단 `0.25 in`. `fitToPage=True`, `fitToWidth=1`, `fitToHeight=0`, `scale=None`, `horizontalCentered=True`, `verticalCentered=False`로 외곽선 표 높이가 축소되지 않게 하고 갑·을 상단 시작선과 가로 폭을 일치시킨다.
+- **세로 높이 통일 원리**: 양식 내용이 달라도 외곽선 박스 높이를 **`240 mm`**(`190 mm × 240 mm`)로 맞출 때는 상단 로고·항목·검사조건·서명 칸을 줄이지 말고, 보고서별 탄력 구간(PMI 갑지는 `Remarks` 빈 행 `28~40`, PMI 을지는 데이터 행 `19~45`, 타 보고서는 결과 행·빈 비고 영역)만 `_compute_pmi_print_scale()` + `_fit_pmi_box_height(target_box_mm=240.0)` 방식으로 역산 보정한다(글자 잘림 방지를 위해 데이터 행 `16 pt`, 빈 행 `9 pt` 등 최소 행 높이 하한 유지).
+- **겹침·도장 배치**: 본문 내 보조 표 겹침은 상단 열 너비를 바꾸지 말고 병합 범위 확장·행 높이 고정으로 해결한다. 도장(직인)은 고정 오프셋 대신 목표 경계선에서 도장 폭(`84px`)+여백(`3px`)을 역산해 배치한다.
+- **바닥글(VML) 정렬**: 템플릿 원본 VML(`oddFooter` + `&G`, `mt_footer.py`)을 유지하고 `ws.HeaderFooter.alignWithMargins = True`와 OpenXML `<headerFooter>` 자식 순서(`oddHeader → oddFooter → ...`)를 지킨다. 한글 기본 글꼴(`돋움`/`굴림`/`맑은 고딕`/`바탕` 11pt 실측 `7.58 px/char`) 기준 남은 하단 공간에서 `footer = max(0.15, bottom_space_in - 0.24)`로 표 하단선 아래 약 `3 mm` 위치에 겹침 없이 배치한다.
+- **PC 동기화 보호**: 로컬 `config.json`이나 과거 양식 `.json`의 `MARGIN_*`, `CUSTOM_ROWS_*`, `CUSTOM_COLS_*` 잔여값이 표준 인쇄 설정을 덮어쓰지 못하도록 저장 직전 코드에서 최종 강제한다.
+
 ## 검증과 실행
 
 - 사용 가능한 프로젝트 Python을 확인한다. 이 작업 환경에서는 `.venv/Scripts/python.exe`가 사용된 적이 있다. `python`이나 `py`가 동작한다고 가정하지 않는다.
