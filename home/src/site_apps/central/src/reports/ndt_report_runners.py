@@ -1461,6 +1461,7 @@ class NDTReportRunnersMixin:
                     s,
                     is_cover=(p_idx == 0),
                     cover_width=pmi_cover_width,
+                    is_triple=is_triple_mode,
                 )
                 # 원본 템플릿 상호 로고(E5:K7) 이미지 보존 (불필요한 텍스트 덮어쓰기 방지)
                 self.safe_set_value(s, 'E5', None)

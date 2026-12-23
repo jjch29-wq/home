@@ -183,6 +183,41 @@ class PMIPrintAlignmentTests(unittest.TestCase):
         self.assertEqual(cover.column_dimensions['A'].width, 6.5)
         self.assertEqual(cover.row_dimensions[11].height, 18.0)
 
+    def test_plant_triple_data_sheet_uses_13_columns_and_240mm_box(self):
+        workbook = Workbook()
+        workbook._fonts[0].name = "돋움"
+        cover = workbook.active
+        data = workbook.create_sheet("PMI(을)")
+        harness = Harness()
+
+        triple_widths = {
+            'A': 4.5, 'B': 4.5, 'C': 3.0, 'D': 3.0, 'E': 5.5, 'F': 7.0,
+            'G': 8.5, 'H': 6.5, 'I': 7.5, 'J': 7.5, 'K': 7.5, 'L': 7.5, 'M': 19.2,
+        }
+        for col, w in triple_widths.items():
+            data.column_dimensions[col].width = w
+        for col in ('N', 'O', 'P', 'Q', 'R', 'S', 'T'):
+            data.column_dimensions[col].width = 0
+            data.column_dimensions[col].hidden = True
+        for r in range(1, 5):
+            data.row_dimensions[r].height = 15.5
+        for r in range(5, 19):
+            data.row_dimensions[r].height = 14.8
+
+        cover_width = harness._pmi_print_width(cover, max_col=20)
+        harness.enforce_pmi_standard_print_layout(
+            data, is_cover=False, cover_width=cover_width, is_triple=True
+        )
+
+        self.assertEqual(str(data.print_area), "'PMI(을)'!$A$1:$M$46")
+        self.assertAlmostEqual(harness._pmi_print_width(data, max_col=13), 91.7, places=1)
+        scale = harness._compute_pmi_print_scale(data, max_col=13)
+        box_pt = sum(data.row_dimensions[r].height for r in range(5, 46))
+        box_mm = (box_pt * scale / 72.0) * 25.4
+        self.assertAlmostEqual(box_mm, 240.0, delta=1.5)
+        self.assertGreaterEqual(data.page_margins.footer, 0.35)
+        self.assertLessEqual(data.page_margins.footer, 0.65)
+
 
 if __name__ == "__main__":
     unittest.main()

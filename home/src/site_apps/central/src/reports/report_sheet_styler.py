@@ -517,13 +517,16 @@ class ReportSheetStylerMixin:
             print(f"[DEBUG] Custom dimension failed for {context}: {e}")
 
     @staticmethod
-    def _pmi_print_width(ws):
-        """Return the source width of the A:T PMI print area in Excel units."""
+    def _pmi_print_width(ws, max_col=20):
+        """Return the source width of the PMI print area in Excel units."""
         default_width = ws.sheet_format.defaultColWidth or 8.43
-        return sum(
-            ws.column_dimensions[get_column_letter(column)].width or default_width
-            for column in range(1, 21)
-        )
+        total = 0.0
+        for column in range(1, max_col + 1):
+            dim = ws.column_dimensions[get_column_letter(column)]
+            if dim.hidden:
+                continue
+            total += float(dim.width if dim.width is not None else default_width)
+        return total
 
     def fit_pmi_cover_width_preserving_details(self, cover, data_sheet):
         """Match the data A:T width with balanced 4-block cover proportions (A:D, E:J, K:M, N:T)."""
@@ -582,7 +585,7 @@ class ReportSheetStylerMixin:
 
         return target_width / orig_total if orig_total > 0 else 1.0
 
-    def _compute_pmi_print_scale(self, ws):
+    def _compute_pmi_print_scale(self, ws, max_col=20):
         """Estimate Excel's fitToWidth=1 scale factor for A4 portrait (left/right 0.40 in)."""
         a4_width_in = 210.0 / 25.4   # 8.2677 in
         left_in = float(ws.page_margins.left if ws.page_margins.left is not None else 0.40)
@@ -601,15 +604,22 @@ class ReportSheetStylerMixin:
 
         default_col_w = float(ws.sheet_format.defaultColWidth or 8.43)
         total_px = 0.0
-        for col in range(1, 21):
-            w = ws.column_dimensions[get_column_letter(col)].width
+        for col in range(1, max_col + 1):
+            dim = ws.column_dimensions[get_column_letter(col)]
+            if dim.hidden:
+                continue
+            w = dim.width
             total_px += float(w if w is not None else default_col_w) * px_per_char + 5.0
         source_width_pt = max(1.0, total_px * 0.75)
-        return min(1.0, printable_width_pt / source_width_pt)
+        scale = min(1.0, printable_width_pt / source_width_pt)
+        if max_col <= 13:
+            # 13-col PLANT_TRIPLE renders ~2.9% smaller in Excel than the 20-col width model.
+            scale = min(1.0, scale * 0.971)
+        return scale
 
-    def _fit_pmi_box_height(self, ws, *, is_cover, target_box_mm=240.0):
+    def _fit_pmi_box_height(self, ws, *, is_cover, target_box_mm=240.0, max_col=20):
         """Normalize PMI outer box height (rows 5..50 cover, 5..45 data) to ~240 mm."""
-        scale = self._compute_pmi_print_scale(ws)
+        scale = self._compute_pmi_print_scale(ws, max_col=max_col)
         target_box_pt = (target_box_mm / 25.4) * 72.0 / max(0.1, scale)
         default_row_h = float(ws.sheet_format.defaultRowHeight or 16.5)
 
@@ -623,7 +633,7 @@ class ReportSheetStylerMixin:
                 return
             empty_rows = [
                 r for r in range(28, 41)
-                if not any(ws.cell(r, c).value not in (None, "") for c in range(1, 21))
+                if not any(ws.cell(r, c).value not in (None, "") for c in range(1, max_col + 1))
             ]
             if not empty_rows:
                 return
@@ -642,11 +652,11 @@ class ReportSheetStylerMixin:
             for r in data_rows:
                 ws.row_dimensions[r].height = clamped_h
 
-    def _compute_pmi_footer_margin(self, ws, *, is_cover):
+    def _compute_pmi_footer_margin(self, ws, *, is_cover, max_col=20):
         """Place the native Excel footer cleanly right below the PMI report bottom border."""
         a4_height_in = 297.0 / 25.4  # 11.6929 in
         top_in = float(ws.page_margins.top if ws.page_margins.top is not None else 0.82)
-        scale = self._compute_pmi_print_scale(ws)
+        scale = self._compute_pmi_print_scale(ws, max_col=max_col)
 
         box_end_row = 50 if is_cover else 45
         default_row_h = float(ws.sheet_format.defaultRowHeight or 16.5)
@@ -661,8 +671,8 @@ class ReportSheetStylerMixin:
         footer_in = max(0.15, bottom_space_in - 0.24)
         return round(footer_in, 2)
 
-    def enforce_pmi_standard_print_layout(self, ws, *, is_cover, cover_width=None):
-        """Apply the approved PMI page geometry (190x225 mm box, 0.82 top, 0.40 L/R)."""
+    def enforce_pmi_standard_print_layout(self, ws, *, is_cover, cover_width=None, is_triple=False):
+        """Apply the approved PMI page geometry (190x240 mm box, 0.82 top, 0.40 L/R)."""
         ws.page_setup.orientation = 'portrait'
         ws.page_setup.paperSize = 9
         ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -681,20 +691,21 @@ class ReportSheetStylerMixin:
 
         if is_cover:
             ws.print_area = 'A1:T51'
-            self._fit_pmi_box_height(ws, is_cover=True, target_box_mm=240.0)
+            self._fit_pmi_box_height(ws, is_cover=True, target_box_mm=240.0, max_col=20)
             ws.row_dimensions[51].height = 10.0
-            ws.page_margins.footer = self._compute_pmi_footer_margin(ws, is_cover=True)
+            ws.page_margins.footer = self._compute_pmi_footer_margin(ws, is_cover=True, max_col=20)
             return
 
-        ws.print_area = 'A1:T46'
-        self._fit_pmi_box_height(ws, is_cover=False, target_box_mm=240.0)
+        data_max_col = 13 if is_triple else 20
+        ws.print_area = 'A1:M46' if is_triple else 'A1:T46'
+        self._fit_pmi_box_height(ws, is_cover=False, target_box_mm=240.0, max_col=data_max_col)
         # Both sheets are fitted to the same printable page width, but their
-        # source A:T widths differ. Scale the spacer below the outer border so
+        # source widths differ. Scale the spacer below the outer border so
         # its printed height matches the cover's 10pt row 51 spacer.
-        data_width = self._pmi_print_width(ws)
+        data_width = self._pmi_print_width(ws, max_col=data_max_col)
         reference_width = float(cover_width or data_width)
         ws.row_dimensions[46].height = round(10.0 * data_width / reference_width, 2)
-        ws.page_margins.footer = self._compute_pmi_footer_margin(ws, is_cover=False)
+        ws.page_margins.footer = self._compute_pmi_footer_margin(ws, is_cover=False, max_col=data_max_col)
 
     def safe_set_value(self, ws, coord, value, align=None):
         """병합된 셀이라도 기준 셀(Top-Left)을 찾아 안전하게 값을 입력합니다. (성능 최적화 버전)"""
