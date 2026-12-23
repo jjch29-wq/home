@@ -1847,6 +1847,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             material = 'SPPS250'
         elif item_name.upper() == 'PIPE':
             material = infer_kdhc_pipe_material(self.mt_extracted_data, mode='MT', item_name='PIPE') or 'SPPS380'
+        elif item_name.upper() == 'PAD':
+            material = self.gapji_material.get().strip() or infer_kdhc_pipe_material(self.mt_extracted_data, mode='MT', item_name='PAD') or 'SPPS380'
         else:
             return
         if not hasattr(self, '_last_auto_material_sig') or not isinstance(self._last_auto_material_sig, dict):

@@ -326,11 +326,11 @@ class ReportPreviewViewMixin:
             )
             if mode == 'MT' and lbl == '품명:':
                 ent = ttk.Combobox(block, textvariable=var, width=15,
-                                   values=('PIPE', 'HOT TAPPING'), state='readonly')
+                                   values=('PIPE', 'HOT TAPPING', 'PAD'), state='readonly')
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._apply_mt_item_selection())
             elif mode == 'PMI' and lbl == '품명:':
                 ent = ttk.Combobox(block, textvariable=var, width=15,
-                                   values=('PIPE', 'ELBOW', 'TEE', 'REDUCER', 'FLANGE', 'VALVE', 'FITTING', 'WELD', 'BEAM/COLUMN', 'HOT TAPPING'))
+                                   values=('PIPE', 'ELBOW', 'TEE', 'REDUCER', 'FLANGE', 'VALVE', 'FITTING', 'WELD', 'BEAM/COLUMN', 'HOT TAPPING', 'PAD'))
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._on_pmi_item_changed())
                 ent.bind('<FocusOut>', lambda _event: [self._on_pmi_item_changed(), self.save_settings()])
                 self.pmi_item_combobox = ent

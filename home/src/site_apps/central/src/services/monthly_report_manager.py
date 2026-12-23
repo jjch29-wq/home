@@ -64,6 +64,12 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         'W-2026-A-23': '이동수',
         'W-2026-A-19': '김태영',
     }
+    # 갱신 재발급으로 만료된 구 용접사 번호: 과거 이력/보고서 성명 조회용으로 WELDER_NAMES에는 유지하되
+    # 신규 작업일보 드롭다운 선택 목록에서는 제외한다.
+    SUPERSEDED_WELDER_IDS = frozenset({
+        'W-2023-A-25',  # 이종군 -> W-2026-A-21
+        'W-2023-A-27',  # 박은식 -> W-2026-A-20
+    })
 
     def __init__(self, template_path):
         self.template_path = template_path

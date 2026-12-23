@@ -1005,6 +1005,8 @@ class DailyWorkLogTab(ttk.Frame):
                 if welder:
                     welders.add(welder)
 
+        welders -= set(getattr(MonthlyReportManager, 'SUPERSEDED_WELDER_IDS', ()))
+
         self.company_section_mapping = extract_company_section_line_mapping(history)
         self.history_sections = [''] + sorted(sections)
         self.history_lines = [''] + sorted(lines)
