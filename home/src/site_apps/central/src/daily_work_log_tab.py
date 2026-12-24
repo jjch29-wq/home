@@ -863,14 +863,17 @@ class DailyWorkLogTab(ttk.Frame):
                 (method, spec): ref_data["expected_quantities"].get(f"{method}_{spec}", "")
                 for method, spec in EXPECTED_QTY_ORDER
             }
+        # 좁은 분할 화면에서도 검사 길이의 소수 넷째 자리까지 표시한다.
+        qty_widths = {'전일누계': 9, '금일작업': 9, '총누계': 9,
+                      '예상량': 6, '공정률': 6, '불량': 5, '불량률': 5}
         for row_idx, (method, spec) in enumerate(self.qty_rows, start=1):
             ttk.Label(mid_frame, text=method).grid(row=row_idx, column=0, padx=1, pady=2)
             ttk.Label(mid_frame, text=spec).grid(row=row_idx, column=1, padx=1, pady=2)
             
             row_dict = {}
             for col_idx, key in enumerate(['예상량', '전일누계', '금일작업', '총누계', '공정률', '불량', '불량률', '비고'], start=2):
-                ent = ttk.Entry(mid_frame, width=7)
-                ent.grid(row=row_idx, column=col_idx, padx=1, pady=2)
+                ent = ttk.Entry(mid_frame, width=qty_widths.get(key, 7))
+                ent.grid(row=row_idx, column=col_idx, padx=1, pady=2, sticky="ew")
                 if key == '예상량':
                     val = self.default_qty.get((method, spec), '')
                     if val:
