@@ -948,7 +948,8 @@ class MonthlyReportSectionsMixin:
             id_cell.alignment = id_alignment
             if name_col is not None:
                 name_cell = ws.cell(row=row, column=name_col)
-                name_cell.value = self.WELDER_NAMES.get(welder.upper(), '')
+                welder_map = getattr(self, 'welder_names', None) or self.WELDER_NAMES
+                name_cell.value = welder_map.get(welder.upper(), '')
                 name_alignment = copy.copy(name_cell.alignment)
                 name_alignment.wrap_text = False
                 name_alignment.shrink_to_fit = True

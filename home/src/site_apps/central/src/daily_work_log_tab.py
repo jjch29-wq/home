@@ -1,6 +1,11 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
 from site_apps.central.src.services.monthly_report_manager import MonthlyReportManager
+from site_apps.central.src.reference_data import (
+    EXPECTED_QTY_ORDER,
+    load_reference_data,
+)
+from site_apps.central.src.views.reference_data_dialog import ReferenceDataDialog
 from tkcalendar import DateEntry
 from datetime import datetime
 import os
@@ -304,9 +309,15 @@ class DailyWorkLogTab(ttk.Frame):
         self.photo_root = get_process_photos_dir()
         self.data_connection_error = get_data_connection_error()
         self.selected_ndt_row = None
-        self.welder_names = dict(MonthlyReportManager.WELDER_NAMES)
+        ref_data = load_reference_data(history_path=self.history_path)
+        self.welder_names = dict(ref_data["welders"])
+        self.superseded_welder_ids = set(ref_data["superseded_welder_ids"])
         self.welder_ids_by_name = {
             name: welder_id for welder_id, name in self.welder_names.items()
+        }
+        self.default_qty = {
+            (method, spec): ref_data["expected_quantities"].get(f"{method}_{spec}", "")
+            for method, spec in EXPECTED_QTY_ORDER
         }
         self.setup_ui()
         self._loaded_log_date = self._selected_date_key()
@@ -729,7 +740,10 @@ class DailyWorkLogTab(ttk.Frame):
         btn_export_monthly.grid(row=0, column=1, padx=2, pady=2, sticky="ew")
         
         btn_weekly_report = ttk.Button(mid_box, text="🗓️ 주간업무보고", command=lambda: self.main_app.export_weekly_report() if hasattr(self, 'main_app') else None, style="Secondary.TButton")
-        btn_weekly_report.grid(row=1, column=0, columnspan=2, padx=2, pady=(2, 0), sticky="ew")
+        btn_weekly_report.grid(row=1, column=0, padx=2, pady=(2, 0), sticky="ew")
+
+        btn_ref_data = ttk.Button(mid_box, text="⚙️ 기준자료 관리", command=self.open_reference_data_dialog, style="Secondary.TButton")
+        btn_ref_data.grid(row=1, column=1, padx=2, pady=(2, 0), sticky="ew")
 
         # 3. 중앙 우측: 비파괴검사결과서 편집 도구 (2단 배치)
         right_box = ttk.LabelFrame(top_frame, text="✏️ 비파괴검사결과서 편집", padding=(6, 3))
@@ -836,19 +850,12 @@ class DailyWorkLogTab(ttk.Frame):
         ]
         
         self.qty_entries = {}
-        self.default_qty = {
-            ('PAUT', '300A이상'): '129', ('PAUT', '300A이상-야간'): '624',
-            ('PAUT', '250A'): '4', ('PAUT', '250A-야간'): '1', ('PAUT', '200A'): '4',
-            ('PAUT', '200A-야간'): '2', 
-            ('PAUT', '150A~125A'): '1', ('PAUT', '150A~125A-야간'): '1',
-            ('PAUT', '100A이하'): '1', ('PAUT', '100A이하-야간'): '1',
-            ('PAUT', '소계'): '768',
-            ('RT', '150A~100A'): '293', ('RT', '150A~100A-야간'): '43',
-            ('RT', '80A이하'): '105', ('RT', '80A이하-야간'): '49',
-            ('RT', '소계'): '490', ('MT', '전체(주간)'): '26',
-            ('MT', '전체(야간)'): '1', ('PT', '전체(주간)'): '26',
-            ('PT', '전체(야간)'): '1',
-        }
+        if not getattr(self, 'default_qty', None):
+            ref_data = load_reference_data(history_path=getattr(self, 'history_path', None))
+            self.default_qty = {
+                (method, spec): ref_data["expected_quantities"].get(f"{method}_{spec}", "")
+                for method, spec in EXPECTED_QTY_ORDER
+            }
         for row_idx, (method, spec) in enumerate(self.qty_rows, start=1):
             ttk.Label(mid_frame, text=method).grid(row=row_idx, column=0, padx=1, pady=2)
             ttk.Label(mid_frame, text=spec).grid(row=row_idx, column=1, padx=1, pady=2)
@@ -981,6 +988,40 @@ class DailyWorkLogTab(ttk.Frame):
         refresh_rows()
         search_entry.focus_set()
 
+    def open_reference_data_dialog(self):
+        """용접사 명단 및 계약 예상물량을 편집하는 기준자료 관리 창을 연다."""
+        ReferenceDataDialog(
+            self.winfo_toplevel(),
+            history_path=self.history_path,
+            on_saved=self._apply_reference_data,
+        )
+
+    def _apply_reference_data(self, ref_data):
+        """저장된 기준자료(용접사·예상물량)를 현재 화면에 즉시 반영한다."""
+        self.welder_names = dict(ref_data.get("welders", {}))
+        self.superseded_welder_ids = set(ref_data.get("superseded_welder_ids", ()))
+        self.welder_ids_by_name = {
+            name: welder_id for welder_id, name in self.welder_names.items()
+        }
+        expected = ref_data.get("expected_quantities", {})
+        self.default_qty = {
+            (method, spec): expected.get(f"{method}_{spec}", "")
+            for method, spec in EXPECTED_QTY_ORDER
+        }
+
+        for (method, spec), val in self.default_qty.items():
+            row_dict = getattr(self, 'qty_entries', {}).get(f"{method}_{spec}")
+            if row_dict and '예상량' in row_dict:
+                ent = row_dict['예상량']
+                ent.delete(0, tk.END)
+                if val:
+                    ent.insert(0, val)
+
+        self._extract_history_choices()
+        for row_entries in getattr(self, 'ndt_entries', []):
+            if '용접사' in row_entries:
+                row_entries['용접사'].configure(values=self.history_welders)
+
     def _extract_history_choices(self, history=None):
         """이력 데이터에서 업체/구간/라인/용접사 선택 목록을 추출한다."""
         if history is None:
@@ -1005,7 +1046,7 @@ class DailyWorkLogTab(ttk.Frame):
                 if welder:
                     welders.add(welder)
 
-        welders -= set(getattr(MonthlyReportManager, 'SUPERSEDED_WELDER_IDS', ()))
+        welders -= set(getattr(self, 'superseded_welder_ids', getattr(MonthlyReportManager, 'SUPERSEDED_WELDER_IDS', ())))
 
         self.company_section_mapping = extract_company_section_line_mapping(history)
         self.history_sections = [''] + sorted(sections)
