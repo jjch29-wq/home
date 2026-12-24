@@ -621,7 +621,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.vehicles = [] # Initialize vehicle list
         self.vehicle_inspections = {} # [NEW] Track active inspection widgets
         self.vehicle_boxes = [] # [NEW] Track active inspection widgets for automated save
-        self.companies = ['GS네오텍', '다림건설(주)', '한국지역난방공사', '한국지역난방공사 중앙지사'] # Initialize companies list
+        self.companies = ['GS네오텍', '다림건설(주)'] # Initialize default contractors list
         self.worktimes = [] # Initialize worktimes list
         self.ot_times = [] # Initialize ot_times list
         self.test_items = [] # [NEW] Initialize test_items
