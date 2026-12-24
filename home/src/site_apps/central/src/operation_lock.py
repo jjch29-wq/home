@@ -82,8 +82,18 @@ class OperationLease:
         except (OSError, UnicodeError, json.JSONDecodeError):
             return None
 
+    def _ensure_parent_dir(self):
+        if self.path.parent.is_dir():
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        except FileExistsError:
+            # Google Drive for Desktop (virtual G:\) can transiently raise
+            # WinError 183 while syncing an already-existing folder.
+            pass
+
     def _write_replacement(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_parent_dir()
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -102,7 +112,7 @@ class OperationLease:
                 temporary.unlink(missing_ok=True)
 
     def acquire(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_parent_dir()
         payload = self._payload()
         try:
             with self.path.open("x", encoding="utf-8") as stream:
@@ -139,8 +149,16 @@ class OperationLease:
         if existing.get("token") != self.token:
             self.acquired = False
             return False
-        self._write_replacement()
-        return True
+        last_error = None
+        for attempt in range(3):
+            try:
+                self._write_replacement()
+                return True
+            except OSError as exc:
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(0.3)
+        raise last_error
 
     def release(self):
         if not self.acquired:

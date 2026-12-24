@@ -48,3 +48,20 @@ def test_dead_same_host_pid_lease_is_replaced(tmp_path):
     assert second.acquired
     second.release()
     assert not second.path.exists()
+
+
+def test_refresh_retries_transient_os_error(tmp_path, monkeypatch):
+    lease = OperationLease(tmp_path, stale_seconds=600, clock=lambda: 100).acquire()
+    original_write = lease._write_replacement
+    attempts = {"count": 0}
+
+    def flaky_write():
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise FileExistsError(183, "파일이 이미 있으므로 만들 수 없습니다", str(tmp_path))
+        return original_write()
+
+    monkeypatch.setattr(lease, "_write_replacement", flaky_write)
+    assert lease.refresh()
+    assert attempts["count"] == 2
+    lease.release()
