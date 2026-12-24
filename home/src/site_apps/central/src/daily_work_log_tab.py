@@ -275,9 +275,16 @@ class _NDTRowProxy(dict):
         if tree is not None and tree.winfo_exists():
             try:
                 tree.set(self._iid, col_name, self[col_name].get())
+                mark = self._tab._format_ndt_select_mark(self._row_index, row=self)
+                tree.set(self._iid, '선택', mark)
             except tk.TclError:
                 pass
         self._tab._sync_active_editor_if_matching(self._row_index, col_name)
+        if col_name in (
+            '검사방법', '작업구분', '핫태핑개소', '핫태핑차수', '핫태핑개소수',
+            '규격', 'RT_OR', 'RT_RE', 'PAUT', 'MT', 'PT',
+        ):
+            self._tab._refresh_ndt_visible_columns()
 
     def _flush_to_tree(self):
         tree = getattr(self._tab, 'ndt_tree', None)
@@ -286,7 +293,7 @@ class _NDTRowProxy(dict):
         checked = False
         if self._row_index < len(self._tab.ndt_selection_vars):
             checked = bool(self._tab.ndt_selection_vars[self._row_index].get())
-        mark = f"☑ {self._row_index + 1}" if checked else f"☐ {self._row_index + 1}"
+        mark = self._tab._format_ndt_select_mark(self._row_index, row=self, checked=checked)
         vals = [mark] + [self[c].get() for c in self._tab.ndt_cols]
         try:
             tree.item(self._iid, values=vals)
@@ -1100,6 +1107,14 @@ class DailyWorkLogTab(ttk.Frame):
             font=("맑은 고딕", 8)
         ).grid(row=0, column=1, sticky='w', pady=(0, 3))
 
+        self.show_all_ndt_cols_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            grid_frame,
+            text="전체 열 보기",
+            variable=self.show_all_ndt_cols_var,
+            command=self._refresh_ndt_visible_columns,
+        ).grid(row=0, column=1, sticky='e', padx=(6, 4), pady=(0, 3))
+
         top_win = self.winfo_toplevel()
         if not getattr(top_win, '_ndt_grid_style_configured', False):
             style = ttk.Style(top_win)
@@ -1108,6 +1123,7 @@ class DailyWorkLogTab(ttk.Frame):
             top_win._ndt_grid_style_configured = True
 
         tree_columns = ('선택',) + self.ndt_cols
+        self._visible_ndt_tree_cols = tree_columns
         self.ndt_tree = ttk.Treeview(
             grid_frame,
             columns=tree_columns,
@@ -1302,12 +1318,86 @@ class DailyWorkLogTab(ttk.Frame):
             tag = 'focused_row'
         else:
             tag = 'even_row' if (row_index % 2 == 1) else 'odd_row'
-        mark = f"☑ {row_index + 1}" if checked else f"☐ {row_index + 1}"
+        mark = self._format_ndt_select_mark(row_index, row=row, checked=checked)
         try:
             tree.set(row._iid, '선택', mark)
             tree.item(row._iid, tags=(tag,))
         except tk.TclError:
             pass
+
+    def _format_ndt_select_mark(self, row_index, row=None, checked=None):
+        """Return '☑ N' / '☐ N' for rows with data (or checked), or '' for empty rows."""
+        if checked is None:
+            checked = (
+                row_index < len(self.ndt_selection_vars)
+                and bool(self.ndt_selection_vars[row_index].get())
+            )
+        if checked:
+            return f"☑ {row_index + 1}"
+        if row is None and row_index < len(self.ndt_grid_entries):
+            row = self.ndt_grid_entries[row_index]
+        has_data = False
+        if row is not None:
+            has_data = any(str(row[c].get() or '').strip() for c in self.ndt_cols)
+        return f"☐ {row_index + 1}" if has_data else ""
+
+    def _compute_visible_ndt_columns(self):
+        """Return Treeview columns to display based on active methods or toggle."""
+        all_cols = ('선택',) + self.ndt_cols
+        if getattr(self, 'show_all_ndt_cols_var', None) is not None and self.show_all_ndt_cols_var.get():
+            return all_cols
+
+        rows = getattr(self, 'ndt_grid_entries', None) or []
+        methods = set()
+        non_empty_cols = set()
+        for row in rows:
+            method = str(row['검사방법'].get() or '').strip().upper()
+            if method:
+                methods.add(method)
+            for col in self.ndt_cols:
+                if str(row[col].get() or '').strip():
+                    non_empty_cols.add(col)
+
+        # 빈 날짜(데이터 없음)일 때는 어떤 방법이든 바로 입력할 수 있게 전체 열 표시
+        if not methods and not non_empty_cols:
+            return all_cols
+
+        hot_cols = {'작업구분', '핫태핑개소', '핫태핑차수', '핫태핑개소수'}
+        rt_cols = {'규격', 'RT_OR', 'RT_RE'}
+        show_hot = ('MT' in methods) or bool(non_empty_cols & hot_cols)
+        show_rt = ('RT' in methods) or bool(non_empty_cols & rt_cols)
+        show_paut = ('PAUT' in methods) or ('PAUT' in non_empty_cols)
+        show_mt = ('MT' in methods) or ('MT' in non_empty_cols)
+        show_pt = ('PT' in methods) or ('PT' in non_empty_cols)
+
+        hidden = set()
+        if not show_hot:
+            hidden |= hot_cols
+        if not show_rt:
+            hidden |= rt_cols
+        if not show_paut:
+            hidden.add('PAUT')
+        if not show_mt:
+            hidden.add('MT')
+        if not show_pt:
+            hidden.add('PT')
+
+        return tuple(c for c in all_cols if c not in hidden)
+
+    def _refresh_ndt_visible_columns(self):
+        """Apply smart column visibility to ndt_tree without altering underlying data."""
+        tree = getattr(self, 'ndt_tree', None)
+        if tree is None or not tree.winfo_exists():
+            return
+        visible = self._compute_visible_ndt_columns()
+        if visible == getattr(self, '_visible_ndt_tree_cols', None):
+            return
+        self._visible_ndt_tree_cols = visible
+        try:
+            tree.configure(displaycolumns=visible)
+        except tk.TclError:
+            return
+        self._reposition_active_cell_editor()
 
     def _sync_active_editor_if_matching(self, row_index, col_name):
         state = getattr(self, '_active_editor_state', None)
@@ -1353,8 +1443,7 @@ class DailyWorkLogTab(ttk.Frame):
             self._hide_active_cell_editor()
             return
         iid = self.ndt_grid_entries[row_idx]._iid
-        col_num = self.ndt_cols.index(col_name) + 2
-        bbox = tree.bbox(iid, f'#{col_num}')
+        bbox = tree.bbox(iid, col_name)
         widget = state['widget']
         if not bbox:
             widget.place_forget()
@@ -1460,23 +1549,28 @@ class DailyWorkLogTab(ttk.Frame):
         row = self.ndt_grid_entries[row_idx]
         self._select_ndt_row(row)
         iid = row._iid
-        col_num = self.ndt_cols.index(col_name) + 2
-        col_id = f'#{col_num}'
+        visible_cols = getattr(self, '_visible_ndt_tree_cols', ('선택',) + self.ndt_cols)
+        if col_name not in visible_cols:
+            if getattr(self, 'show_all_ndt_cols_var', None) is not None:
+                self.show_all_ndt_cols_var.set(True)
+                self._refresh_ndt_visible_columns()
+                visible_cols = self._visible_ndt_tree_cols
 
         try:
             tree.see(iid)
             # Ensure target column is horizontally visible when off-screen
-            bbox = tree.bbox(iid, col_id)
+            bbox = tree.bbox(iid, col_name)
             if not bbox:
                 self.update_idletasks()
-                bbox = tree.bbox(iid, col_id)
+                bbox = tree.bbox(iid, col_name)
             if not bbox:
-                total_w = sum(int(tree.column(c, 'width')) for c in ('선택',) + self.ndt_cols)
-                before_w = sum(int(tree.column(c, 'width')) for c in (('선택',) + self.ndt_cols)[:col_num - 1])
+                total_w = sum(int(tree.column(c, 'width')) for c in visible_cols)
+                vis_idx = visible_cols.index(col_name) if col_name in visible_cols else 0
+                before_w = sum(int(tree.column(c, 'width')) for c in visible_cols[:vis_idx])
                 if total_w > 0:
                     tree.xview_moveto(max(0.0, (before_w - 80) / total_w))
                     self.update_idletasks()
-                    bbox = tree.bbox(iid, col_id)
+                    bbox = tree.bbox(iid, col_name)
         except tk.TclError:
             bbox = None
 
@@ -1670,25 +1764,31 @@ class DailyWorkLogTab(ttk.Frame):
         if not state:
             return 'break'
         row_idx = state['row']
-        col_idx = self.ndt_cols.index(state['col'])
+        visible_data_cols = [
+            c for c in getattr(self, '_visible_ndt_tree_cols', ('선택',) + self.ndt_cols)
+            if c != '선택'
+        ]
+        if not visible_data_cols:
+            visible_data_cols = list(self.ndt_cols)
+        col_idx = visible_data_cols.index(state['col']) if state['col'] in visible_data_cols else 0
         self._commit_active_cell_editor()
         if forward:
             col_idx += 1
-            if col_idx >= len(self.ndt_cols):
+            if col_idx >= len(visible_data_cols):
                 col_idx = 0
                 row_idx += 1
                 if row_idx >= len(self.ndt_grid_entries):
                     self._append_ndt_rows(10)
-            self._open_cell_editor(row_idx, self.ndt_cols[col_idx], sub_idx=0)
+            self._open_cell_editor(row_idx, visible_data_cols[col_idx], sub_idx=0)
         else:
             col_idx -= 1
             if col_idx < 0:
                 if row_idx > 0:
                     row_idx -= 1
-                    col_idx = len(self.ndt_cols) - 1
+                    col_idx = len(visible_data_cols) - 1
                 else:
                     col_idx = 0
-            self._open_cell_editor(row_idx, self.ndt_cols[col_idx], sub_idx=3)
+            self._open_cell_editor(row_idx, visible_data_cols[col_idx], sub_idx=3)
         return 'break'
 
     def _on_editor_vertical(self, _event, delta=1):
@@ -1745,7 +1845,12 @@ class DailyWorkLogTab(ttk.Frame):
         if row_idx < 0 or row_idx >= len(self.ndt_grid_entries):
             return
 
-        if col_num == 1:
+        visible_cols = getattr(self, '_visible_ndt_tree_cols', ('선택',) + self.ndt_cols)
+        if col_num < 1 or col_num > len(visible_cols):
+            return
+        clicked_col = visible_cols[col_num - 1]
+
+        if clicked_col == '선택':
             self._hide_active_cell_editor()
             if event.state & 0x0001:
                 return self._select_ndt_range(row_idx)
@@ -1754,11 +1859,8 @@ class DailyWorkLogTab(ttk.Frame):
             self._toggle_ndt_row(self.ndt_grid_entries[row_idx], var)
             return 'break'
 
-        col_idx = col_num - 2
-        if 0 <= col_idx < len(self.ndt_cols):
-            col_name = self.ndt_cols[col_idx]
-            self._open_cell_editor(row_idx, col_name)
-            return 'break'
+        self._open_cell_editor(row_idx, clicked_col)
+        return 'break'
 
     def _on_ndt_tree_release(self, _event):
         if getattr(self, '_resizing_ndt_col', False):
@@ -1920,6 +2022,7 @@ class DailyWorkLogTab(ttk.Frame):
                     pass
                 r['구간정보'].apply_layout()
                 self._refresh_hot_summary()
+                self._refresh_ndt_visible_columns()
                 return
 
             target_col = None
@@ -2067,7 +2170,7 @@ class DailyWorkLogTab(ttk.Frame):
             widget.bind('<Escape>', self._clear_ndt_selection, add='+')
 
         tag = 'even_row' if (r_zero % 2 == 1) else 'odd_row'
-        self.ndt_tree.insert('', tk.END, iid=iid, values=(f"☐ {row_idx}",) + ('',) * len(self.ndt_cols), tags=(tag,))
+        self.ndt_tree.insert('', tk.END, iid=iid, values=("",) + ('',) * len(self.ndt_cols), tags=(tag,))
         self.ndt_grid_entries.append(row_entries)
 
 
@@ -2089,6 +2192,7 @@ class DailyWorkLogTab(ttk.Frame):
             return
         self._compact_ndt_rows({i for i, _ in targets})
         self._refresh_hot_summary()
+        self._refresh_ndt_visible_columns()
         self._clear_ndt_selection()
         messagebox.showinfo('행 삭제', '선택한 행을 삭제하고 나머지 행을 위로 정리했습니다. 상단 저장 버튼을 눌러 주세요.')
 
@@ -2143,6 +2247,7 @@ class DailyWorkLogTab(ttk.Frame):
         self._select_ndt_row(self.ndt_grid_entries[start])
         self._refresh_ndt_selection_text()
         self._refresh_hot_summary()
+        self._refresh_ndt_visible_columns()
         self._focus_ndt_cell(start, 'Joint No.')
         messagebox.showinfo(
             '선택 행 붙여넣기',
@@ -2464,6 +2569,7 @@ class DailyWorkLogTab(ttk.Frame):
             row[variables['검사방법'].get()].insert(0, f'{length:.4f}')
             row['구간정보'].apply_layout()
             self._refresh_hot_summary()
+            self._refresh_ndt_visible_columns()
             dialog.destroy()
         ttk.Button(dialog, text='적용', command=apply).grid(row=6, column=0, columnspan=2, pady=10)
         update_preview()
@@ -2507,6 +2613,7 @@ class DailyWorkLogTab(ttk.Frame):
                 row[key].delete(0, tk.END)
             row[method].insert(0, f'{length:.4f}')
         self._refresh_hot_summary()
+        self._refresh_ndt_visible_columns()
         return True
 
     def _select_ndt_row(self, row_entries):
@@ -3563,6 +3670,7 @@ class DailyWorkLogTab(ttk.Frame):
                 except ValueError:
                     pass  # Keep the saved inputs available for correction before saving.
         self._refresh_hot_summary()
+        self._refresh_ndt_visible_columns()
 
         # [NEW] Recalculate Subtotals for Qty to heal missing '금일작업' fields in UI
         def format_val(ckey, v):
@@ -3630,6 +3738,7 @@ class DailyWorkLogTab(ttk.Frame):
         if not self._validate_hot_rows():
             return
         self._refresh_hot_summary()
+        self._refresh_ndt_visible_columns()
         current_date = self.date_entry.get()
         history = corrected_rt_history(self.load_history())
         
