@@ -586,7 +586,7 @@ class NDTCalculatorTab(ttk.Frame):
         contract_frame.bind_all("<Button-5>", _on_contract_mousewheel, add='+')
 
         f = ttk.Frame(contract_frame)
-        f.pack(fill=tk.X, pady=2)
+        f.pack(side=tk.BOTTOM, fill=tk.X, pady=2, before=contract_canvas)
         ttk.Label(f, text="[프로젝트 총액]", width=12, font=("Arial", 9, "bold")).grid(row=0, column=0, rowspan=2, sticky=tk.W)
         ttk.Label(f, text="계약 총액:").grid(row=0, column=1, sticky=tk.W)
         ttk.Entry(f, textvariable=self.total_contract_var, width=15).grid(row=0, column=2, padx=2)
@@ -595,6 +595,18 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Label(f, text="전회 총액:").grid(row=1, column=1, sticky=tk.W, pady=2)
         ttk.Entry(f, textvariable=self.total_prev_var, width=15).grid(row=1, column=2, padx=2)
         ttk.Label(f, text="원").grid(row=1, column=3)
+        f.columnconfigure(4, weight=1)
+        self.progress_rates = ttk.Label(f, font=("맑은 고딕", 9, "bold"))
+        self.progress_rates.grid(row=0, column=4, sticky="w", padx=12)
+        self.progress_bar = ttk.Progressbar(f, maximum=100, length=120)
+        self.progress_bar.grid(row=1, column=4, sticky="ew", padx=12)
+        self.progress_balance = ttk.Label(f, anchor="e")
+        self.progress_balance.grid(row=0, column=5, rowspan=2, sticky="e")
+        for var in (self.total_contract_var, self.total_prev_var,
+                    *(item["curr"] for item in self.exp_vars.values())):
+            var.trace_add("write", self._display_progress)
+        tab_billing.bind("<Map>", self._refresh_progress, add="+")
+        self._refresh_progress()
 
         exp_frame = ttk.LabelFrame(content_frame, text="기타 경비 및 실비 정산 (월간)", padding=10)
         exp_frame.grid(row=0, column=1, sticky='nsew')
@@ -1379,7 +1391,52 @@ class NDTCalculatorTab(ttk.Frame):
         # Compatibility for older callbacks; the billing source is now the work log.
         return self.import_from_work_log()
 
+    def _inspection_supply(self, records):
+        history = {}
+        if records:
+            with open(get_history_path(), 'r', encoding='utf-8') as source:
+                history = json.load(source)
+            if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
+                raise ValueError("작업일보 이력 형식이 올바르지 않습니다.")
+        return applied_inspection_supply(build_company_summaries(records, history, self.contract_vars))
+
+    def _refresh_progress(self, event=None):
+        try:
+            self._inspection_amount = self._inspection_supply(self.records)
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError):
+            self._inspection_amount = None
+        self._display_progress()
+
+    def _display_progress(self, *_):
+        contract = self.get_int(self.total_contract_var)
+        previous = self.get_int(self.total_prev_var)
+        error = ""
+        if contract <= 0:
+            error = "계약 총액을 입력하세요"
+        elif self._inspection_amount is None:
+            error = "작업일보 확인 필요"
+        try:
+            expenses = sum(item["curr"].get() for item in self.exp_vars.values())
+        except tk.TclError:
+            error = "금회 경비 확인 필요"
+        if error:
+            self.progress_rates.configure(text=error)
+            self.progress_bar.configure(value=0)
+            self.progress_balance.configure(text="")
+            return
+        forecast = previous + self._inspection_amount + expenses
+        remaining = contract - forecast
+        rate = forecast / contract
+        color = "#b42318" if remaining < 0 else "#1458a0"
+        self.progress_rates.configure(
+            text=f"전회 확정 {previous / contract:.2%}    금회 전체 포함 예상 {rate:.2%}", foreground=color)
+        self.progress_bar.configure(value=max(0, min(100, rate * 100)))
+        label = "계약 초과" if remaining < 0 else "잔여 계약금액"
+        self.progress_balance.configure(text=f"{label}\n{abs(remaining):,}원", foreground=color)
+
     def update_qty_summary(self):
+        if hasattr(self, 'progress_rates'):
+            self._refresh_progress()
         for k in self.contract_vars:
             self.contract_vars[k]["curr_qty"].set("0")
             
@@ -1521,16 +1578,10 @@ class NDTCalculatorTab(ttk.Frame):
 
         expense_keys = ("equip", "safety", "travel", "print", "liability")
         try:
-            history = {}
-            if target_records:
-                with open(get_history_path(), 'r', encoding='utf-8') as source:
-                    history = json.load(source)
-                if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
-                    raise ValueError("작업일보 이력 형식이 올바르지 않습니다.")
-            summaries = build_company_summaries(target_records, history, self.contract_vars)
+            inspection_supply = self._inspection_supply(target_records)
             grouped = grouped_billing_totals(target_records, self.contract_vars)
             expenses = sum(self.exp_vars[k]["curr"].get() for k in expense_keys)
-            current_supply = applied_inspection_supply(summaries) + expenses
+            current_supply = inspection_supply + expenses
         except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as error:
             messagebox.showerror("이월 취소", f"확정 공급가액을 계산할 수 없어 이월을 중단합니다.\n{error}")
             return
