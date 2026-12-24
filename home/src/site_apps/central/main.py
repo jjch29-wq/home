@@ -193,7 +193,10 @@ def main():
 
     app = CentralMaterialManager(root)
 
+    consecutive_refresh_errors = 0
+
     def refresh_operation_lease():
+        nonlocal consecutive_refresh_errors
         if lease is None:
             return
         try:
@@ -205,7 +208,12 @@ def main():
                 )
                 root.destroy()
                 return
+            consecutive_refresh_errors = 0
         except Exception as error:
+            consecutive_refresh_errors += 1
+            if consecutive_refresh_errors < 3:
+                root.after(60000, refresh_operation_lease)
+                return
             messagebox.showerror(
                 "공유 저장소 연결 오류",
                 f"공유 실행 잠금을 갱신하지 못했습니다.\n{error}",
