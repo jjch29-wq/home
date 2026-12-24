@@ -573,8 +573,15 @@ class TabConfigMixin:
                 if 'materials' in config:
                     self.carestream_films[:] = config['materials']
                 
-                # [NEW] Restore companies list
-                self.companies[:] = config.get('companies', [])
+                # [NEW] Restore companies list (preserve defaults if config has an empty list)
+                loaded_companies = [
+                    str(c).strip() for c in config.get('companies', [])
+                    if str(c).strip()
+                ]
+                if loaded_companies:
+                    self.companies[:] = loaded_companies
+                elif not getattr(self, 'companies', None):
+                    self.companies = ['GS네오텍', '다림건설(주)']
                 if hasattr(self, 'cb_daily_company'):
                     self.cb_daily_company['values'] = sorted(self.companies)
 
