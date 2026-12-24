@@ -36,6 +36,11 @@ def export_to_excel(self):
                 return
             target_records = self.records
 
+    from site_apps.central.src.services.billing_claim_history import split_claims
+    conflicts = split_claims(target_records, getattr(self, 'claims', {}))[1]
+    if conflicts:
+        messagebox.showwarning("중복 청구 확인", "\n".join(conflicts[:8]))
+        return
     dates_all = sorted([r["date"] for r in target_records])
 
     user_period = getattr(self, "billing_period_var", None)

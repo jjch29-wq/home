@@ -21,7 +21,7 @@ class BillingTotalsTest(unittest.TestCase):
         from unittest.mock import Mock, patch, mock_open
         from site_apps.central.src import ndt_billing_tab as billing
         app = SimpleNamespace(
-            forecast_start=Mock(), log_period=Mock(), loc_type_var=Mock(),
+            forecast_start=Mock(), log_period=Mock(), loc_type_var=Mock(), claims={},
             _work_log_rows=Mock(return_value=[record(1, 1000)]),
             _inspection_supply=Mock(return_value=1000), records=[record(9, 1000)])
         app.forecast_start.get.return_value = '2026-11-26'
