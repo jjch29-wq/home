@@ -7,7 +7,7 @@ expected contract quantities without modifying source code.
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
 from site_apps.central.src.reference_data import (
@@ -20,6 +20,11 @@ from site_apps.central.src.reference_data import (
     recalculate_expected_subtotals,
     reference_data_path,
     save_reference_data,
+)
+from site_apps.central.src.services.contract_estimate_importer import (
+    apply_billing_config_update,
+    export_contract_estimate_template,
+    parse_contract_estimate_excel,
 )
 
 
@@ -52,6 +57,8 @@ class ReferenceDataDialog(tk.Toplevel):
 
         self._contract_vars: dict[str, tk.StringVar] = {}
         self._qty_vars: dict[str, tk.StringVar] = {}
+        self._pending_billing_update: dict | None = None
+        self._billing_status_var = tk.StringVar(value="")
         self._build_ui()
         self._refresh_welder_tree()
         self._recalc_qty_subtotals()
@@ -299,8 +306,25 @@ class ReferenceDataDialog(tk.Toplevel):
         btn_bar = ttk.Frame(parent)
         btn_bar.pack(fill="x", pady=(6, 0))
         ttk.Button(
+            btn_bar,
+            text="📥 산출내역서 엑셀 불러오기",
+            command=self._import_estimate_excel,
+            style="Primary.TButton",
+        ).pack(side="left", padx=(0, 4))
+        ttk.Button(
+            btn_bar,
+            text="📄 표준 양식 내보내기",
+            command=self._export_estimate_template,
+        ).pack(side="left", padx=(0, 4))
+        ttk.Button(
             btn_bar, text="기본 예상량으로 되돌리기", command=self._reset_default_quantities
         ).pack(side="left")
+
+        ttk.Label(
+            parent,
+            textvariable=self._billing_status_var,
+            foreground="#1a5fb4",
+        ).pack(fill="x", pady=(4, 0))
 
     def _recalc_qty_subtotals(self):
         raw = {key: var.get().strip() for key, var in self._qty_vars.items()}
@@ -318,7 +342,112 @@ class ReferenceDataDialog(tk.Toplevel):
             return
         for key, var in self._qty_vars.items():
             var.set(DEFAULT_EXPECTED_QUANTITIES.get(key, ""))
+        self._pending_billing_update = None
+        self._billing_status_var.set("")
         self._recalc_qty_subtotals()
+
+    def _resolve_billing_config_path(self):
+        from pathlib import Path
+        from site_apps.central.src.runtime_config import resolve_runtime_config
+        default_cfg = Path(__file__).resolve().parent.parent / "config.json"
+        return str(resolve_runtime_config("config.json", str(default_cfg)))
+
+    def _export_estimate_template(self):
+        output_path = filedialog.asksaveasfilename(
+            parent=self,
+            title="산출내역서 표준 양식 저장",
+            defaultextension=".xlsx",
+            initialfile="산출내역서_표준양식.xlsx",
+            filetypes=[("Excel 파일", "*.xlsx")],
+        )
+        if not output_path:
+            return
+        try:
+            import json
+            from pathlib import Path
+            cfg_path = Path(self._resolve_billing_config_path())
+            billing_cfg = {}
+            if cfg_path.exists():
+                billing_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            else:
+                try:
+                    from site_apps.central.src.ndt_billing_tab import DEFAULT_CONFIG
+                    billing_cfg = DEFAULT_CONFIG
+                except Exception:
+                    billing_cfg = {}
+            current_qty = {k: v.get().strip() for k, v in self._qty_vars.items()}
+            export_contract_estimate_template(
+                output_path,
+                expected_quantities=current_qty,
+                billing_config=billing_cfg,
+            )
+            messagebox.showinfo(
+                "양식 저장 완료",
+                f"산출내역서 표준 양식을 저장했습니다.\n{output_path}",
+                parent=self,
+            )
+        except Exception as exc:
+            messagebox.showerror(
+                "내보내기 오류",
+                f"표준 양식 저장 중 오류가 발생했습니다:\n{exc}",
+                parent=self,
+            )
+
+    def _import_estimate_excel(self):
+        file_path = filedialog.askopenfilename(
+            parent=self,
+            title="산출내역서 엑셀 선택",
+            filetypes=[("Excel 파일", "*.xlsx *.xlsm"), ("모든 파일", "*.*")],
+        )
+        if not file_path:
+            return
+        try:
+            parsed = parse_contract_estimate_excel(file_path)
+        except Exception as exc:
+            messagebox.showerror(
+                "불러오기 오류",
+                f"산출내역서를 읽는 중 오류가 발생했습니다:\n{exc}",
+                parent=self,
+            )
+            return
+
+        exp_map = parsed.get("expected_quantities") or {}
+        mat_cnt = len(parsed.get("material_cost") or {})
+        lab_cnt = len(parsed.get("labor_cost_day") or {}) + len(parsed.get("labor_cost_night") or {})
+        preview_lines = []
+        for item in (parsed.get("matched_rows") or [])[:6]:
+            parts = [f"- {item['ref_key']}: 예상량 {item['qty'] or '-'}"]
+            if item.get("material"):
+                parts.append(f"재료비 {item['material']:,}원")
+            if item.get("labor"):
+                parts.append(f"노무비 {item['labor']:,}원")
+            preview_lines.append(" / ".join(parts))
+        if len(parsed.get("matched_rows") or []) > 6:
+            preview_lines.append(f"... 외 {len(parsed['matched_rows']) - 6}건")
+
+        summary = (
+            f"시트: {parsed.get('sheet_name')}\n"
+            f"인식된 예상량: {len(exp_map)}개 항목\n"
+            f"인식된 단가: 재료비 {mat_cnt}건 / 노무비 {lab_cnt}건\n\n"
+            + "\n".join(preview_lines)
+            + "\n\n화면에 반영할까요? (하단 '저장 및 적용'을 눌러 최종 저장됩니다.)"
+        )
+        if not messagebox.askyesno("산출내역서 불러오기 확인", summary, parent=self):
+            return
+
+        for key, val in exp_map.items():
+            if key in self._qty_vars:
+                self._qty_vars[key].set(str(val))
+        self._recalc_qty_subtotals()
+        self._pending_billing_update = parsed
+        if mat_cnt or lab_cnt:
+            self._billing_status_var.set(
+                f"✔ 엑셀 단가(재료비 {mat_cnt}건·노무비 {lab_cnt}건) 대기 중 — '저장 및 적용' 시 기성 단가에도 함께 반영됩니다."
+            )
+        else:
+            self._billing_status_var.set(
+                f"✔ 엑셀 예상량 {len(exp_map)}건 반영 대기 중 — '저장 및 적용'을 눌러 저장하세요."
+            )
 
     # ------------------------------------------------------------------
     # Tab 3: Contract Info
@@ -412,8 +541,25 @@ class ReferenceDataDialog(tk.Toplevel):
             messagebox.showerror("저장 오류", f"기준자료 저장 중 오류가 발생했습니다:\n{exc}", parent=self)
             return
 
+        billing_msg = ""
+        if self._pending_billing_update is not None:
+            try:
+                billing_payload = dict(self._pending_billing_update)
+                billing_payload["expected_quantities"] = saved.get("expected_quantities", {})
+                apply_billing_config_update(
+                    self._resolve_billing_config_path(),
+                    billing_payload,
+                )
+                billing_msg = "\n(기성 단가·계약물량 설정도 함께 갱신되었습니다.)"
+            except Exception as exc:
+                messagebox.showwarning(
+                    "기성 단가 반영 주의",
+                    f"기준자료는 저장되었으나 기성 config.json 갱신 중 오류가 발생했습니다:\n{exc}",
+                    parent=self,
+                )
+
         if self._on_saved is not None:
             self._on_saved(saved)
-        messagebox.showinfo("저장 완료", "기준자료가 저장되어 즉시 반영되었습니다.", parent=self)
+        messagebox.showinfo("저장 완료", f"기준자료가 저장되어 즉시 반영되었습니다.{billing_msg}", parent=self)
         self.destroy()
 
