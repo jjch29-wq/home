@@ -14,6 +14,12 @@ from collections import defaultdict
 import re
 from time import perf_counter
 
+from site_apps.central.src.reference_data import (
+    DEFAULT_SUPERSEDED_WELDER_IDS,
+    DEFAULT_WELDER_NAMES,
+    load_reference_data,
+    reference_data_path,
+)
 from site_apps.central.src.services.monthly_report_pagination_mixin import MonthlyReportPaginationMixin
 from site_apps.central.src.services.monthly_report_sections_mixin import MonthlyReportSectionsMixin
 
@@ -22,54 +28,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
     # The cumulative continuation pages need headroom for Excel's print fit.
     NDT_PAGE_HEIGHT = 990.0
     CUMULATIVE_NDT_PAGE_HEIGHT = 1005.0
-    WELDER_NAMES = {
-        'W-2024-A-03': '김진철',
-        'W-2026-A-03': '김충환',
-        'W-2024-A-33': '김태웅',
-        'W-2023-A-27': '박은식',
-        'W-2024-A-31': '배준형',
-        'W-2026-A-04': '서병오',
-        'W-2026-A-05': '선성문',
-        'W-2024-A-46': '신상원',
-        'W-2026-A-06': '이신희',
-        'W-2023-A-25': '이종군',
-        'W-2024-A-32': '이진우',
-        'W-2024-A-28': '임황제',
-        'W-2023-A-28': '하선종',
-        'W-2024-A-01': '허동욱',
-        'W-2026-A-07': '황규창',
-        'W-2026-A-08': '황성철',
-        'W-2024-A-47': '황수인',
-        'W-2024-A-30': '임범철',
-        'W-2024-A-07': '강성엽',
-        'W-2024-A-10': '박상길',
-        'W-2024-A-44': '정경훈',
-        'W-2023-A-34': '강대용',
-        'W-2024-A-29': '이정철',
-        'W-2024-A-17': '이두월',
-        'W-2024-A-15': '이정규',
-        'W-2024-A-12': '송명섭',
-        'W-2024-A-09': '김영기',
-        'W-2024-A-08': '김병규',
-        'W-2024-A-05': '이일재',
-        'W-2026-A-10': '임범준',
-        'W-2024-A-04': '주정용',
-        'W-2026-A-02': '이봉준',
-        'W-2026-A-09': '김종필',
-        'W-2024-A-22': '김영준',
-        'W-2024-A-36': '노정래',
-        'W-2026-A-22': '황의식',
-        'W-2026-A-20': '박은식',
-        'W-2026-A-21': '이종군',
-        'W-2026-A-23': '이동수',
-        'W-2026-A-19': '김태영',
-    }
+    WELDER_NAMES = dict(DEFAULT_WELDER_NAMES)
     # 갱신 재발급으로 만료된 구 용접사 번호: 과거 이력/보고서 성명 조회용으로 WELDER_NAMES에는 유지하되
     # 신규 작업일보 드롭다운 선택 목록에서는 제외한다.
-    SUPERSEDED_WELDER_IDS = frozenset({
-        'W-2023-A-25',  # 이종군 -> W-2026-A-21
-        'W-2023-A-27',  # 박은식 -> W-2026-A-20
-    })
+    SUPERSEDED_WELDER_IDS = DEFAULT_SUPERSEDED_WELDER_IDS
 
     def __init__(self, template_path):
         self.template_path = template_path
@@ -108,6 +70,16 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             last_stage = now
 
         self._history_path = history_path
+        ref_file = reference_data_path(history_path)
+        self._has_custom_reference_data = ref_file.exists()
+        ref_data = load_reference_data(history_path=history_path)
+        self.contract_info = dict(ref_data["contract_info"])
+        self.welder_names = dict(ref_data["welders"])
+        self.expected_quantities = dict(ref_data["expected_quantities"])
+        if self._has_custom_reference_data and (
+            not doc_num or doc_num == "월간용역진도보고서 01호"
+        ):
+            doc_num = self.contract_info.get("doc_num") or doc_num
 
         if create_date is None:
             from datetime import datetime
@@ -958,18 +930,19 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         ws.cell(row=qty_header_row, column=9).value = '\uc804\uc6d4 \ub204\uacc4'
         ws.cell(row=qty_header_row, column=11).value = '\uae08\uc6d4 \uc791\uc5c5'
         qty_start_row = self.table_markers['qty'] + 1
+        exp_map = getattr(self, 'expected_quantities', {})
         paut_spec_rows = [
-            ('PAUT_300A이상', '300A이상', '129'),
-            ('PAUT_300A이상-야간', '300A이상-야간', '624'),
-            ('PAUT_250A', '250A', '4'),
-            ('PAUT_250A-야간', '250A-야간', '1'),
-            ('PAUT_200A', '200A', '4'),
-            ('PAUT_200A-야간', '200A-야간', '2'),
-            ('PAUT_150A~125A', '150A~125A', '1'),
-            ('PAUT_150A~125A-야간', '150A~125A-야간', '1'),
-            ('PAUT_100A이하', '100A이하', '1'),
-            ('PAUT_100A이하-야간', '100A이하-야간', '1'),
-            ('PAUT_소계', '소계', '768'),
+            ('PAUT_300A이상', '300A이상', exp_map.get('PAUT_300A이상', '129')),
+            ('PAUT_300A이상-야간', '300A이상-야간', exp_map.get('PAUT_300A이상-야간', '624')),
+            ('PAUT_250A', '250A', exp_map.get('PAUT_250A', '4')),
+            ('PAUT_250A-야간', '250A-야간', exp_map.get('PAUT_250A-야간', '1')),
+            ('PAUT_200A', '200A', exp_map.get('PAUT_200A', '4')),
+            ('PAUT_200A-야간', '200A-야간', exp_map.get('PAUT_200A-야간', '2')),
+            ('PAUT_150A~125A', '150A~125A', exp_map.get('PAUT_150A~125A', '1')),
+            ('PAUT_150A~125A-야간', '150A~125A-야간', exp_map.get('PAUT_150A~125A-야간', '1')),
+            ('PAUT_100A이하', '100A이하', exp_map.get('PAUT_100A이하', '1')),
+            ('PAUT_100A이하-야간', '100A이하-야간', exp_map.get('PAUT_100A이하-야간', '1')),
+            ('PAUT_소계', '소계', exp_map.get('PAUT_소계', '768')),
         ]
         import copy as _copy
         rt_start_offset = next(
@@ -1039,6 +1012,12 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         }
         for r_idx in range(qty_start_row, qty_start_row + len(qty_mapping)):
             ws.row_dimensions[r_idx].height = 12.4
+
+        # 외부 기준자료(central_reference_data.json)가 저장되어 있으면 예상량을 우선 반영한다.
+        if getattr(self, '_has_custom_reference_data', False):
+            for exp_key, exp_val in getattr(self, 'expected_quantities', {}).items():
+                if exp_key in qty_summary and exp_val:
+                    qty_summary[exp_key]['예상량'] = exp_val
 
         # [FIX] Dynamically recalculate subtotals (소계) to ensure accuracy even if daily JSON records are missing subtotal values
         paut_keys = ['PAUT_300A이상', 'PAUT_300A이상-야간', 'PAUT_250A', 'PAUT_250A-야간', 'PAUT_200A', 'PAUT_200A-야간', 'PAUT_150A~125A', 'PAUT_150A~125A-야간', 'PAUT_100A이하', 'PAUT_100A이하-야간', 'PAUT_불가']
@@ -1202,19 +1181,30 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         # 문자열 치환 (문서번호, 연월, 날짜, 지사명 등)
         y, m = target_ym.split('-')
         import datetime
+        contract_info = getattr(self, 'contract_info', {})
+        contract_name_cfg = contract_info.get(
+            'contract_name', '2026년 중앙지사 열수송관 비파괴검사용역 단가계약'
+        )
+        branch_name_cfg = contract_info.get('branch_name', '중앙지사')
+        branch_spaced_cfg = ' '.join(branch_name_cfg)
         replacements = {
             '[[보고서_연월]]': f"{y}년 {int(m)}월",
             '[[보고서_월]]': f"{int(m)}월",
             '[[문서번호]]': doc_num,
             '[[작성일자]]': create_date,
-            '[[계약명]]': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '[[지사명]]': "중앙지사",
-            '2025년 동탄지사 열수송관 비파괴검사용역 단가계약': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '2025년 동탄지사 열배관  비파괴검사용역 단가계약': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '2025년 동탄지사 열배관 비파괴검사용역 단가계약': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '동 탄 지 사': "중 앙 지 사",
-            '분 당 사 업 소': "중 앙 지 사"
+            '[[계약명]]': contract_name_cfg,
+            '[[지사명]]': branch_name_cfg,
+            '2025년 동탄지사 열수송관 비파괴검사용역 단가계약': contract_name_cfg,
+            '2025년 동탄지사 열배관  비파괴검사용역 단가계약': contract_name_cfg,
+            '2025년 동탄지사 열배관 비파괴검사용역 단가계약': contract_name_cfg,
+            '동 탄 지 사': branch_spaced_cfg,
+            '분 당 사 업 소': branch_spaced_cfg,
         }
+        if contract_name_cfg != '2026년 중앙지사 열수송관 비파괴검사용역 단가계약':
+            replacements['2026년 중앙지사 열수송관 비파괴검사용역 단가계약'] = contract_name_cfg
+        if branch_name_cfg != '중앙지사':
+            replacements['중 앙 지 사'] = branch_spaced_cfg
+            replacements['중앙지사'] = branch_name_cfg
         for sheet in wb.worksheets:
             # Walk populated cells in row order without materializing blank cells.
             text_cells = sorted(
