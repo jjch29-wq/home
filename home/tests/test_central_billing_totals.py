@@ -17,6 +17,25 @@ def record(qty, price, method='PAUT', material='300A 이상', work_time='일반'
 
 
 class BillingTotalsTest(unittest.TestCase):
+    def test_log_forecast_is_independent_of_imported_rows(self):
+        from unittest.mock import Mock, patch, mock_open
+        from site_apps.central.src import ndt_billing_tab as billing
+        app = SimpleNamespace(
+            forecast_start=Mock(), log_period=Mock(), loc_type_var=Mock(),
+            _work_log_rows=Mock(return_value=[record(1, 1000)]),
+            _inspection_supply=Mock(return_value=1000), records=[record(9, 1000)])
+        app.forecast_start.get.return_value = '2026-11-26'
+        app.loc_type_var.get.return_value = '열배관'
+        with patch.object(billing, 'get_history_path', return_value='sample.json'), patch(
+                'builtins.open', mock_open(read_data='{"2026-12-24": {}}')):
+            billing.NDTCalculatorTab._refresh_log_forecast(app)
+            app._work_log_rows.assert_called_once_with({'2026-12-24': {}}, '2026-11-26', '2026-12-24')
+            self.assertEqual(app._log_supply, 1000)
+            self.assertEqual(app.records[0]['qty'], 9)
+            app.forecast_start.get.return_value = 'invalid'
+            billing.NDTCalculatorTab._refresh_log_forecast(app)
+            self.assertIsNone(app._log_supply)
+
     def test_previous_claim_requires_both_quantity_and_amount(self):
         from site_apps.central.src.ndt_billing_tab import matches_previous_claim
         rows = [record(2.5, 1000)]

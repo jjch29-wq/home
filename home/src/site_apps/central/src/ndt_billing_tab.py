@@ -1,7 +1,7 @@
 from copy import deepcopy
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import perf_counter
 import os
 from site_apps.central.src.data_sync import get_history_path, get_process_photos_dir
@@ -257,6 +257,7 @@ class NDTCalculatorTab(ttk.Frame):
 
     def _capture_billing_state(self):
         return {
+            'forecast_start': self.forecast_start.get(),
             'round': self.round_var.get(),
             'contract': {key: {field: values[field].get() for field in ('c_qty', 'contract', 'p_qty', 'prev')}
                          for key, values in self.contract_vars.items()},
@@ -269,6 +270,7 @@ class NDTCalculatorTab(ttk.Frame):
         if not state:
             return
         self.round_var.set(state.get('round', 1))
+        self.forecast_start.set(state.get('forecast_start', ''))
         for section, variables in (('contract', self.contract_vars), ('expenses', self.exp_vars)):
             for key, fields in state.get(section, {}).items():
                 if key in variables:
@@ -278,6 +280,11 @@ class NDTCalculatorTab(ttk.Frame):
         for field, variable in (('contract', self.total_contract_var), ('prev', self.total_prev_var)):
             if field in state.get('total', {}):
                 variable.set(state['total'][field])
+        # 기존 중앙지사 제1회 제출분은 2026-11-25까지 마감됐다.
+        if ('forecast_start' not in state and self.round_var.get() == 2
+                and self.get_int(self.total_contract_var) == 288268000
+                and self.get_int(self.total_prev_var) == 94013000):
+            self.forecast_start.set('2026-11-26')
 
     def save_billing_records(self):
         global CONFIG
@@ -332,6 +339,7 @@ class NDTCalculatorTab(ttk.Frame):
     def _init_billing_contract_state(self):
         """기성 계약관리(서브탭 2)의 데이터 변수와 계산 콜백만 즉시 초기화한다."""
         self.round_var = tk.IntVar(value=1)
+        self.forecast_start = tk.StringVar(value="")
 
         def format_currency(*args, var=None):
             try:
@@ -658,6 +666,24 @@ class NDTCalculatorTab(ttk.Frame):
             if k == "equip":
                 btn = ttk.Button(ef, text="계산기", width=6, command=lambda v=ev["curr"]: self.open_equip_calculator(v))
                 btn.grid(row=0, column=5, padx=2)
+
+        panel = ttk.LabelFrame(exp_frame, text="감독일보 기준 예상 기성 (부가세 별도)", padding=8)
+        panel.pack(fill=tk.X, pady=12)
+        controls = ttk.Frame(panel)
+        controls.pack(fill=tk.X)
+        ttk.Label(controls, text="금회 시작일").pack(side=tk.LEFT)
+        ttk.Entry(controls, textvariable=self.forecast_start, width=12).pack(side=tk.LEFT, padx=5)
+        ttk.Button(controls, text="새로고침", command=self._refresh_progress).pack(side=tk.LEFT)
+        ttk.Button(controls, text="시작일 저장", command=self._save_log_start).pack(side=tk.LEFT, padx=4)
+        self.log_period = ttk.Label(panel, wraplength=425)
+        self.log_period.pack(anchor="w", pady=4)
+        self.log_amount = ttk.Label(panel, font=("맑은 고딕", 11, "bold"), foreground="#1458a0")
+        self.log_amount.pack(anchor="w")
+        self.log_details = ttk.Label(panel, wraplength=430)
+        self.log_details.pack(anchor="w", pady=4)
+        for var in (self.forecast_start, self.loc_type_var, self.overhead_rate_var, self.tech_fee_rate_var):
+            var.trace_add("write", self._schedule_progress_review)
+        self._refresh_progress()
 
     def create_widgets(self):
         self.notebook = ttk.Notebook(self)
@@ -1369,9 +1395,18 @@ class NDTCalculatorTab(ttk.Frame):
         self.result_text.insert(tk.END, txt)
         self.result_text.config(state=tk.DISABLED)
 
+    def _work_log_rows(self, history, start, end, company_filter='전체',
+                       section_filter='전체', line_filter='전체'):
+        from site_apps.central.src.services.billing_work_log_import import build_work_log_billing_records
+        return build_work_log_billing_records(
+            history, start, end, material_costs=MATERIAL_COST, labor_costs=LABOR_COST,
+            contracts=self.contract_vars, location=self.loc_type_var.get(),
+            overhead_rate=float(self.overhead_rate_var.get()) / 100,
+            technical_fee_rate=float(self.tech_fee_rate_var.get()) / 100,
+            company_filter=company_filter, section_filter=section_filter, line_filter=line_filter)
+
     def import_from_work_log(self):
         try:
-            from site_apps.central.src.services.billing_work_log_import import build_work_log_billing_records
             history_path = get_history_path()
             with open(history_path, 'r', encoding='utf-8') as source:
                 history = json.load(source)
@@ -1381,15 +1416,7 @@ class NDTCalculatorTab(ttk.Frame):
             company_filter = self.cb_billing_site.get().strip() or '전체'
             section_filter = getattr(self, 'cb_billing_section', None).get().strip() if hasattr(self, 'cb_billing_section') else '전체'
             line_filter = getattr(self, 'cb_billing_line', None).get().strip() if hasattr(self, 'cb_billing_line') else '전체'
-            prepared = build_work_log_billing_records(
-                history, start, end, material_costs=MATERIAL_COST, labor_costs=LABOR_COST,
-                contracts=self.contract_vars, location=location,
-                overhead_rate=float(self.overhead_rate_var.get()) / 100,
-                technical_fee_rate=float(self.tech_fee_rate_var.get()) / 100,
-                company_filter=company_filter,
-                section_filter=section_filter,
-                line_filter=line_filter,
-            )
+            prepared = self._work_log_rows(history, start, end, company_filter, section_filter, line_filter)
             if not prepared:
                 messagebox.showinfo('작업/감독일보 연동', '조회 기간에 저장된 검사결과가 없습니다.')
                 return
@@ -1413,14 +1440,53 @@ class NDTCalculatorTab(ttk.Frame):
         # Compatibility for older callbacks; the billing source is now the work log.
         return self.import_from_work_log()
 
-    def _inspection_supply(self, records):
-        history = {}
-        if records:
+    def _inspection_supply(self, records, history=None):
+        if history is None and records:
             with open(get_history_path(), 'r', encoding='utf-8') as source:
                 history = json.load(source)
             if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
                 raise ValueError("작업일보 이력 형식이 올바르지 않습니다.")
-        return applied_inspection_supply(build_company_summaries(records, history, self.contract_vars))
+        return applied_inspection_supply(build_company_summaries(records, history or {}, self.contract_vars))
+
+    def _save_log_start(self):
+        self._refresh_progress()
+        if self._log_supply is None:
+            return
+        try:
+            candidate = load_config()
+        except (OSError, RuntimeError) as exc:
+            messagebox.showerror("시작일 저장 실패", str(exc))
+            return
+        state = candidate.setdefault("BILLING_STATE", {})
+        if state.get("round", 1) != self.round_var.get():
+            messagebox.showwarning("저장 보류", "저장된 기성 회차를 먼저 확인하세요.")
+            return
+        state["forecast_start"] = self.forecast_start.get().strip()
+        try:
+            save_config(candidate)
+        except OSError as exc:
+            messagebox.showerror("시작일 저장 실패", str(exc))
+            return
+        CONFIG["BILLING_STATE"] = state
+        messagebox.showinfo("시작일 저장", "감독일보 예상 기성 시작일을 저장했습니다.")
+
+    def _refresh_log_forecast(self):
+        self._log_supply = None
+        start = self.forecast_start.get().strip()
+        if not start:
+            self.log_period.configure(text="금회 시작일을 YYYY-MM-DD로 입력하세요.")
+            return
+        try:
+            datetime.strptime(start, "%Y-%m-%d")
+            with open(get_history_path(), encoding="utf-8") as source:
+                history = json.load(source)
+            end = max(history, default=start)
+            rows = self._work_log_rows(history, start, max(start, end))
+            self._log_supply = self._inspection_supply(rows, history)
+            period = f"{start} ~ {end}" if end >= start else f"{start} 이후 실적 없음"
+            self.log_period.configure(text=f"{period} · {self.loc_type_var.get()} · 전체 업체 {len(rows)}건")
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError, tk.TclError, KeyError) as exc:
+            self.log_period.configure(text=f"감독일보 확인 필요 · {exc}")
 
     def _schedule_progress_review(self, *_):
         if not getattr(self, '_review_pending', False):
@@ -1429,6 +1495,8 @@ class NDTCalculatorTab(ttk.Frame):
 
     def _refresh_progress(self, event=None):
         self._review_pending = False
+        if hasattr(self, 'log_period'):
+            self._refresh_log_forecast()
         self._possible_duplicate = False
         try:
             self._possible_duplicate = self.round_var.get() > 1 and matches_previous_claim(self.records, self.contract_vars)
@@ -1453,6 +1521,17 @@ class NDTCalculatorTab(ttk.Frame):
             expenses = sum(item["curr"].get() for item in self.exp_vars.values())
         except tk.TclError:
             error = "금회 경비 확인 필요"
+        if hasattr(self, 'log_amount'):
+            self.log_amount.configure(text="")
+            self.log_details.configure(text="")
+            if self._log_supply is not None and error != "금회 경비 확인 필요":
+                amount = self._log_supply + expenses
+                cumulative = previous + amount
+                self.log_amount.configure(text=f"금회 예상 공급가액  {amount:,}원")
+                details = f"검사비 {self._log_supply:,}원 + 경비 {expenses:,}원\n예상 누계 {cumulative:,}원"
+                if contract > 0:
+                    details += f" ({cumulative / contract:.2%})\n예상 잔여 계약금액 {contract - cumulative:,}원"
+                self.log_details.configure(text=details)
         if error:
             self.progress_rates.configure(text=error)
             self.progress_bar.configure(value=0)
@@ -1468,7 +1547,7 @@ class NDTCalculatorTab(ttk.Frame):
         rate = forecast / contract
         color = "#b42318" if remaining < 0 else "#1458a0"
         self.progress_rates.configure(
-            text=f"전회 확정 {previous / contract:.2%}    금회 전체 포함 예상 {rate:.2%}", foreground=color)
+            text=f"전회 확정 {previous / contract:.2%}    금회 목록 기준 {rate:.2%}", foreground=color)
         self.progress_bar.configure(value=max(0, min(100, rate * 100)))
         label = "계약 초과" if remaining < 0 else "잔여 계약금액"
         self.progress_balance.configure(text=f"{label}\n{abs(remaining):,}원", foreground=color)
@@ -1671,6 +1750,7 @@ class NDTCalculatorTab(ttk.Frame):
         try:
             data = {
                 "round": self.round_var.get(),
+                "forecast_start": self.forecast_start.get(),
                 "records": self.records,
                 "contract": {
                     t: {
@@ -1709,6 +1789,15 @@ class NDTCalculatorTab(ttk.Frame):
 
     def _apply_round_transfer(self, grouped, expense_keys, current_supply, selected_items, selected_indices):
         previous_state = self._capture_billing_state()
+        full_round = not selected_items or len(selected_indices) == len(self.records)
+        dates = [row.get('date') for row in self.records]
+        if full_round and dates and all(dates):
+            try:
+                self.forecast_start.set((datetime.fromisoformat(max(dates)) + timedelta(days=1)).strftime('%Y-%m-%d'))
+            except (ValueError, TypeError, OverflowError):
+                self.forecast_start.set('')
+        else:
+            self.forecast_start.set('')
         for cat, v in self.contract_vars.items():
             p_qty = self.get_float(v["p_qty"])
             p_amt = self.get_int(v["prev"])
@@ -1737,6 +1826,7 @@ class NDTCalculatorTab(ttk.Frame):
         self.update_qty_summary()
             
         self.round_var.set(self.round_var.get() + 1)
+        self._schedule_progress_review()
         if not self.save_billing_records():
             self._restore_billing_state(previous_state)
             self.update_qty_summary()
@@ -1750,6 +1840,7 @@ class NDTCalculatorTab(ttk.Frame):
             
             data = {
                 "round": self.round_var.get(),
+                "forecast_start": self.forecast_start.get(),
                 "records": self.records,
                 "contract": {
                     t: {
@@ -1894,6 +1985,7 @@ class NDTCalculatorTab(ttk.Frame):
             applied = True
             self.records = prepared_records
             self.round_var.set(latest_data.get("round", max_round))
+            self.forecast_start.set(latest_data.get("forecast_start", ""))
             cont = latest_data.get("contract", {})
             
             # 하위 호환성 (과거 저장 파일에 'RT' 하나만 있는 경우 RT_B에 모두 몰아넣음)
