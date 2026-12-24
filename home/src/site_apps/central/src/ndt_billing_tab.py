@@ -7,8 +7,6 @@ import os
 from site_apps.central.src.data_sync import get_history_path, get_process_photos_dir
 from site_apps.central.src.runtime_config import replace_runtime_file, resolve_runtime_config
 import json
-import win32com.client as win32
-from pywintypes import com_error
 from tkcalendar import DateEntry
 from site_apps.central.src.services.ndt_calculator import calculate_billing
 from site_apps.central.src.services.billing_totals import grouped_billing_totals, grouped_supply_amount
