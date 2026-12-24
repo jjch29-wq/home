@@ -56,6 +56,38 @@ warnings.simplefilter("ignore")
 NAN_PATTERN = re.compile(r'^nan(\.0+)?$|^none$|^null$|^0\.0+|-0\.0+$', re.IGNORECASE)
 DOT_ZERO_PATTERN = re.compile(r'\.0$')
 
+PMI_STANDARD_PRINT_CONFIG = {
+    'START_ROW': 19,
+    'DATA_END_ROW': 45,
+    'PRINT_END_ROW': 46,
+    'PMI_START_ROW': 19,
+    'PMI_DATA_END_ROW': 45,
+    'PMI_PRINT_END_ROW': 46,
+    'GAPJI_PRINT_END_ROW': 51,
+    'CUSTOM_ROWS_PMI_COVER': '',
+    'CUSTOM_COLS_PMI_COVER': '',
+    'CUSTOM_ROWS_PMI_DATA': '19-45',
+    'CUSTOM_ROW_HEIGHT_PMI_DATA': 21.2,
+    'CUSTOM_COLS_PMI_DATA': '',
+    'ROW_HEIGHT_DATA': 21.2,
+    'PRINT_AREA_PMI_COVER': 'A1:T51',
+    'PRINT_AREA_PMI_DATA': 'A1:T46',
+    'MARGIN_PMI_COVER_TOP': 0.82,
+    'MARGIN_PMI_COVER_BOTTOM': 0.25,
+    'MARGIN_PMI_COVER_LEFT': 0.40,
+    'MARGIN_PMI_COVER_RIGHT': 0.40,
+    'MARGIN_PMI_DATA_TOP': 0.82,
+    'MARGIN_PMI_DATA_BOTTOM': 0.25,
+    'MARGIN_PMI_DATA_LEFT': 0.40,
+    'MARGIN_PMI_DATA_RIGHT': 0.40,
+}
+
+
+def apply_pmi_standard_print_config(config):
+    """Replace legacy/user PMI print values with the approved company standard."""
+    config.update(PMI_STANDARD_PRINT_CONFIG)
+    return config
+
 
 def find_exact_column(df, keywords):
     """Return a column only when its header exactly matches a keyword.
@@ -266,11 +298,13 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
             'FOOTER_DATA_ANCHOR': "M46", 'FOOTER_DATA_W': 100.0, 'FOOTER_DATA_H': 15.0, 'FOOTER_DATA_X': 25.0, 'FOOTER_DATA_Y': 10.0,
             'FOOTER_PT_DATA_ANCHOR': "A46", 'FOOTER_PT_DATA_W': 100.0, 'FOOTER_PT_DATA_H': 25.0, 'FOOTER_PT_DATA_X': 3.0, 'FOOTER_PT_DATA_Y': 7.0,
             'MARGIN_DATA_TOP': 0.2, 'MARGIN_DATA_BOTTOM': 0.0, 'MARGIN_DATA_LEFT': 0.5, 'MARGIN_DATA_RIGHT': 0.3, 'PRINT_SCALE_DATA': 95,
-            'START_ROW': 19, 'DATA_END_ROW': 45, 'PRINT_END_ROW': 47,
+            'START_ROW': 19, 'DATA_END_ROW': 45, 'PRINT_END_ROW': 46,
+            'PMI_START_ROW': 19, 'PMI_DATA_END_ROW': 45, 'PMI_PRINT_END_ROW': 46,
             # [NEW] 선택적 행/열 조절용 설정
             'CUSTOM_ROWS_COVER': '23-38', 'CUSTOM_ROW_HEIGHT_COVER': 21.0,
             'CUSTOM_COLS_COVER': '', 'CUSTOM_COL_WIDTH_COVER': 10.0,
             'CUSTOM_ROWS_DATA': '', 'CUSTOM_ROW_HEIGHT_DATA': 20.55,
+            'CUSTOM_ROWS_PMI_DATA': '19-45', 'CUSTOM_ROW_HEIGHT_PMI_DATA': 21.2,
             'CUSTOM_COLS_DATA': '', 'CUSTOM_COL_WIDTH_DATA': 10.0,
             
             # PAUT Specific (B31.1)
@@ -756,28 +790,30 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                                     loaded_paut_keys.append(dk)
                         self.paut_column_keys = loaded_paut_keys
                     self.config.update(saved_data)
+                    apply_pmi_standard_print_config(self.config)
                     
-                    # Restore Path StringVars in UI
-                    pmi_tp = self.config.get('PMI_TEMPLATE_PATH', "")
+                    # Restore Path StringVars in UI (auto-remap relocated Google Drive letters across PCs)
+                    from site_apps.central.src.reports.report_extraction_mixin import resolve_relocated_cloud_path
+                    pmi_tp = resolve_relocated_cloud_path(self.config.get('PMI_TEMPLATE_PATH', ""))
                     if pmi_tp and not os.path.exists(pmi_tp):
                         for candidate in ("home/data/PMI-템플릿보고서.xlsx", "home/data/SIT-PMI-001.xlsx", "home/data/SIT-PMI-K3 롯데 템플릿보고서.xlsm"):
                             full_c = os.path.abspath(candidate)
                             if os.path.exists(full_c):
                                 pmi_tp = full_c
                                 break
-                    self.target_file_path.set(self.config.get('PMI_TARGET_PATH', ""))
+                    self.target_file_path.set(resolve_relocated_cloud_path(self.config.get('PMI_TARGET_PATH', "")))
                     self.template_file_path.set(pmi_tp)
-                    self.rt_target_file_path.set(self.config.get('RT_TARGET_PATH', ""))
-                    self.rt_template_file_path.set(self.config.get('RT_TEMPLATE_PATH', ""))
-                    self.kogas_target_file_path.set(self.config.get('KOGAS_TARGET_PATH', ""))
-                    self.kogas_template_file_path.set(self.config.get('KOGAS_TEMPLATE_PATH', ""))
-                    self.pt_target_file_path.set(self.config.get('PT_TARGET_PATH', ""))
-                    self.pt_template_file_path.set(self.config.get('PT_TEMPLATE_PATH', ""))
-                    self.mt_target_file_path.set(self.config.get('MT_TARGET_PATH', ''))
-                    self.mt_template_file_path.set(self.config.get('MT_TEMPLATE_PATH', ''))
+                    self.rt_target_file_path.set(resolve_relocated_cloud_path(self.config.get('RT_TARGET_PATH', "")))
+                    self.rt_template_file_path.set(resolve_relocated_cloud_path(self.config.get('RT_TEMPLATE_PATH', "")))
+                    self.kogas_target_file_path.set(resolve_relocated_cloud_path(self.config.get('KOGAS_TARGET_PATH', "")))
+                    self.kogas_template_file_path.set(resolve_relocated_cloud_path(self.config.get('KOGAS_TEMPLATE_PATH', "")))
+                    self.pt_target_file_path.set(resolve_relocated_cloud_path(self.config.get('PT_TARGET_PATH', "")))
+                    self.pt_template_file_path.set(resolve_relocated_cloud_path(self.config.get('PT_TEMPLATE_PATH', "")))
+                    self.mt_target_file_path.set(resolve_relocated_cloud_path(self.config.get('MT_TARGET_PATH', '')))
+                    self.mt_template_file_path.set(resolve_relocated_cloud_path(self.config.get('MT_TEMPLATE_PATH', '')))
                     self.mt_surface_temp.set(str(self.config.get('MT_SURFACE_TEMP', '')))
-                    self.paut_target_file_path.set(self.config.get('PAUT_TARGET_PATH', ""))
-                    self.paut_template_file_path.set(self.config.get('PAUT_TEMPLATE_PATH', ""))
+                    self.paut_target_file_path.set(resolve_relocated_cloud_path(self.config.get('PAUT_TARGET_PATH', "")))
+                    self.paut_template_file_path.set(resolve_relocated_cloud_path(self.config.get('PAUT_TEMPLATE_PATH', "")))
                 self.log("[SUCCESS] 사용자 저장 설정을 모두 불러왔습니다.")
                 
                 # Restore Window Geometry/State
@@ -1224,9 +1260,14 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                 self.config["PMI_FILTERS"] = filter_data
 
             # [NEW] 탭별 전용 행 설정 강제 저장
-            self.config["PMI_START_ROW"] = self.config.get("START_ROW", 19)
-            self.config["PMI_DATA_END_ROW"] = self.config.get("DATA_END_ROW", 47)
-            self.config["PMI_PRINT_END_ROW"] = self.config.get("PRINT_END_ROW", 47)
+            apply_pmi_standard_print_config(self.config)
+            if hasattr(self, 'setting_vars'):
+                for key, value in PMI_STANDARD_PRINT_CONFIG.items():
+                    if key in self.setting_vars:
+                        try:
+                            self.setting_vars[key].set(str(value))
+                        except Exception:
+                            pass
 
             # [NEW] Window State Capture
             if not getattr(self, 'is_embedded', False) and hasattr(self.root, 'geometry'):
@@ -3761,13 +3802,29 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
     def _browse_file(self, var, types):
         current = var.get()
         first_current = current.split('|')[0] if current else ""
-        init_dir = os.path.dirname(first_current) if first_current and os.path.exists(first_current) else BASE_DIR
+        mode_by_var = {
+            id(self.target_file_path): 'PMI',
+            id(self.rt_target_file_path): 'RT',
+            id(self.kogas_target_file_path): 'KOGAS',
+            id(self.pt_target_file_path): 'PT',
+            id(self.mt_target_file_path): 'MT',
+            id(self.paut_target_file_path): 'PAUT',
+        }
+        mode = mode_by_var.get(id(var), 'COMMON')
+        remembered = str(self.config.get(f'{mode}_LAST_OPEN_DIR', '')).strip()
+        current_dir = os.path.dirname(first_current) if first_current else ''
+        init_dir = next(
+            (folder for folder in (current_dir, remembered, BASE_DIR) if folder and os.path.isdir(folder)),
+            BASE_DIR,
+        )
         paths = filedialog.askopenfilenames(initialdir=init_dir, filetypes=types)
-        if paths: 
+        if paths:
             var.set("|".join(paths))
+            self.config[f'{mode}_LAST_OPEN_DIR'] = os.path.dirname(paths[0])
+            self.save_settings(silent=True)
             # Find which mode this belongs to and update info
-            for mode, m_var in [('PMI', self.target_file_path), ('RT', self.rt_target_file_path), 
-                               ('KOGAS', self.kogas_target_file_path), ('PT', self.pt_target_file_path), ('MT', self.mt_target_file_path), 
+            for mode, m_var in [('PMI', self.target_file_path), ('RT', self.rt_target_file_path),
+                               ('KOGAS', self.kogas_target_file_path), ('PT', self.pt_target_file_path), ('MT', self.mt_target_file_path),
                                ('PAUT', self.paut_target_file_path)]:
                 if var == m_var:
                     try: first_path = paths[0]
@@ -3915,6 +3972,16 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
                 "SM355: S:≤0.030%, Ceq:≤0.44%"
             ],
             "limits": {"Mn": (0.50, 1.60), "Si": (0.10, 0.55)}
+        },
+        "SM355A": {
+            "name": "SM355A",
+            "title": "KS D 3515 SM355A",
+            "elements": ["Mn", "-", "-", "-", "-"],
+            "specs": [
+                "SM355A: Mn:0.90 ~ 1.50%"
+            ],
+            # Central-branch XRF alloy-verification acceptance range (±10% tolerance applied by evaluator).
+            "limits": {"Mn": (0.90, 1.50)}
         },
         "SN355": {
             "name": "SN355",
@@ -4096,7 +4163,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         "INCONEL": "INCONEL 625", "INCONEL625": "INCONEL 625",
         "A992": "ASTM A992", "WBEAM": "ASTM A992", "HBEAM": "ASTM A992", "BEAM": "ASTM A992", "COLUMN": "ASTM A992", "GIRDER": "ASTM A992",
         "A572": "ASTM A572 Gr.50", "A572GR50": "ASTM A572 Gr.50", "GR50": "ASTM A572 Gr.50",
-        "SM355": "SM355 (SM490)", "SM490": "SM355 (SM490)", "SM355A": "SM355 (SM490)", "SM355B": "SM355 (SM490)",
+        "SM355": "SM355 (SM490)", "SM490": "SM355 (SM490)", "SM355B": "SM355 (SM490)",
         "SN355": "SN355", "SN490": "SN355", "SHN355": "SN355",
         "A36": "ASTM A36",
         "SS275": "SS275 (SS400)", "SS400": "SS275 (SS400)",
@@ -4127,7 +4194,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         # 용접봉 (WELD)
         "ER316L (용접봉)", "ER308L (용접봉)", "ER309L (이재질)", "ER2209", "ER70S-6", "ERNiCrMo-3",
         # 구조용강 (BEAM)
-        "ASTM A992", "ASTM A572 Gr.50", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"
+        "ASTM A992", "ASTM A572 Gr.50", "SM355A", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"
     ]
     PMI_SPEC1_OPTIONS = PMI_COMMON_SPEC_OPTIONS
     PMI_SPEC2_OPTIONS = PMI_COMMON_SPEC_OPTIONS
@@ -4169,7 +4236,7 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         },
         "BEAM/COLUMN": {
             "default_material": "ASTM A992",
-            "materials": ["ASTM A992", "ASTM A572 Gr.50", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"]
+            "materials": ["ASTM A992", "ASTM A572 Gr.50", "SM355A", "SM355 (SM490)", "SN355", "ASTM A36", "SS275 (SS400)"]
         }
     }
 
