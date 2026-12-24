@@ -1,5 +1,5 @@
 from copy import deepcopy
-from site_apps.central.src.services.billing_claim_history import claim_snapshot, split_claims
+from site_apps.central.src.services.billing_claim_history import claim_display, claim_snapshot, split_claims
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from datetime import datetime, timedelta
@@ -1411,20 +1411,49 @@ class NDTCalculatorTab(ttk.Frame):
     def show_claims(self):
         window = tk.Toplevel(self)
         window.title("회차별 청구 이력")
-        view = tk.Text(window, width=92, height=22, wrap="word")
-        view.pack(fill="both", expand=True)
+        window.geometry(f"{min(1320, window.winfo_screenwidth()-60)}x{min(740, window.winfo_screenheight()-100)}")
+        window.minsize(640, 380)
+        header = ttk.Frame(window, padding=10)
+        header.pack(fill="x")
+        ttk.Button(header, text="이전 회차 마감 백업 등록 (.ndt)",
+                   command=lambda: self.register_claim_backup(window)).pack(side="right")
+        ttk.Label(header, text=f"청구 완료   {len(self.claims)}개 회차 · {sum(map(len, self.claims.values()))}건",
+                  font=("맑은 고딕", 11, "bold")).pack(side="left")
+        table = ttk.Frame(window, padding=(10, 0, 10, 8))
+        table.pack(fill="both", expand=True)
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        columns = ("회차", "작업일", "업체", "위치", "구간", "라인번호", "공사구분", "검사", "규격", "근무", "수량", "단위")
+        view = ttk.Treeview(table, columns=columns, show="headings", selectmode="browse")
+        for name, width in zip(columns, (58, 100, 125, 74, 95, 236, 116, 64, 120, 60, 100, 50)):
+            view.heading(name, text=name)
+            view.column(name, width=width, minwidth=width, stretch=name == "라인번호",
+                        anchor="e" if name == "수량" else "w" if name in ("업체", "라인번호") else "center")
+        view.grid(row=0, column=0, sticky="nsew")
+        for orient, pos, sticky in (("vertical", (0, 1), "ns"), ("horizontal", (1, 0), "ew")):
+            bar = ttk.Scrollbar(table, orient=orient, command=view.yview if orient == "vertical" else view.xview)
+            bar.grid(row=pos[0], column=pos[1], sticky=sticky)
+            if orient == "vertical":
+                view.configure(yscrollcommand=bar.set)
+            else:
+                view.configure(xscrollcommand=bar.set)
+        view.tag_configure("stripe", background="#eef5fc")
         for number, items in sorted(self.claims.items(), key=lambda pair: int(pair[0])):
-            view.insert("end", f"제{number}회 청구 완료 · {len(items)}건\n")
-            for item in items:
-                view.insert("end", "  ".join(filter(None, item["key"])) + f"  {item['qty']}\n")
-        if getattr(self, "_log_conflicts", []):
-            view.insert("end", "\n감독일보 예상액 제외 내역\n" + "\n".join(self._log_conflicts))
-        conflicts = split_claims(self.records, self.claims)[1]
-        if conflicts:
-            view.insert("end", "\n현재 목록 중복 의심\n" + "\n".join(conflicts))
-        view.configure(state="disabled")
-        ttk.Button(window, text="이전 회차 마감 백업 등록 (.ndt)",
-                   command=lambda: self.register_claim_backup(window)).pack(pady=6)
+            for index, item in enumerate(sorted(items, key=lambda entry: entry["key"][0])):
+                view.insert("", "end", values=(f"제{number}회", *claim_display(item)),
+                            tags=("stripe",) if index % 2 else ())
+        for title, conflicts in (("감독일보 예상액 제외", getattr(self, "_log_conflicts", [])),
+                                 ("현재 목록 중복 의심", split_claims(self.records, self.claims)[1])):
+            if conflicts:
+                box = ttk.LabelFrame(window, text=f"{title} · {len(conflicts)}건")
+                box.pack(fill="x", padx=10, pady=4)
+                lines = tk.Text(box, height=4, wrap="word")
+                scroll = ttk.Scrollbar(box, command=lines.yview)
+                scroll.pack(side="right", fill="y")
+                lines.configure(yscrollcommand=scroll.set)
+                lines.pack(fill="x")
+                lines.insert("end", "\n".join(conflicts))
+                lines.configure(state="disabled")
 
     def register_claim_backup(self, window):
         path = filedialog.askopenfilename(parent=window, filetypes=[("NDT", "*.ndt")])
