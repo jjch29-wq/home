@@ -12,6 +12,12 @@ import re
 from tkcalendar import DateEntry
 import traceback
 
+
+def get_contract_labor_location(location, method):
+    if location in ("열수송관", "핫태핑") or (method in ("MT", "PT") and location.startswith("PAD")):
+        return "열배관"
+    return location
+
 def ensure_dashboard_panes_visible(dashboard):
     """Repair collapsed panes after a hidden notebook page becomes visible."""
     if not dashboard.winfo_ismapped():
@@ -388,7 +394,10 @@ def setup_daily_usage_tab_impl(self):
     row0 = ttk.Frame(self.ndt_calc_frame)
     row0.pack(fill='x', pady=2)
     ttk.Label(row0, text="구분:").pack(side='left')
-    ttk.Combobox(row0, textvariable=self.ndt_loc_type_var, values=["열수송관", "핫태핑", "PAD", "PAD(C심)", "PAD(L심)", "PAD(CAP)"], width=18, state="readonly").pack(side='left', padx=2)
+    base_locations = ("열수송관", "핫태핑")
+    pad_locations = ("PAD", "PAD(C심)", "PAD(L심)", "PAD(CAP)")
+    location_box = ttk.Combobox(row0, textvariable=self.ndt_loc_type_var, values=base_locations, width=18, state="readonly")
+    location_box.pack(side='left', padx=2)
     ttk.Label(row0, text="  작업형태:").pack(side='left', padx=(5,0))
     for t in ["일반", "야간", "휴일"]:
         ttk.Radiobutton(row0, text=t, value=t, variable=self.ndt_work_time_var).pack(side='left', padx=2)
@@ -506,7 +515,7 @@ def setup_daily_usage_tab_impl(self):
         else:
             hot_row.pack_forget()
             hot_parts.pack_forget()
-        if loc.startswith('PAD'):
+        if loc.startswith('PAD') and self.cb_daily_test_method.get().strip() in ('MT', 'PT'):
             _sync_pad_from_work_log()
     self.ndt_loc_type_var.trace_add('write', update_hot_panel)
     self.hot_tap_stage_var.trace_add('write', update_hot_panel)
@@ -579,7 +588,7 @@ def setup_daily_usage_tab_impl(self):
                 
                 size_lookup = getattr(self, 'SIZE_LENGTH', {})
                 is_hot = self.ndt_loc_type_var.get() == '핫태핑'
-                is_pad = str(self.ndt_loc_type_var.get()).startswith('PAD')
+                is_pad = ndt_type in ('MT', 'PT') and str(self.ndt_loc_type_var.get()).startswith('PAD')
 
                 if is_pad:
                     pad_len, pad_j = _sync_pad_from_work_log(silent=True)
@@ -589,10 +598,7 @@ def setup_daily_usage_tab_impl(self):
                         try:
                             calculated_qty = float(self.ndt_ori_qty_var.get().replace(',', ''))
                         except (ValueError, TypeError):
-                            from site_apps.central.src.services.inspection_quantity import quantity_per_joint
-                            length = quantity_per_joint(ndt_type, pipe_val, size_lookup) or 0.0
-                            ori_joints = float(self.ndt_ori_joint_var.get() or 1)
-                            calculated_qty = ori_joints * length
+                            raise ValueError("PAD 검사 수량을 숫자로 입력하세요 (MT/PT는 m 단위).")
                     self.ent_daily_test_amount.delete(0, tk.END)
                     self.ent_daily_test_amount.insert(0, f"{calculated_qty:.4f}")
                 elif is_hot:
@@ -687,7 +693,7 @@ def setup_daily_usage_tab_impl(self):
             loc_type_val = self.ndt_loc_type_var.get().strip()
             # 화면 명칭은 계약 명칭인 '열수송관'으로 표시하되,
             # 기존 단가 설정 파일의 '열배관' 키와 호환한다.
-            contract_loc = {"열수송관": "열배관", "핫태핑": "열배관", "PAD": "열배관"}.get(loc_type_val, loc_type_val)
+            contract_loc = get_contract_labor_location(loc_type_val, ndt_type)
             
             if contract_loc in LABOR_COST:
                 labor_rates = LABOR_COST[contract_loc].get(work_time, {})
@@ -793,6 +799,10 @@ def setup_daily_usage_tab_impl(self):
     
     def on_method_change_auto_unit_logic(e):
         method = self.cb_daily_test_method.get().strip()
+        location_box.configure(values=base_locations + pad_locations if method in ('MT', 'PT') else base_locations)
+        leaving_pad = method not in ('MT', 'PT') and self.ndt_loc_type_var.get().startswith('PAD')
+        if leaving_pad:
+            self.ndt_loc_type_var.set('열수송관')
         # Refresh choices only: restored records and current input are never erased.
         if isinstance(self.cb_daily_material, ttk.Combobox):
             try:
@@ -867,6 +877,11 @@ def setup_daily_usage_tab_impl(self):
             self.rtk_grid.grid_remove() # [NEW] Hide RTK
             try: self.empty_guide_frame.grid_remove() 
             except: pass 
+        if leaving_pad and method == 'PAUT':
+            self.ent_daily_test_amount.delete(0, tk.END)
+            self.ent_daily_unit_price.delete(0, tk.END)
+            self.ndt_ori_qty_var.set('')
+            on_batch_pipe_change()
     self.cb_daily_test_method.bind('<<ComboboxSelected>>', on_method_change_auto_unit_logic, add='+')
     self.cb_daily_test_method.bind('<KeyRelease>', on_method_change_auto_unit_logic, add='+')
     

@@ -16,6 +16,16 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+
+def transaction_chemical_quantities(name, material, quantity):
+    if str(name).replace(' ', '') != 'MT약품':
+        return None, {}
+    model = str(material.get('모델명', '')).strip()
+    if model not in ('백색페인트', '흑색자분'):
+        return None, {}
+    return model, {f'NDT_{key}': quantity if key == model else 0
+                   for key in ('백색페인트', '흑색자분')}
+
 class InoutViewMixin:
     """입출고 탭 UI 배치, 자재 등록, 입출고 내역 추가/수정/삭제 관리 Mixin"""
     def setup_inout_tab(self):
@@ -1282,7 +1292,9 @@ class InoutViewMixin:
                     if "(자동 차감)" in note:
                         continue # Skip ALL auto-generated TRANS records as they are aggregated in the DAILY record
 
+                    _, chemical_values = transaction_chemical_quantities(mat_name, mat_info, row.get('Quantity', 0))
                     unified_rows.append({
+                        **chemical_values,
                         'Date': row['Date'],
                         'Site': row.get('Site', ''),
                         'Type': row.get('Type', 'OUT'),

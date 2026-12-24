@@ -163,7 +163,8 @@ class RtQuantitiesTests(unittest.TestCase):
                      'tk': SimpleNamespace(END='end'), 'messagebox': Mock()}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), '<actual auto totals>', 'exec'), namespace)
         app = SimpleNamespace(_validate_rt_rows=lambda: True, _validate_hot_rows=lambda: True,
-                _refresh_hot_summary=Mock(), date_entry=Field('2026-10-19'), load_history=lambda: {},
+                _refresh_hot_summary=Mock(), _refresh_ndt_visible_columns=Mock(),
+                date_entry=Field('2026-10-19'), load_history=lambda: {},
                 equip_entries={}, save_current_history=Mock())
         app.ndt_grid_entries = [dict(widgets(), 관경=Field('100A'), 근무구분=Field(''))]
         keys = []

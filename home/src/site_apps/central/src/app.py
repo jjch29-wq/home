@@ -721,6 +721,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 method = self.cb_daily_test_method.get().strip().upper()
                 
                 if method not in ('PAUT', 'PT', 'MT', 'RT'): return
+                # PAD 수량은 작업일보 또는 직접 입력한 실측 길이를 유지한다.
+                if method in ('MT', 'PT') and self.ndt_loc_type_var.get().startswith('PAD'):
+                    return
                 
                 pipe_val = getattr(self, 'ndt_report_pipe_var').get().strip().upper()
                 
