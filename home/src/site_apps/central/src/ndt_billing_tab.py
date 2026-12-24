@@ -115,6 +115,23 @@ MATERIAL_COST = CONFIG["MATERIAL_COST"]
 LABOR_COST = CONFIG["LABOR_COST"]
 CONTRACT_QTY = CONFIG.get("CONTRACT_QTY", DEFAULT_CONFIG["CONTRACT_QTY"])
 
+def matches_previous_claim(records, contracts):
+    """Flag identical cumulative quantities and amounts for review, never discard by amount alone."""
+    if not records or not contracts:
+        return False
+    grouped = grouped_billing_totals(records, contracts)
+    if not grouped or not grouped.keys() <= contracts.keys():
+        return False
+    for key, fields in contracts.items():
+        row = grouped.get(key, {})
+        previous_qty = float(str(fields["p_qty"].get()).replace(",", "") or 0)
+        previous_amount = int(str(fields["prev"].get()).replace(",", "") or 0)
+        if (round(row.get("qty", 0), 4) != round(previous_qty, 4)
+                or row.get("amount", 0) != previous_amount):
+            return False
+    return any(row["qty"] > 0 for row in grouped.values())
+
+
 class NDTCalculatorTab(ttk.Frame):
     def __init__(self, parent, main_app=None):
         super().__init__(parent)
@@ -518,6 +535,7 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Label(round_frame, text="회", font=("Arial", 11, "bold")).pack(side=tk.LEFT)
 
         ttk.Button(round_frame, text="📦 다음 회차로 이월 (전회 누적 & 금회 초기화)", command=self.carry_over_round, style="Warning.TButton").pack(side=tk.RIGHT)
+        self.duplicate_button = ttk.Button(round_frame, text="전회 중복 확인", command=self.review_previous_claim)
         ttk.Button(round_frame, text="📂 이전 백업 불러오기 (.ndt)", command=self.load_project, style="Info.TButton").pack(side=tk.RIGHT, padx=10)
 
         content_frame = ttk.Frame(billing_container)
@@ -606,6 +624,10 @@ class NDTCalculatorTab(ttk.Frame):
                     *(item["curr"] for item in self.exp_vars.values())):
             var.trace_add("write", self._display_progress)
         tab_billing.bind("<Map>", self._refresh_progress, add="+")
+        for values in self.contract_vars.values():
+            for field in ("p_qty", "prev"):
+                values[field].trace_add("write", self._schedule_progress_review)
+        self.round_var.trace_add("write", self._schedule_progress_review)
         self._refresh_progress()
 
         exp_frame = ttk.LabelFrame(content_frame, text="기타 경비 및 실비 정산 (월간)", padding=10)
@@ -1400,11 +1422,23 @@ class NDTCalculatorTab(ttk.Frame):
                 raise ValueError("작업일보 이력 형식이 올바르지 않습니다.")
         return applied_inspection_supply(build_company_summaries(records, history, self.contract_vars))
 
+    def _schedule_progress_review(self, *_):
+        if not getattr(self, '_review_pending', False):
+            self._review_pending = True
+            self.after_idle(self._refresh_progress)
+
     def _refresh_progress(self, event=None):
+        self._review_pending = False
+        self._possible_duplicate = False
         try:
+            self._possible_duplicate = self.round_var.get() > 1 and matches_previous_claim(self.records, self.contract_vars)
             self._inspection_amount = self._inspection_supply(self.records)
-        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError):
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError, tk.TclError):
             self._inspection_amount = None
+        if self._possible_duplicate:
+            self.duplicate_button.pack(side=tk.RIGHT, padx=4)
+        else:
+            self.duplicate_button.pack_forget()
         self._display_progress()
 
     def _display_progress(self, *_):
@@ -1425,6 +1459,11 @@ class NDTCalculatorTab(ttk.Frame):
             self.progress_balance.configure(text="")
             return
         forecast = previous + self._inspection_amount + expenses
+        if self._possible_duplicate:
+            self.progress_rates.configure(text=f"전회 확정 {previous / contract:.2%}   금회 중복 확인 필요", foreground="#b42318")
+            self.progress_bar.configure(value=max(0, min(100, previous / contract * 100)))
+            self.progress_balance.configure(text=f"전회 기준 잔액\n{contract - previous:,}원", foreground="#1458a0")
+            return
         remaining = contract - forecast
         rate = forecast / contract
         color = "#b42318" if remaining < 0 else "#1458a0"
@@ -1556,6 +1595,21 @@ class NDTCalculatorTab(ttk.Frame):
         self.update_qty_summary()
         self.save_billing_records()
             
+    def review_previous_claim(self):
+        self._refresh_progress()
+        if not self._possible_duplicate:
+            return
+        dates = sorted(str(row.get("date", "")) for row in self.records)
+        if not messagebox.askyesno(
+                "전회 중복 확인",
+                f"{dates[0]} ~ {dates[-1]} 총 {len(self.records)}건의 항목별 수량과 금액이 전회 누계와 같습니다.\n"
+                "모두 이미 청구한 기록이라면 백업 후 금회 목록 전체를 비우시겠습니까?\n"
+                "회차, 전회 누계, 경비와 원본 작업일보는 유지됩니다.",
+                default=messagebox.NO):
+            return
+        if self._backup_before_reset():
+            self.clear_records()
+
     def carry_over_round(self):
         selected_items = self.tree.selection()
         selected_indices = []
@@ -1578,10 +1632,16 @@ class NDTCalculatorTab(ttk.Frame):
 
         expense_keys = ("equip", "safety", "travel", "print", "liability")
         try:
+            if self.round_var.get() > 1 and matches_previous_claim(target_records, self.contract_vars):
+                messagebox.showwarning("이월 중단", "전회 누계와 수량·금액이 같습니다. 전회 중복 여부를 확인하세요.")
+                return
             inspection_supply = self._inspection_supply(target_records)
             grouped = grouped_billing_totals(target_records, self.contract_vars)
             expenses = sum(self.exp_vars[k]["curr"].get() for k in expense_keys)
             current_supply = inspection_supply + expenses
+            if not target_records and not expenses:
+                messagebox.showwarning("이월 중단", "이월할 금회 기록과 경비가 없습니다.")
+                return
         except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as error:
             messagebox.showerror("이월 취소", f"확정 공급가액을 계산할 수 없어 이월을 중단합니다.\n{error}")
             return
@@ -1595,7 +1655,11 @@ class NDTCalculatorTab(ttk.Frame):
         if not messagebox.askyesno("다음 회차로 이월", msg):
             return
             
-        # 강제 백업 로직 추가
+        if not self._backup_before_reset():
+            return
+        self._apply_round_transfer(grouped, expense_keys, current_supply, selected_items, selected_indices)
+
+    def _backup_before_reset(self):
         current_round = self.round_var.get()
         default_backup_name = f"제{current_round}회_마감기록_{datetime.now().strftime('%Y%m%d_%H%M')}.ndt"
         filepath = filedialog.asksaveasfilename(defaultextension=".ndt", initialfile=default_backup_name, filetypes=[("NDT Project", "*.ndt")], title="[안전장치] 이월 전 현재 상태 백업 저장")
@@ -1641,6 +1705,9 @@ class NDTCalculatorTab(ttk.Frame):
             messagebox.showerror("저장 오류", f"저장 중 오류가 발생하여 이월을 중단합니다: {e}")
             return
             
+        return True
+
+    def _apply_round_transfer(self, grouped, expense_keys, current_supply, selected_items, selected_indices):
         previous_state = self._capture_billing_state()
         for cat, v in self.contract_vars.items():
             p_qty = self.get_float(v["p_qty"])
