@@ -2192,7 +2192,8 @@ class DailyWorkLogTab(ttk.Frame):
             return
         self._compact_ndt_rows({i for i, _ in targets})
         self._refresh_hot_summary()
-        self._refresh_ndt_visible_columns()
+        if hasattr(self, '_refresh_ndt_visible_columns'):
+            self._refresh_ndt_visible_columns()
         self._clear_ndt_selection()
         messagebox.showinfo('행 삭제', '선택한 행을 삭제하고 나머지 행을 위로 정리했습니다. 상단 저장 버튼을 눌러 주세요.')
 
@@ -2247,7 +2248,8 @@ class DailyWorkLogTab(ttk.Frame):
         self._select_ndt_row(self.ndt_grid_entries[start])
         self._refresh_ndt_selection_text()
         self._refresh_hot_summary()
-        self._refresh_ndt_visible_columns()
+        if hasattr(self, '_refresh_ndt_visible_columns'):
+            self._refresh_ndt_visible_columns()
         self._focus_ndt_cell(start, 'Joint No.')
         messagebox.showinfo(
             '선택 행 붙여넣기',
@@ -2613,7 +2615,8 @@ class DailyWorkLogTab(ttk.Frame):
                 row[key].delete(0, tk.END)
             row[method].insert(0, f'{length:.4f}')
         self._refresh_hot_summary()
-        self._refresh_ndt_visible_columns()
+        if hasattr(self, '_refresh_ndt_visible_columns'):
+            self._refresh_ndt_visible_columns()
         return True
 
     def _select_ndt_row(self, row_entries):
@@ -3670,7 +3673,8 @@ class DailyWorkLogTab(ttk.Frame):
                 except ValueError:
                     pass  # Keep the saved inputs available for correction before saving.
         self._refresh_hot_summary()
-        self._refresh_ndt_visible_columns()
+        if hasattr(self, '_refresh_ndt_visible_columns'):
+            self._refresh_ndt_visible_columns()
 
         # [NEW] Recalculate Subtotals for Qty to heal missing '금일작업' fields in UI
         def format_val(ckey, v):
@@ -3738,7 +3742,8 @@ class DailyWorkLogTab(ttk.Frame):
         if not self._validate_hot_rows():
             return
         self._refresh_hot_summary()
-        self._refresh_ndt_visible_columns()
+        if hasattr(self, '_refresh_ndt_visible_columns'):
+            self._refresh_ndt_visible_columns()
         current_date = self.date_entry.get()
         history = corrected_rt_history(self.load_history())
         
