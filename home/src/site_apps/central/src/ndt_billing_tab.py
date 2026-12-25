@@ -1,4 +1,5 @@
 from copy import deepcopy
+from site_apps.central.src.services.billing_storage import update_config
 from site_apps.central.src.services.billing_claim_history import claim_display, claim_snapshot, split_claims
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -78,8 +79,7 @@ DEFAULT_CONFIG = {
 
 def load_config():
     if not os.path.exists(CONFIG_FILE):
-        save_config(deepcopy(DEFAULT_CONFIG))
-        return deepcopy(DEFAULT_CONFIG)
+        update_config(CONFIG_FILE, deepcopy(DEFAULT_CONFIG), initialize=True)
     try:
         with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
             config = json.load(f)
@@ -101,12 +101,8 @@ def load_config():
     except (OSError, ValueError) as error:
         raise RuntimeError(f'기성 설정을 읽지 못했습니다. 원본 파일을 확인해주세요: {error}') from error
 
-def save_config(config):
-    temp_path = CONFIG_FILE + '.tmp'
-    with open(temp_path, 'w', encoding='utf-8') as f:
-        json.dump(config, f, ensure_ascii=False, indent=4)
-        f.flush()
-    replace_runtime_file(temp_path, CONFIG_FILE)
+def save_config(config, *, expected=None):
+    return update_config(CONFIG_FILE, config, expected=expected)
 
 # 글로벌 변수
 CONFIG = load_config()
@@ -148,6 +144,7 @@ class NDTCalculatorTab(ttk.Frame):
         self.create_widgets()
         # self.protocol("WM_DELETE_WINDOW", self.on_closing)
         self._restore_billing_state(CONFIG.get('BILLING_STATE', {}))
+        self._billing_base = deepcopy(CONFIG)
         self.load_billing_records()
         
     def load_billing_records(self):
@@ -293,14 +290,66 @@ class NDTCalculatorTab(ttk.Frame):
         candidate['BILLING_RECORDS'] = deepcopy(self.records)
         candidate['BILLING_STATE'] = self._capture_billing_state()
         try:
-            save_config(candidate)
+            changes = {key: candidate[key] for key in ('BILLING_RECORDS', 'BILLING_STATE')}
+            saved = save_config(changes, expected=self._billing_base)
+            candidate['BILLING_REVISION'] = saved['BILLING_REVISION']
+            self._billing_base = deepcopy(candidate)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._preserve_unsaved_billing(error)
+            return False
         except Exception as error:
-            self.load_billing_records()
-            messagebox.showerror('기성 저장 실패', f'원본 저장에 실패하여 기록을 복원했습니다.\n{error}')
+            self._preserve_unsaved_billing(error)
             return False
         CONFIG.clear()
         CONFIG.update(candidate)
         return True
+
+    def _preserve_unsaved_billing(self, error):
+        import tempfile
+        from pathlib import Path
+        self._pending_billing = (deepcopy(self.records), self._capture_billing_state(), self._billing_base)
+        try:
+            root = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "PMI" / "central" / "기성복구"
+            root.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=root, prefix=f"제{self.round_var.get()}회_미저장_{datetime.now():%Y%m%d_%H%M%S}_",
+                                             suffix=".ndt", delete=False, mode="w", encoding="utf-8") as file:
+                json.dump(self._project_snapshot(), file, ensure_ascii=False, indent=2)
+                file.flush()
+                os.fsync(file.fileno())
+            notice = f"이 PC에 미저장본을 보관했습니다.\n{file.name}"
+        except Exception as exc:
+            notice = f"복구 파일 저장 실패: {exc}\n창을 닫지 말고 '미저장본 복원'을 사용하세요."
+        self.load_billing_records()
+        messagebox.showwarning("기성 저장 보류", f"{error}\n\n{notice}\n"
+                               "동기화 후 '최신 이력 읽기'로 확인하고 필요한 작업만 다시 반영하세요.", parent=self)
+
+    def _reload_shared_billing(self):
+        if not messagebox.askyesno("최신 이력 읽기", "화면의 입력을 공유 자료로 교체할까요? 작성 중인 내용은 먼저 작업 저장하세요.",
+                                   default=messagebox.NO, parent=self):
+            return
+        try:
+            if not os.path.isfile(CONFIG_FILE):
+                raise OSError("기성 공유 설정을 찾을 수 없습니다. 동기화 후 다시 확인하세요.")
+            latest = load_config()
+            self._restore_billing_state(latest.get('BILLING_STATE', {'round': 1}))
+            CONFIG.clear()
+            CONFIG.update(latest)
+            self._billing_base = deepcopy(latest)
+            self.load_billing_records()
+            self.update_qty_summary()
+        except Exception as exc:
+            messagebox.showerror("최신 이력 읽기 실패", str(exc), parent=self)
+
+    def _recover_pending(self):
+        if not hasattr(self, '_pending_billing'):
+            messagebox.showinfo("미저장본", "현재 창에 보류된 작업이 없습니다.", parent=self)
+            return
+        if messagebox.askyesno("미저장본 복원", "저장 보류 당시 내용을 화면에만 복원할까요?\n최신 이력을 확인한 뒤 필요한 작업만 반영하세요.",
+                               parent=self, default=messagebox.NO):
+            self.records, state, self._billing_base = deepcopy(self._pending_billing)
+            self._restore_billing_state(state)
+            self.filter_billing_tree()
+            self.update_qty_summary()
 
     def save_ui_state(self):
         try:
@@ -318,7 +367,7 @@ class NDTCalculatorTab(ttk.Frame):
                 except:
                     pass
                 
-            save_config(CONFIG)
+            save_config({k: CONFIG[k] for k in ("TREE_WIDTHS", "SASH_POS") if k in CONFIG})
         except:
             pass
         
@@ -546,6 +595,8 @@ class NDTCalculatorTab(ttk.Frame):
 
         ttk.Button(round_frame, text="📦 다음 회차로 이월 (전회 누적 & 금회 초기화)", command=self.carry_over_round, style="Warning.TButton").pack(side=tk.RIGHT)
         self.duplicate_button = ttk.Button(round_frame, text="전회 중복 확인", command=self.review_previous_claim)
+        ttk.Button(round_frame, text="최신 이력 읽기", command=self._reload_shared_billing).pack(side=tk.RIGHT)
+        ttk.Button(round_frame, text="미저장본 복원", command=self._recover_pending).pack(side=tk.RIGHT, padx=4)
         ttk.Button(round_frame, text="청구 이력", command=self.show_claims).pack(side=tk.RIGHT, padx=4)
         ttk.Button(round_frame, text="📂 이전 백업 불러오기 (.ndt)", command=self.load_project, style="Info.TButton").pack(side=tk.RIGHT, padx=10)
 
@@ -1101,7 +1152,7 @@ class NDTCalculatorTab(ttk.Frame):
                     if w:
                         widths[c] = int(w)
                 CONFIG["TREE_WIDTHS"] = widths
-                save_config(CONFIG)
+                save_config({"TREE_WIDTHS": widths})
             except Exception:
                 pass
         self.tree.bind('<ButtonRelease-1>', save_billing_tree_widths, add='+')
@@ -1158,7 +1209,7 @@ class NDTCalculatorTab(ttk.Frame):
             try:
                 sash_x, _ = self.work_pane.sash_coord(0)
                 CONFIG["SASH_POS"] = int(sash_x)
-                save_config(CONFIG)
+                save_config({"SASH_POS": int(sash_x)})
                 print(f"[DEBUG] save_sash_on_release SUCCESS! Saved at {sash_x}")
             except Exception as e:
                 print(f"[DEBUG] save_sash_on_release ERROR: {e}")
@@ -1545,20 +1596,18 @@ class NDTCalculatorTab(ttk.Frame):
         self._refresh_progress()
         if self._log_supply is None:
             return
-        try:
-            candidate = load_config()
-        except (OSError, RuntimeError) as exc:
-            messagebox.showerror("시작일 저장 실패", str(exc))
-            return
+        candidate = deepcopy(self._billing_base)
         state = candidate.setdefault("BILLING_STATE", {})
         if state.get("round", 1) != self.round_var.get():
             messagebox.showwarning("저장 보류", "저장된 기성 회차를 먼저 확인하세요.")
             return
         state["forecast_start"] = self.forecast_start.get().strip()
         try:
-            save_config(candidate)
-        except OSError as exc:
-            messagebox.showerror("시작일 저장 실패", str(exc))
+            saved = save_config({"BILLING_STATE": state}, expected=self._billing_base)
+            self._billing_base = deepcopy(saved)
+            CONFIG["BILLING_REVISION"] = saved["BILLING_REVISION"]
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("시작일 저장 실패", f"{exc}\n입력한 시작일은 화면에 유지됩니다. 최신 이력을 확인하세요.")
             return
         CONFIG["BILLING_STATE"] = state
         messagebox.showinfo("시작일 저장", "감독일보 예상 기성 시작일을 저장했습니다.")
@@ -1940,11 +1989,7 @@ class NDTCalculatorTab(ttk.Frame):
             return
         messagebox.showinfo("이월 완료", f"제 {self.round_var.get()} 회차 기성으로 이월되었습니다.")
             
-    def save_project(self):
-        try:
-            filepath = filedialog.asksaveasfilename(defaultextension=".ndt", filetypes=[("NDT Project", "*.ndt")], title="작업 저장하기")
-            if not filepath: return
-            
+    def _project_snapshot(self):
             data = {
                 "round": self.round_var.get(),
                 "forecast_start": self.forecast_start.get(),
@@ -1977,6 +2022,13 @@ class NDTCalculatorTab(ttk.Frame):
                 }
             }
             data["total_amt"] = {"contract": self.get_int(self.total_contract_var), "prev": self.get_int(self.total_prev_var)}
+            return data
+
+    def save_project(self):
+        try:
+            filepath = filedialog.asksaveasfilename(defaultextension=".ndt", filetypes=[("NDT Project", "*.ndt")], title="작업 저장하기")
+            if not filepath: return
+            data = self._project_snapshot()
             with open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
             messagebox.showinfo("저장 완료", "작업이 성공적으로 저장되었습니다.")
@@ -1984,10 +2036,6 @@ class NDTCalculatorTab(ttk.Frame):
             messagebox.showerror("오류", f"저장 중 오류가 발생했습니다: {e}")
 
     def auto_load_contract_qty(self):
-        global CONFIG, MATERIAL_COST, LABOR_COST
-        CONFIG = load_config()
-        MATERIAL_COST = CONFIG["MATERIAL_COST"]
-        LABOR_COST = CONFIG["LABOR_COST"]
         # 강제로 소스코드의 완벽한 마스터 물량(DEFAULT_CONFIG)을 불러오도록 수정
         contract_qtys = DEFAULT_CONFIG.get("CONTRACT_QTY", {})
         
@@ -2209,7 +2257,11 @@ class NDTCalculatorTab(ttk.Frame):
                     LABOR_COST[w_time][t] = var.get()
             CONFIG["MATERIAL_COST"] = MATERIAL_COST
             CONFIG["LABOR_COST"] = LABOR_COST
-            save_config(CONFIG)
+            try:
+                save_config({"MATERIAL_COST": MATERIAL_COST, "LABOR_COST": LABOR_COST})
+            except (OSError, RuntimeError, ValueError) as exc:
+                messagebox.showerror("단가 저장 실패", str(exc), parent=top)
+                return
             messagebox.showinfo("저장 완료", "새로운 단가가 저장되었습니다.")
             top.destroy()
             
@@ -2328,6 +2380,8 @@ class NDTCalculatorTab(ttk.Frame):
                 settings_win.destroy()
             except ValueError:
                 messagebox.showerror("오류", "모든 단가는 숫자 형식이어야 합니다.", parent=settings_win)
+            except (OSError, RuntimeError) as exc:
+                messagebox.showerror("단가 저장 실패", str(exc), parent=settings_win)
                 
         ttk.Button(settings_win, text="저장 및 닫기", command=save_and_close).pack(pady=10)
 
