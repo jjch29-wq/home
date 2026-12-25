@@ -1125,6 +1125,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
     def save_data(self, *args, **kwargs):
         from site_apps.central.src.services.data_loader import save_data_impl
         result = save_data_impl(self, *args, **kwargs)
+        if result and getattr(self, '_inventory_version', None):
+            from site_apps.central.src.services.work_handoff import save_origin
+            save_origin(*self._inventory_version)
         self._inventory_save_status = (
             f"완료 {time.strftime('%Y-%m-%d %H:%M:%S')}" if result else "실패 (재고 원본 저장 미완료)"
         )
@@ -1142,7 +1145,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self._inventory_path_status.set(path)
         sync = getattr(self, "_last_sync_success_at", "") or "기록 없음"
         save = getattr(self, "_inventory_save_status", "이번 실행에서 저장 기록 없음")
-        self._operating_data_status.set(f"마지막 동기화 성공  {sync}    |    재고 저장  {save}")
+        self._operating_data_status.set(f"모바일 동기화 성공  {sync}    |    재고 저장  {save}")
+        if hasattr(self, '_handoff_status'):
+            from site_apps.central.src.services.work_handoff import describe
+            self._handoff_status.set(describe(self))
             
     def get_base_salaries(self, *args, **kwargs):
         from site_apps.central.src.models.worker_model import get_base_salaries_impl
@@ -1208,11 +1214,15 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         status.pack(side='bottom', fill='x')
         self._inventory_path_status = tk.StringVar(master=status)
         self._operating_data_status = tk.StringVar(master=status)
+        self._handoff_status = tk.StringVar(master=status)
         path_row = ttk.Frame(status)
         path_row.pack(fill='x')
         ttk.Label(path_row, text="재고 경로").pack(side='left', padx=(0, 8))
         ttk.Entry(path_row, textvariable=self._inventory_path_status, state='readonly').pack(side='left', fill='x', expand=True)
         ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
+        handoff = ttk.Label(status, textvariable=self._handoff_status, justify='left')
+        handoff.pack(fill='x')
+        status.bind('<Configure>', lambda e: handoff.configure(wraplength=max(240, e.width - 24)))
         self.refresh_operating_data_status()
 
         # Notebook for Tabs
