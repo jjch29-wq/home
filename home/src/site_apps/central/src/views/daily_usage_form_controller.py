@@ -931,8 +931,11 @@ def clear_daily_usage_form_all_impl(self, keep_date=False, keep_workers=False):
             group.ent_ot.delete(0, tk.END)
 
 
-def add_daily_usage_entry_impl(self):
+def add_daily_usage_entry_impl(self, action='review'):
     if hasattr(self, 'inspection_batch') and self.inspection_batch.plans:
+        if action == 'edit':
+            messagebox.showwarning('목록 확인', '작업 목록을 저장하거나 비운 뒤 기존 기록을 수정하세요.')
+            return
         self.inspection_batch.save()
         return
     if self.ndt_loc_type_var.get() == '핫태핑':
@@ -1027,7 +1030,10 @@ def add_daily_usage_entry_impl(self):
         # Prepare first; replacement and persistence share one rollback boundary.
         from site_apps.central.src.views.daily_record_save import save_prepared
         plan = self._add_single_usage_record_logic(mat_id, date_val, site, prepare_only=True)
-        saved_count = save_prepared(self, plan)
+        saved_count = save_prepared(self, plan, action)
+        if not saved_count:
+            self._recover_combobox_interaction()
+            return
         if saved_count > 0:
             # [SMART VISIBILITY] Adjust filters to ensure the NEW record is visible
             try:

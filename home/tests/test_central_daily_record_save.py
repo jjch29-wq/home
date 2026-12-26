@@ -24,25 +24,25 @@ class DailyRecordSaveTests(unittest.TestCase):
         remember_source(self.app, 0)
 
     def test_quantity_change_overwrites_only_loaded_record(self):
-        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel',return_value=True):
+        with patch('site_apps.central.src.views.daily_record_save.choose_job',return_value=('edit', 0)):
             self.assertEqual(save_prepared(self.app,self.plan),1)
         self.assertEqual(list(self.app.daily_usage_df['Usage']),[20,15])
         self.app.save_data.assert_called_once_with(require_primary=True)
 
     def test_choose_append_preserves_both_originals(self):
-        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel',return_value=False):
+        with patch('site_apps.central.src.views.daily_record_save.choose_job',return_value=('add', None)):
             save_prepared(self.app,self.plan)
         self.assertEqual(list(self.app.daily_usage_df['Usage']),[10,20,15])
 
     def test_cancel_does_not_mutate(self):
-        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel',return_value=None):
+        with patch('site_apps.central.src.views.daily_record_save.choose_job',return_value=None):
             self.assertEqual(save_prepared(self.app,self.plan),0)
         self.assertEqual(list(self.app.daily_usage_df['Usage']),[10,20])
         self.app.save_data.assert_not_called()
 
     def test_failed_overwrite_restores_original_and_source_for_retry(self):
         self.app.save_data.return_value = False
-        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel',return_value=True):
+        with patch('site_apps.central.src.views.daily_record_save.choose_job',return_value=('edit', 0)):
             with self.assertRaises(RuntimeError): save_prepared(self.app,self.plan)
         self.assertEqual(list(self.app.daily_usage_df['Usage']),[10,20])
         self.assertIsNotNone(self.app._daily_edit_source)
@@ -55,7 +55,7 @@ class DailyRecordSaveTests(unittest.TestCase):
     def test_fresh_exact_duplicate_requires_confirmation(self):
         self.app._daily_edit_source = None
         plan = {'records_to_save':[{'Date':'2026-10-23','Site':'A','Usage':10}]}
-        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel',return_value=None) as ask:
+        with patch('site_apps.central.src.views.daily_record_save.choose_job',return_value=None) as ask:
             self.assertEqual(save_prepared(self.app,plan),0)
         ask.assert_called_once()
         self.app.save_data.assert_not_called()
@@ -65,10 +65,31 @@ class DailyRecordSaveTests(unittest.TestCase):
         self.app.daily_usage_df['ClientRequestID'] = ['REQ-001', 'REQ-002']
         remember_source(self.app, 0)
         new_plan = {'records_to_save': [{'Date': '2026-10-23', 'Site': 'A', 'Usage': 15, 'EntryTime': '2026-10-23 12:00:00'}]}
-        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel', return_value=True):
+        with patch('site_apps.central.src.views.daily_record_save.choose_job', return_value=('edit', 0)):
             self.assertEqual(save_prepared(self.app, new_plan), 1)
         self.assertEqual(self.app.daily_usage_df.iloc[-1]['EntryTime'], '2026-10-23 09:00:00')
         self.assertEqual(self.app.daily_usage_df.iloc[-1]['ClientRequestID'], 'REQ-001')
+
+    @patch('site_apps.central.src.views.daily_record_save.choose_job')
+    def test_choose_second_duplicate_without_loading_preserves_first(self, choose):
+        self.app._daily_edit_source = None
+        df = self.app.daily_usage_df
+        df.index = [20, 42]
+        df['Usage'] = ['15.0', 15]
+        df['장비명'] = ['MX2', 'JIREH']
+        df['EntryTime'] = ['2026-10-23 09:00:00', '2026-10-23 10:00:00']
+        df['ClientRequestID'] = ['first', 'second']
+        choose.return_value = ('edit', 1)
+        self.assertEqual(save_prepared(self.app, self.plan, 'edit'), 1)
+        self.assertEqual([r['장비명'] for r in choose.call_args.args[2]], ['MX2', 'JIREH'])
+        self.assertEqual(self.app.daily_usage_df.ClientRequestID.tolist(), ['first', 'second'])
+        self.assertEqual(self.app.daily_usage_df.iloc[0]['장비명'], 'MX2')
+
+    def test_edit_without_candidate_never_inserts(self):
+        self.app._daily_edit_source = None
+        with self.assertRaises(ValueError):
+            save_prepared(self.app, self.plan, 'edit')
+        self.app.save_data.assert_not_called()
 
     def test_drops_all_sibling_records_sharing_same_entry_time(self):
         # Suppose a prior save split into 2 rows sharing the same EntryTime
@@ -79,7 +100,7 @@ class DailyRecordSaveTests(unittest.TestCase):
         ])
         remember_source(self.app, 0)
         new_plan = {'records_to_save': [{'Date': '2026-10-23', 'Site': 'A', 'Usage': 15}]}
-        with patch('site_apps.central.src.views.daily_record_save.messagebox.askyesnocancel', return_value=True):
+        with patch('site_apps.central.src.views.daily_record_save.choose_job', return_value=('edit', 0)):
             self.assertEqual(save_prepared(self.app, new_plan), 1)
         # Both row 0 and row 1 should have been dropped, leaving row 2 and the new row
         self.assertEqual(list(self.app.daily_usage_df['Usage']), [20, 15])

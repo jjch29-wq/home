@@ -233,8 +233,11 @@ class InspectionBatch(ttk.LabelFrame):
         save_bar.pack(fill='x', pady=(6, 0))
         self.footer_summary = ttk.Label(save_bar)
         self.footer_summary.pack(side='left')
-        app.btn_daily_save = ttk.Button(save_bar, command=app.add_daily_usage_entry, style='Action.TButton')
+        app.btn_daily_save = ttk.Button(save_bar, command=lambda: app.add_daily_usage_entry(action='add'), style='Action.TButton')
         app.btn_daily_save.pack(side='right')
+        self.edit_saved = ttk.Button(save_bar, text='기존 기록 수정',
+                                     command=lambda: app.add_daily_usage_entry(action='edit'))
+        self.edit_saved.pack(side='right', padx=5)
         self.tree.bind('<Double-1>', lambda event: self.edit())
         self.render()
 
@@ -275,6 +278,9 @@ class InspectionBatch(ttk.LabelFrame):
 
     def add(self):
         app = self.app
+        if getattr(app, '_daily_edit_source', None) is not None and self.editing is None:
+            messagebox.showwarning('기존 기록 불러옴', '기존 기록 수정 또는 새 작업 추가를 선택하세요. 목록 작업은 초기화 후 시작하세요.')
+            return
         try:
             site = app.cb_daily_site.get().strip()
             method = app.cb_daily_test_method.get().strip().upper()
@@ -475,8 +481,10 @@ class InspectionBatch(ttk.LabelFrame):
         footer = getattr(self, 'footer_summary', None)
         if footer is not None:
             footer.config(text=f'{len(self.plans)}개 작업 · 검사비 합계 {total:,.0f}원 (출장비 별도)'
-                          if self.plans else '목록이 비어 있으면 현재 입력 1건을 저장합니다.')
-        self.app.btn_daily_save.config(text='③ 목록 전체 저장' if self.plans else '③ 현재 입력 저장', width=18)
+                          if self.plans else '기존 기록은 불러와서 수정하고, 별도 작업은 새로 추가하세요.')
+        self.app.btn_daily_save.config(text='③ 목록 전체 저장' if self.plans else '새 작업 추가', width=18)
+        if hasattr(self, 'edit_saved'):
+            self.edit_saved.config(state='disabled' if self.plans else 'normal')
         add_button = getattr(self.app, 'btn_daily_add', None)
         if add_button is not None:
             add_button.config(text='수정 내용 반영' if self.editing is not None else '＋ 작업 목록에 추가')
@@ -548,13 +556,20 @@ class InspectionBatch(ttk.LabelFrame):
                 return (str(date.date()),) + tuple(values)
             seen = {signature(r) for r in existing.to_dict('records')} if not existing.empty else set()
             duplicate = False
+            repeated = []
             for plan in plans:
                 for record in plan['records_to_save']:
                     sig = signature(record)
-                    duplicate |= sig in seen
+                    if sig in seen:
+                        duplicate = True
+                        repeated.append(record)
                     seen.add(sig)
-            if duplicate and not messagebox.askyesno('중복 작업 확인', '같은 날짜·방법·관경·수량의 작업이 있습니다. 별도 기록으로 추가 저장하시겠습니까?'):
-                return
+            if duplicate:
+                from site_apps.central.src.views.daily_record_save import choose_job, matching_records
+                records = [row for plan in plans for row in plan['records_to_save']]
+                candidates = [existing.loc[i] for i in matching_records(existing, records)]
+                if not choose_job(self.app.root, records, candidates, 'add', repeated=repeated):
+                    return
             count = commit_plans(self.app, plans)
         except Exception as exc:
             messagebox.showerror('일괄 저장', str(exc))
