@@ -13,6 +13,45 @@ from site_apps.central.src.runtime_config import resolve_runtime_config
 from site_apps.central.src.services.pnl_dashboard_service import build_pnl_report
 
 
+def load_dashboard_sources(app):
+    history = {}
+    history_path = None
+    try:
+        history_path = get_history_path()
+        if history_path and Path(history_path).exists():
+            history = json.loads(Path(history_path).read_text(encoding="utf-8"))
+    except Exception:
+        history = {}
+
+    default_cfg_path = Path(__file__).resolve().parent.parent / "config.json"
+    cfg_path = Path(resolve_runtime_config("config.json", str(default_cfg_path)))
+    billing_cfg = {}
+    if cfg_path.exists():
+        try:
+            billing_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            billing_cfg = {}
+    if not billing_cfg:
+        try:
+            from site_apps.central.src.ndt_billing_tab import DEFAULT_CONFIG
+            billing_cfg = DEFAULT_CONFIG
+        except Exception:
+            billing_cfg = {}
+
+    daily_df = getattr(app, "daily_usage_df", None) if app is not None else None
+    mat_df = getattr(app, "materials_df", None) if app is not None else None
+    budget_df = getattr(app, "budget_df", None) if app is not None else None
+    settings_df = getattr(app, "settings_df", None) if app is not None else None
+    vehicles = getattr(app, "vehicles", None) if app is not None else None
+    salaries = (
+        app.get_base_salaries()
+        if (app is not None and hasattr(app, "get_base_salaries"))
+        else None
+    )
+    expected_qty = get_expected_quantities(history_path=history_path)
+    return history, daily_df, mat_df, budget_df, settings_df, vehicles, billing_cfg, salaries, expected_qty
+
+
 def _margin_text(value):
     return "산정 불가" if value is None else f"{value:.1f}%"
 
@@ -149,7 +188,7 @@ class PnLDashboardTab(ttk.Frame):
         paned.add(top_pane, weight=3)
 
         self._detail_var = tk.StringVar(
-            value="💡 행을 클릭하면 해당 날짜의 자재·현장경비(차량·소모품·동위원소·4대보험)·감가상각 세부 내역이 표시됩니다."
+            value="행 클릭 시 자재·현장경비·감가상각(Se-75 포함) 세부 내역을 표시합니다."
         )
         ttk.Label(
             top_pane,
@@ -264,42 +303,7 @@ class PnLDashboardTab(ttk.Frame):
     # Data Loading & Rendering
     # ------------------------------------------------------------------
     def _load_sources(self):
-        history = {}
-        history_path = None
-        try:
-            history_path = get_history_path()
-            if history_path and Path(history_path).exists():
-                history = json.loads(Path(history_path).read_text(encoding="utf-8"))
-        except Exception:
-            history = {}
-
-        default_cfg_path = Path(__file__).resolve().parent.parent / "config.json"
-        cfg_path = Path(resolve_runtime_config("config.json", str(default_cfg_path)))
-        billing_cfg = {}
-        if cfg_path.exists():
-            try:
-                billing_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            except Exception:
-                billing_cfg = {}
-        if not billing_cfg:
-            try:
-                from site_apps.central.src.ndt_billing_tab import DEFAULT_CONFIG
-                billing_cfg = DEFAULT_CONFIG
-            except Exception:
-                billing_cfg = {}
-
-        daily_df = getattr(self.main_app, "daily_usage_df", None) if self.main_app is not None else None
-        mat_df = getattr(self.main_app, "materials_df", None) if self.main_app is not None else None
-        budget_df = getattr(self.main_app, "budget_df", None) if self.main_app is not None else None
-        settings_df = getattr(self.main_app, "settings_df", None) if self.main_app is not None else None
-        vehicles = getattr(self.main_app, "vehicles", None) if self.main_app is not None else None
-        salaries = (
-            self.main_app.get_base_salaries()
-            if (self.main_app is not None and hasattr(self.main_app, "get_base_salaries"))
-            else None
-        )
-        expected_qty = get_expected_quantities(history_path=history_path)
-        return history, daily_df, mat_df, budget_df, settings_df, vehicles, billing_cfg, salaries, expected_qty
+        return load_dashboard_sources(self.main_app)
 
     def refresh_dashboard(self):
         (
@@ -513,8 +517,6 @@ class PnLDashboardTab(ttk.Frame):
             exp_parts.append(f"차량유지({r.get('vehicle_count', 0)}대) {r['vehicle_maint_cost']:,}")
         if r.get("site_consumables_cost"):
             exp_parts.append(f"소모품·복리 {r['site_consumables_cost']:,}")
-        if r.get("isotope_cost"):
-            exp_parts.append(f"동위원소(Se-175) {r['isotope_cost']:,}")
         if r.get("travel_meal_cost"):
             exp_parts.append(f"출장·식대 {r['travel_meal_cost']:,}")
         if r.get("insurance_cost"):

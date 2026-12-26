@@ -272,6 +272,16 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
     """
     import openpyxl
     wb = openpyxl.load_workbook(template_path)
+    from site_apps.central.src.services.pnl_dashboard_service import SE75_PRICE, SE75_LIFE
+    if '장비감가상각' in wb.sheetnames:
+        master = wb['장비감가상각']
+        master['B38'], master['C38'] = 'RT', 'Se-75'
+        master['D38'], master['E38'] = SE75_PRICE, SE75_LIFE
+        master['E38'].number_format = '0.0'
+        master['F38'] = '=D38/(E38*12)'
+        master['G38'] = '=F38/감가월일수'
+        for cell in ('F38', 'G38'):
+            master[cell].number_format = '#,##0'
 
     def _to_f(val):
         try:
@@ -572,6 +582,13 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
         # 1) 사전 4인(7~10행)을 1순위로 배치하되 공법은 일보 실제 수행 공법 반영
         # 2) 일보에 실적이 있는 추가 인원은 일보 수행 공법을 매칭하여 11행부터 등록
         # 3) 일보에 실적이 없는 더미 인원은 일체 등록하지 않음
+        selected_dates = (actual_expense_data or {}).get('_daily_rounding', {}).get('attendance_dates')
+        if selected_dates is not None:
+            allowed = set(selected_dates)
+            att_data = {name: dict(info, dates=set(info['dates']) & allowed,
+                                  holiday_dates=set(info.get('holiday_dates', [])) & allowed)
+                        for name, info in att_data.items()
+                        if not name.startswith('_') and set(info.get('dates', [])) & allowed}
         final_a_workers = []
         for p_w in planned_workers:
             w_name = p_w[0]
@@ -637,7 +654,7 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
             ws_a_labor[f'D{r_w}'] = w_entry['dept']
             ws_a_labor[f'E{r_w}'] = w_entry['type']
             ws_a_labor[f'F{r_w}'] = w_entry['method']
-            ws_a_labor[f'H{r_w}'] = f'=IF(B{r_w}="","",IF(AND(B{r_w}<>"",E{r_w}="자사"),IFERROR(VLOOKUP(C{r_w},직급표,3,FALSE),0),0))'
+            ws_a_labor[f'H{r_w}'] = f'=IF(B{r_w}="","",IF(AND(B{r_w}<>"",E{r_w}="자사"),IFERROR(ROUND(VLOOKUP(C{r_w},직급표,3,FALSE),0),0),0))'
             ws_a_labor[f'I{r_w}'] = f'=IF(B{r_w}="","",ROUND(G{r_w}*H{r_w},0))'
             ws_a_labor[f'J{r_w}'] = f'=IF(B{r_w}="","",G{r_w}-K{r_w})'
             h_count = len(w_entry['holiday_dates'])
@@ -681,6 +698,8 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
         target_a_labor = actual_labor_data if actual_labor_data else labor_data
 
         # 특별근무(연장/야간/휴일) 총 시간: 일보 전수 집계 실적 우선 반영
+        if (actual_expense_data or {}).get('_daily_rounding'):
+            ot_totals = {}
         if ot_totals.get('연장근무', 0) > 0:
             ws_a_exp['D6'] = ot_totals['연장근무']
         elif target_a_labor and '연장근무' in target_a_labor:
@@ -706,12 +725,27 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
         for r_mat in range(14, 20):
             ws_a_exp[f'D{r_mat}'] = 0
         if target_a_mat:
-            for idx, m_item in enumerate(target_a_mat[:6]):
+            used = [m for m in target_a_mat if _to_f(m.get('qty')) and
+                    '동위원소' not in str(m.get('name', '')) and
+                    str(m.get('spec', '')).upper() not in ('SE-75', 'SE-175')]
+            # 양식의 6개 행을 넘는 경우 마지막 행을 상세 시트와 연결한다.
+            if len(used) > 6:
+                detail = wb.create_sheet('사후재료비상세')
+                detail.append(['품목', '사양', '수량', '단가', '금액'])
+                for n, m in enumerate(used[5:], 2):
+                    detail.append([m.get('name'), m.get('spec'), _to_f(m.get('qty')),
+                                   _to_f(m.get('price')), f'=C{n}*D{n}'])
+                detail.column_dimensions['A'].width = 32
+                detail.column_dimensions['B'].width = 18
+                used = used[:5] + [dict(name='기타 재료비', spec='사후재료비상세', qty=1, price=0)]
+                ws_a_exp['F19'] = f'=SUM(사후재료비상세!E2:E{detail.max_row})'
+            for idx, m_item in enumerate(used):
                 r_mat = 14 + idx
                 ws_a_exp[f'B{r_mat}'] = m_item.get('name', '')
                 ws_a_exp[f'C{r_mat}'] = m_item.get('spec', '')
                 ws_a_exp[f'D{r_mat}'] = _to_f(m_item.get('qty', 0))
-                ws_a_exp[f'F{r_mat}'] = _to_f(m_item.get('price', 0))
+                if ws_a_exp[f'C{r_mat}'].value != '사후재료비상세':
+                    ws_a_exp[f'F{r_mat}'] = _to_f(m_item.get('price', 0))
                 ws_a_exp[f'I{r_mat}'] = '○'
 
         for r_clr in range(25, 43):
@@ -720,6 +754,9 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
             ws_a_exp[f'G{r_clr}'] = 1.0
 
         target_a_exp = actual_expense_data if actual_expense_data else expense_data
+        if (actual_expense_data or {}).get('_daily_rounding'):
+            for row in range(25, 43):
+                ws_a_exp[f'F{row}'] = 0
         if target_a_exp:
             for exp_item in target_a_exp.get('site_expense', []):
                 cat = str(exp_item.get('cat', '')).strip()
@@ -729,21 +766,21 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
                 price = _to_f(exp_item.get('price', 0))
 
                 if '차량' in cat or '차량' in cont:
-                    ws_a_exp['C30'] = '탑차 및 스타렉스 현장 운행 (총 27대·회)'
+                    ws_a_exp['C30'] = f'탑차 및 스타렉스 현장 운행 (총 {qty:g}대·회)'
                     ws_a_exp['D30'] = ppl if ppl > 0 else 1
-                    ws_a_exp['E30'] = qty if qty > 0 else 1
+                    ws_a_exp['E30'] = qty
                     ws_a_exp['F30'] = price
                     ws_a_exp['G30'] = 1.0
                 elif '소모품' in cat or '소모품' in cont:
                     ws_a_exp['C31'] = '현장 작업 안전소모품, 장갑, 일회용 작업복 등'
                     ws_a_exp['D31'] = ppl if ppl > 0 else 1
-                    ws_a_exp['E31'] = qty if qty > 0 else 1
+                    ws_a_exp['E31'] = qty
                     ws_a_exp['F31'] = price
                     ws_a_exp['G31'] = 1.0
                 elif '복리' in cat or '복리' in cont:
                     ws_a_exp['C35'] = '생수, 음료 및 현장 복리후생비'
                     ws_a_exp['D35'] = ppl if ppl > 0 else 1
-                    ws_a_exp['E35'] = qty if qty > 0 else 1
+                    ws_a_exp['E35'] = qty
                     ws_a_exp['F35'] = price
                     ws_a_exp['G35'] = 1.0
                 elif '식비' in cat or '식비' in cont:
@@ -798,7 +835,11 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
     if '장비감가상각_사후' in wb.sheetnames:
         ws_a_dep = wb['장비감가상각_사후']
         target_a_exp = actual_expense_data if actual_expense_data else expense_data
-        dep_a_list = target_a_exp.get('depreciation', []) if target_a_exp else []
+        dep_a_list = list(target_a_exp.get('depreciation', [])) if target_a_exp else []
+        if len(dep_a_list) > 8:
+            dep_a_list = [r for r in dep_a_list if _to_f(r.get('days')) or r.get('item') == 'Se-75']
+            if len(dep_a_list) > 8:
+                raise ValueError('사후 감가상각 장비가 양식의 8행을 초과합니다.')
         for idx in range(8):
             d_row = 5 + idx
             ws_a_dep[f'B{d_row}'] = idx + 1
@@ -809,12 +850,17 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
                 qty = _to_f(d_item.get('qty', 1))
                 days = _to_f(d_item.get('days', 0))
 
+                # 장비명 전체가 일치해야 VLOOKUP이 단가를 찾는다.
+                for master_row in range(18, 42):
+                    label = ws_p_dep[f'C{master_row}'].value
+                    if label and label.split('(')[0].strip() == item_name.split('(')[0].strip() and 'SCANNER' not in item_name:
+                        item_name = label
+                        break
                 ws_a_dep[f'C{d_row}'] = item_name
                 ws_a_dep[f'D{d_row}'] = qty if qty > 0 else 1
                 ws_a_dep[f'E{d_row}'] = start_d
                 ws_a_dep[f'F{d_row}'] = end_d
-                if days > 0:
-                    ws_a_dep[f'G{d_row}'] = days
+                ws_a_dep[f'G{d_row}'] = days
                 ws_a_dep[f'H{d_row}'] = f'=IFERROR(VLOOKUP(C{d_row},장비감가상각!장비마스터,5,FALSE),0)'
                 ws_a_dep[f'I{d_row}'] = f'=ROUND(N(D{d_row})*G{d_row}*H{d_row}, 0)'
                 ws_a_dep[f'J{d_row}'] = spec
@@ -827,6 +873,23 @@ def export_budget_to_standard_template(filepath, summary_data, labor_data, mater
                 ws_a_dep[f'H{d_row}'] = f'=IF(C{d_row}="","",IFERROR(VLOOKUP(C{d_row},장비감가상각!장비마스터,5,FALSE),0))'
                 ws_a_dep[f'I{d_row}'] = f'=IF(OR(C{d_row}="",G{d_row}=""),"",ROUND(N(D{d_row})*G{d_row}*H{d_row}, 0))'
                 ws_a_dep[f'J{d_row}'] = ""
+
+    if '사후원가' in wb.sheetnames and actual_labor_data:
+        actual_sheet = wb['사후원가']
+        for n, rank in enumerate(('이사','부장','차장','과장','대리','계장','주임','기사'), 18):
+            if rank in actual_labor_data:
+                actual_sheet[f'E{n}'] = _to_f(actual_labor_data[rank].get('unit_price'))
+        daily = (actual_expense_data or {}).get('_daily_rounding')
+        if daily:
+            # 일별 반올림한 대시보드 합계를 사용하되, 수량 수정 시에는 수식으로 재계산한다.
+            actual_sheet['F72'] = f"=IF(AND(ROUND(F30,0)={daily['labor']},보험요율_사후=0.108644),{daily['insurance']},ROUND(F30*보험요율_사후,0))"
+            actual_sheet['F88'] = f"=IF(AND(ROUND(F84,0)={daily['direct']},F71=0,간접비율=0.17),{daily['indirect']},ROUND(MAX(0,F87)*간접비율,0))"
+            dep = wb['장비감가상각_사후']
+            subtotal = sum(_to_f(row.get('amount')) for row in dep_a_list)
+            if actual_expense_data.get('_daily_equipment_matches'):
+                delta = daily['depreciation'] - round(subtotal)
+                dep['I13'] = f'=SUM(I5:I12)+IF(SUM(I5:I12)={round(subtotal)},({delta}),0)'
+                dep['J13'] = f'일별 반올림 {delta:+d}원'
 
     # 8. Sheet: 실적배분
     if '실적배분' in wb.sheetnames:

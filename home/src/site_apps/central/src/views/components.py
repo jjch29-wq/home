@@ -932,7 +932,7 @@ class LaborCostDetailWidget(ttk.Frame):
                     try:
                         exact_val = float(raw_price.replace(',', ''))
                         # [FIX] If the loaded exact_val matches the rounded base salary exactly, restore the true decimal exact_val!
-                        if key in self.base_salaries:
+                        if self.cost_mode != 'actual' and key in self.base_salaries:
                             true_exact = self.base_salaries[key] / 240
                             if round(true_exact) == round(exact_val):
                                 exact_val = true_exact
@@ -985,7 +985,7 @@ class MaterialCostDetailWidget(ttk.Frame):
                 ("MT 약품", "흑색자분", "CAN", 1800), ("방사선투과검사 필름", "MX125", "매", 990),
                 ("글리세린", "20L", "통", 100000), ("필름 현상액", "3L", "통", 16500),
                 ("필름 정착액", "3L", "통", 16500), ("수적방지액", "200mL", "통", 2500),
-                ("방사성동위원소 구매", "Se-175", "대", 10300000)
+                ("방사성동위원소 구매", "Se-75", "대", 10300000)
             ]
         
         self.entries = [] # List of dicts for each row: {'item': lbl, 'spec': lbl, 'qty': ent, 'unit': lbl, 'price': ent, 'amount': lbl}
@@ -1222,10 +1222,12 @@ class ExpenseProfitDetailWidget(ttk.Frame):
                 ("차량유지비", "주유, 수리, 통행, 주차 등", "N/A", 1, "일", 5000),
                 ("소모품비", "장갑,일회용 작업복외", "N/A", 1, "일", 500),
                 ("복리후생비", "생수, 음료 외 기타", "N/A", 1, "일", 1667),
-                ("Se-175", "방사성동위원소 구매", "N/A", 1, "일", 47619)
+                ("Se-75", "감가상각비에 반영", "N/A", "", "일", 0)
             ]
         
         for i, (cat, cont, ppl, qty, unit, price) in enumerate(defaults_s1):
+            if self.budget_mode == 'actual' and str(cat).upper() in ('SE-175', 'SE-75'):
+                continue
             self._add_row_s1(cat, cont, ppl, qty, unit, price)
             
         s1_footer = ttk.Frame(s1_frame)
@@ -1291,15 +1293,7 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             ]
 
         for cat, content, qty, price in outsource_defaults:
-            if self.budget_mode == 'actual':
-                initial_count = {
-                    '케이엔디이': 3918,
-                    '고려검사': 651,
-                    '한국기계검사소': 453,
-                }.get(str(cat).strip(), '')
-            else:
-                initial_count = '' if self.budget_mode == 'actual' else qty
-            self._add_row_s3(cat, content, initial_count, price)
+            self._add_row_s3(cat, content, '' if self.budget_mode == 'actual' else qty, price)
 
         for _ in range(3):
             self._add_row_s3()
@@ -1349,6 +1343,9 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             ("현장용 탑차(5년간 보험비 포함)", "현장별 차량기입시 탑차 구분 기입", 5, 1, "" if self.budget_mode == 'actual' else 30, 500000/30),
             ("스타렉스(5년간 보험비 포함)", "현장별 차량기입시 스타렉스 구분 기입", 5, 1, "" if self.budget_mode == 'actual' else 160, 2666667/160)
         ]
+        if self.budget_mode == 'actual':
+            from site_apps.central.src.services.pnl_dashboard_service import SE75_DAILY
+            defaults_s5.append(("Se-75", "자체 RT · 6개월", 0.5, 1, "", SE75_DAILY))
         for item, spec, life, qty, days, rate in defaults_s5:
             self._add_row_s5(item, spec, life, qty, days, rate)
             
@@ -1541,6 +1538,9 @@ class ExpenseProfitDetailWidget(ttk.Frame):
         # 4. Insurance (2026.1.1 기준 10.8644%)
         labor_total = self.get_labor_total() if self.get_labor_total else 0.0
         t4 = labor_total * 0.108644
+        daily = getattr(self, '_daily_rounding', {}) if self.budget_mode == 'actual' else {}
+        if daily and round(labor_total) == daily['labor']:
+            t4 = daily['insurance']
         self.lbl_insurance_base.config(text=f"₩ {labor_total:,.0f}")
         self.lbl_insurance_amount.config(text=f"{t4:,.0f}")
         
@@ -1554,6 +1554,8 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             '탑차':                  500000  / 30,
             '스타렉스':              2666667 / 160,
         }
+        from site_apps.central.src.services.pnl_dashboard_service import SE75_DAILY
+        PRECISE_RATE_TABLE['Se-75'] = SE75_DAILY
         t5 = 0.0
         for w in self.entries['depreciation']:
             item_name = w['item'].get().strip()
@@ -1573,8 +1575,13 @@ class ExpenseProfitDetailWidget(ttk.Frame):
                     used_rate = self._to_f(w['rate'].get())
             amt = self._to_f(w['qty'].get()) * self._to_f(w['days'].get()) * used_rate
             w['amount'].config(text=f"{amt:,.0f}")
-            t5 += amt
+            t5 += round(amt) if self.budget_mode == 'actual' else amt
             
+        self.daily_equipment_matches = bool(daily) and [
+            [w[k].get() for k in ('item', 'qty', 'days', 'rate')] for w in self.entries['depreciation']
+        ] == [list(r) for r in daily['equipment']]
+        if self.daily_equipment_matches:
+            t5 = daily['depreciation']
         if hasattr(self, 'lbl_s5_subtotal'):
             self.lbl_s5_subtotal.config(text=f"{t5:,.0f}")
             
@@ -1626,9 +1633,14 @@ class ExpenseProfitDetailWidget(ttk.Frame):
         direct_without_outsource = direct_cost - t3
         self.lbl_indirect_base.config(text=f"₩ {direct_without_outsource:,.0f}")
         indirect_cost = direct_without_outsource * 0.17
+        if self.budget_mode == 'actual':
+            indirect_cost = round(max(0, direct_without_outsource) * 0.17)
+        if daily and round(direct_cost) == daily['direct']:
+            indirect_cost = daily['indirect']
         self.lbl_indirect_total.config(text=f"₩ {indirect_cost:,.0f}")
         
         grand_total_cost = direct_cost + indirect_cost
+        self.grand_total = round(grand_total_cost)
         self.lbl_grand_total_cost.config(text=f"₩ {grand_total_cost:,.0f}")
         
         # 8. Profit
@@ -1679,6 +1691,8 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             'rental': [extract_row_data(row) for row in self.entries['rental']],
             'outsource': [extract_row_data(row) for row in self.entries['outsource']],
             'depreciation': [extract_row_data(row) for row in self.entries['depreciation']],
+            '_daily_rounding': getattr(self, '_daily_rounding', {}),
+            '_daily_equipment_matches': getattr(self, 'daily_equipment_matches', False),
             '_depreciation_precise_rates': extract_precise_rates(self.entries['depreciation'])
         }
         return data
@@ -1696,6 +1710,11 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             self.reset()
             return
             
+        if self.budget_mode == 'actual':
+            data = dict(data)
+            data['site_expense'] = [r for r in data.get('site_expense', [])
+                                    if str(r.get('cat', '')).upper() not in ('SE-175', 'SE-75', 'SE175', 'SE75')]
+        self._daily_rounding = data.get('_daily_rounding') or {}
         def sync_rows(section_key, data_list, add_func):
             if data_list is None:
                 return

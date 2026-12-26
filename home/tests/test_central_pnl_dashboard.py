@@ -46,6 +46,17 @@ class CentralPnLDashboardTest(unittest.TestCase):
             "기사": 24000000,  # 100,000 KRW / day
         }
 
+    def test_se75_six_unique_days_only_in_depreciation(self):
+        from site_apps.central.src.services.pnl_dashboard_service import compute_daily_costs_from_inputs
+        history = {f"2026-10-{d:02d}": {"equip_data": {"RT장비": {"금일": 1}}}
+                   for d in range(1, 7)}
+        costs = compute_daily_costs_from_inputs(pd.DataFrame(), history=history)
+        self.assertEqual(len(costs), 6)
+        self.assertEqual(sum(r["depreciation_cost"] for r in costs.values()), 343333)
+        for row in costs.values():
+            self.assertEqual(row["expense_cost"], row["site_consumables_cost"])
+            self.assertEqual(row["equipment"], [("Se-75", 1, row["isotope_cost"])])
+
     def test_worker_rank_and_daily_wage(self):
         self.assertEqual(extract_worker_rank("부장 주진철", self.salaries), "부장")
         self.assertEqual(extract_worker_rank("(야간) 계장 박상태", self.salaries), "계장")
@@ -327,8 +338,8 @@ class CentralPnLDashboardTest(unittest.TestCase):
         self.assertEqual(rt_day["rt_film_count"], 45)         # Strictly 감독일보 45 films (NOT 60)
         self.assertEqual(rt_day["material_cost"], 85095)      # 45 * 1,891
         self.assertEqual([item[-1] for item in rt_day["material_details"]], [76500, 4140, 4140, 315])
-        self.assertEqual(rt_day["isotope_cost"], 35714)
-        self.assertEqual(rt_day["depreciation_cost"], 16667)
+        self.assertEqual(rt_day["isotope_cost"], 57222)
+        self.assertEqual(rt_day["depreciation_cost"], 16667 + 57222)
 
         # Optional unlogged view: shows 2026-10-25 with 0 revenue & '감독미작성'
         unlogged_report = build_pnl_report(

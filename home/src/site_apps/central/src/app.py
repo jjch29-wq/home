@@ -1196,9 +1196,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             elif name == '복리후생비':
                 unit = '개월' if not actual else '일'
                 rate = 50000 if not actual else 1667
-            elif name == 'Se-175':
-                unit = '식' if not actual else '일'
-                rate = 0 if not actual else 35714
+            elif name in ('Se-175', 'Se-75'):
+                name, spec, unit, rate, qty = 'Se-75', '감가상각비에 반영', '일', 0, ''
                 
             result.append((name, spec, "N/A", qty, unit, rate))
         return result
@@ -2424,8 +2423,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                                                     v['unit'] = '일'; v['price'] = 3333
                                                 elif item_name == '복리후생비':
                                                     v['unit'] = '일'; v['price'] = 1667
-                                                elif item_name == 'Se-175':
-                                                    v['unit'] = '일'; v['price'] = 35714
+                                                elif item_name in ('Se-175', 'Se-75'):
+                                                    v.update(cat='Se-75', unit='일', price=0, qty='')
                             widget.set_data(p_data)
                             continue
                         except Exception as e: 
@@ -2448,8 +2447,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                                                 v['unit'] = '일'; v['price'] = 3333; v['qty'] = ''
                                             elif item_name == '복리후생비' and str(v.get('unit')) == '개월':
                                                 v['unit'] = '일'; v['price'] = 1667; v['qty'] = ''
-                                            elif item_name == 'Se-175' and str(v.get('unit')) == '식':
-                                                v['unit'] = '일'; v['price'] = 35714; v['qty'] = ''
+                                            elif item_name in ('Se-175', 'Se-75'):
+                                                v.update(cat='Se-75', unit='일', price=0, qty='')
                         widget.set_data(loaded_data)
                     except (KeyError, TypeError, ValueError, AttributeError):
                         widget.reset()
