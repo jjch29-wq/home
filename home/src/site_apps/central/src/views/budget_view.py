@@ -229,7 +229,7 @@ def setup_budget_tab_impl(self):
         self.ent_budget_actual_labor.insert(0, f"{total:,.0f}")
         self._update_budget_kpis()
 
-    self.actual_labor_detail_widget = LaborCostDetailWidget(a_labor_detail_frame, on_change_callback=on_actual_labor_change)
+    self.actual_labor_detail_widget = LaborCostDetailWidget(a_labor_detail_frame, on_change_callback=on_actual_labor_change, cost_mode='actual')
     self.actual_labor_detail_widget.pack(fill='x', expand=True)
 
     a_material_detail_frame = ttk.LabelFrame(self.tab_actual, text="실적 재료비 상세 (Actual Material Detail)", padding=10)
@@ -449,6 +449,48 @@ def setup_budget_tab_impl(self):
     self._budget_loaded_site = self.cb_budget_site.get().strip()
     self._budget_baseline = self._capture_budget_input()
 
+def _billing_rounding_adjustments(df, history):
+    """감독일보 물량과 일치하는 분할 실적의 원 미만 절사 차액을 마지막 행에 배분한다."""
+    from collections import defaultdict
+    from decimal import Decimal
+    from site_apps.central.src.services.pnl_dashboard_service import compute_work_log_daily_revenue
+
+    details = {}
+    compute_work_log_daily_revenue(history, material_costs={}, labor_costs={}, process_details=details)
+    groups = defaultdict(list)
+    for idx, row in df.sort_values('_date').iterrows():
+        day = row['_date']
+        if pd.isna(day):
+            continue
+        try:
+            qty = Decimal(str(row.get('Usage')))
+            unit = int(row.get('단가'))
+            fee = int(row.get('검사비'))
+            if not qty.is_finite() or qty <= 0 or unit <= 0 or int(qty * unit) != fee:
+                continue
+        except (ValueError, TypeError, ArithmeticError):
+            continue
+        key = (row['Site'], row.get('검사방법'), row.get('관경(Inch)'), unit)
+        groups[key].append((day, idx, qty, fee))
+
+    adjustments = {}
+    for (_, method, _, unit), entries in groups.items():
+        for pos, (day, idx, qty, fee) in enumerate(entries):
+            target = details.get(str(day.date()), ({},))[0].get(method, 0)
+            if not target or round(float(qty), 4) >= round(target, 4):
+                continue
+            for next_day, last, amount, price in entries[pos + 1:]:
+                if next_day != day and (next_day - day > pd.Timedelta(days=1) or str(next_day.date()) in details):
+                    break
+                qty += amount
+                fee += price
+                if round(float(qty), 4) >= round(target, 4):
+                    if round(float(qty), 4) == round(target, 4) and int(qty * unit) > fee:
+                        adjustments[last] = int(qty * unit) - fee
+                    break
+    return adjustments
+
+
 def update_budget_site_view_impl(self):
     """현장별 일일사용량 데이터를 하단 Treeview에 표시하고 KPI를 갱신한다."""
     try:
@@ -583,7 +625,15 @@ def update_budget_site_view_impl(self):
         # 규격별 작업 행의 검사 기성액은 모두 합산하되, 동일 근무의 OT는 한 번만 차감한다.
         processed_financial_ot_signatures = set()
 
-        for _, row in df.iterrows():
+        import json
+        from pathlib import Path
+        from site_apps.central.src.data_sync import get_history_path
+        try:
+            history = json.loads(Path(get_history_path()).read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError, TypeError):
+            history = {}
+        adjustments = _billing_rounding_adjustments(df, history) if history else {}
+        for idx, row in df.iterrows():
             # [NEW] Logical entry deduplication for the display list (Treeview)
             e_date = str(row.get('Date', '')).split(' ')[0]
             e_site = str(row.get('Site', '')).strip()
@@ -633,7 +683,7 @@ def update_budget_site_view_impl(self):
             if is_duplicate_financial_ot:
                 ot_sum = 0.0
 
-            net    = _f(row.get('검사비', 0))
+            net    = _f(row.get('검사비', 0)) + adjustments.get(idx, 0)
             travel = _f(row.get('출장비', 0))
             meal   = _f(row.get('일식', 0))
             qty    = _f(row.get('검사량', 0))
@@ -998,43 +1048,11 @@ def fill_budget_from_actuals_impl(self):
         "김성현": "대리"
     }
 
-    # 상세 재료비 집계를 위한 맵
-    material_usage_sums = [0.0] * 11
-    mat_map = {
-        '세척': 0, '침투': 1, '현상': 2, '자분': 3, '흑색': 4,
-        '필름': 5, '글리세': 6, '현상액': 7, '정착액': 8, '수적': 9
-    }
-
-    # 자재 마스터 정보
-    mat_id_name_map = {}
-    mat_id_cost_map = {}
-    if not self.materials_df.empty:
-        mat_id_name_map = self.materials_df.set_index('MaterialID')['품목명'].fillna('').to_dict()
-        mat_id_cost_map = self.materials_df.set_index('MaterialID')['원가'].fillna(0).to_dict()
-
-    total_mat_cost = 0.0
-    rt_inspection_count = 0  # Counter for RT occurrences
-    total_film_count = 0.0
-    # [NEW] Use unique days instead of row count to avoid inflating days for multiple records
-    total_days_count = df['_date_ts'].dt.date.nunique() if not df.empty else 0
-
-    # [NEW] Track logically unique entries to avoid double-counting materials from split-row records
-    processed_entry_ids = set()
 
     # 같은 날짜/현장에서 규격별 작업을 따로 저장해도 동일 작업자의 동일 OT는 1회만 집계한다.
     # 작업시간이 다른 경우에는 실제 별도 근무일 수 있으므로 시간 문자열까지 식별키에 포함한다.
     processed_ot_signatures = set()
 
-    # [NEW] Track unique dates for vehicles and specialized equipment
-    starex_dates = set()
-    toptruck_dates = set()
-    paut_dates = set()
-    paut_manual_scanner_dates = set()
-    paut_cobra_scanner_dates = set()
-    mt_dates = set()
-    rt_dates = set()
-    # [NEW] Track unique dates for ANY equipment name found in the '장비명' column
-    equip_dates_map = {}
 
     for _, row in df.iterrows():
         # Check weekday
@@ -1069,100 +1087,8 @@ def fill_budget_from_actuals_impl(self):
         total_net_revenue += row_revenue
         total_travel += _f(row.get('출장비', 0))
         total_meal += _f(row.get('일식', 0))
-
-        # [NEW] Identify logically unique entries (shared save event)
-        # STRATEGIC FIX: Remove 'Note' from UID because split-rows often have different notes like '(차량 추가 기록)'
-        # relying only on Date + Site + EntryTime (minute level) for grouping
-        raw_time = str(row.get('EntryTime', '')).strip()
-        e_time = raw_time[:16] if len(raw_time) > 16 else raw_time
-        e_site = str(row.get('Site', '')).strip()
-
-        # UID composite - date_val is already YYYY-MM-DD
-        e_uid = f"{date_val}|{e_site}|{e_time}"
-
-        is_new_logical_entry = (e_uid not in processed_entry_ids)
-        processed_entry_ids.add(e_uid)
-
-        # 명칭 불일치 방지 (세척제/세척액, 침투제/침투액, 현상제/현상액 혼용 대응)
-        def get_first_valid(r, keys):
-            for k in keys:
-                v = _f(r.get(k, 0))
-                if v > 0: return v
-            return 0.0
-
         # [NOTE] Specialist NDT columns are now handled in the consolidated block below to avoid double counting
-
-        # --- Vehicle Tracking ---
-        m_id_local = row.get('MaterialID', '')
-        # [FIX] If MaterialID is a manual name string (not in master map), use it directly as the name
-        m_name_local = str(mat_id_name_map.get(m_id_local, m_id_local)).upper()
-
-        # [FIX] Resolve vehicle number from master config to capture '(스타렉스)' tags
-        v_no_raw = str(row.get('차량번호', '')).strip()
-        vehicles_list = getattr(self, 'vehicles', [])
-        vehicle_map = {v.split('(')[0].strip(): v for v in vehicles_list}
-        resolved_v_no = vehicle_map.get(v_no_raw, v_no_raw)
-
-        # [FIX] Check both Equipment Name (장비명) and Item Name (품목명) for vehicle detection
-        car_info = f"{resolved_v_no} {row.get('차량비고', '')} {row.get('장비명', '')} {m_name_local}".strip()
-
-        try:
-            dt_obj = pd.to_datetime(date_val)
-            date_key = dt_obj.date()
-        except:
-            date_key = date_val
-
-        if is_new_logical_entry:
-            if '스타렉스' in car_info:
-                starex_dates.add(date_key)
-            if '탑차' in car_info:
-                toptruck_dates.add(date_key)
-
-        # PAUT 및 특수장비 작업일수(중복일 제외) 집계
-        try:
-            method_val = str(row.get('검사방법', '')).upper()
-            equip_name = str(row.get('장비명', '')).upper()
-
-            # [FIX] Check both Equipment Name and Item Name for PAUT/MT detection
-            is_paut = 'PAUT' in method_val or 'PAUT' in equip_name or 'PAUT' in m_name_local
-            is_mt = 'MT' in method_val or 'MT' in equip_name or 'MT' in m_name_local or 'YOKE' in equip_name or 'YOKE' in m_name_local
-
-            if is_paut:
-                paut_dates.add(date_key)
-                # Specialized Scanner Detection (Robust matching)
-                eq_clean = equip_name.replace(' ', '').upper()
-                aux_clean = str(row.get('보조장비', '')).replace(' ', '').upper()
-                m_clean = m_name_local.replace(' ', '').upper()
-                mid_clean = str(m_id_local).replace(' ', '').upper()
-                note_clean = str(row.get('Note', row.get('비고', ''))).replace(' ', '').upper()
-                cond_clean = str(row.get('조건1', '')).replace(' ', '').upper()
-                pipe_clean = str(row.get('관경(Inch)', row.get('관경', ''))).replace(' ', '').upper()
-
-                combined_text = f"{eq_clean}|{aux_clean}|{m_clean}|{mid_clean}|{note_clean}"
-
-                is_cobra_scanner = ('COBRA' in combined_text or
-                                    'SCANNER(COBRA)' in combined_text or
-                                    ('100A이하' in cond_clean and ('PAUT' in method_val or 'PAUT' in equip_name)))
-
-                # [FIX] If it's a scanner and not COBRA, it's MANUAL
-                is_manual_scanner = ('SCANNER' in combined_text or 'JIREH' in combined_text) and not is_cobra_scanner
-
-                if is_manual_scanner:
-                    paut_manual_scanner_dates.add(date_key)
-                if is_cobra_scanner:
-                    paut_cobra_scanner_dates.add(date_key)
-
-            if is_mt:
-                mt_dates.add(date_key)
-            is_rt = ('RT' in method_val or 'RT' in equip_name or 'RT' in m_name_local or
-                     'SE-75' in equip_name or 'SE-175' in equip_name or
-                     'SE-75' in aux_clean or 'SE-175' in aux_clean)
-            if is_rt:
-                rt_dates.add(date_key)
-        except Exception:
-            pass
-
-        # --- Labor & OT Parsing ---
+        e_site = str(row.get('Site', '')).strip()
         shift = str(row.get('Shift', '주간')).strip()
         for i in range(1, 11):
             suffix = '' if i == 1 else str(i)
@@ -1257,82 +1183,34 @@ def fill_budget_from_actuals_impl(self):
                     if breakdown[key] > 0:
                         ot_data[label]['hours'] += breakdown[key]
                         ot_data[label]['names'].add(worker_name_only)
-
-        # --- 자재 사용량 집계 (NDT + 필름) ---
-        if is_new_logical_entry:
-            m_id = row.get('MaterialID', '')
-            m_name = str(mat_id_name_map.get(m_id, '')).strip()
-            test_method = str(row.get('검사방법', '')).upper()
-            usage = _f(row.get('Usage', 0))
-
-            if 'RT' in test_method:
-                rt_inspection_count += 1
-                film_qty = get_first_valid(row, ['필름매수', 'FilmCount', 'Usage', '검사량'])
-                total_film_count += film_qty
-                material_usage_sums[5] += film_qty  # Index 5 = 필름
-                total_mat_cost += film_qty * float(mat_id_cost_map.get(m_id, 0))
-            else:
-                # UT/PT/MT 검사: NDT 화학약품 등의 일반 자재 사용
-                # Specialist columns take priority over the generic 'Usage' field
-                ndt_vals = [
-                    get_first_valid(row, ['NDT_세척제', '세척제', 'NDT_세척액', '세척액']),
-                    get_first_valid(row, ['NDT_침투제', '침투제', 'NDT_침투액', '침투액']),
-                    get_first_valid(row, ['NDT_현상제', '현상제', 'NDT_현상액', '현상액']),
-                    get_first_valid(row, ['NDT_흑색자분', 'NDT_자분', '흑색자분', 'NDT_페인트']),
-                    get_first_valid(row, ['NDT_백색페인트', '백색페인트']) # Placeholder mapping adjustment
-                ]
-
-                has_specialist_data = any(v > 0 for v in ndt_vals)
-
-                if has_specialist_data:
-                    for idx, v in enumerate(ndt_vals):
-                        if idx < 5: material_usage_sums[idx] += v
-                    # Cost calculation still needs a MaterialID context, fallback to usage row if available
-                    total_mat_cost += usage * float(mat_id_cost_map.get(m_id, 0))
-                elif usage > 0:
-                    # Fallback to Usage field matching if specialist columns are empty
-                    # 세척제: 청소/세척 용도 → Index 0
-                    if '세척제' in m_name or '세척' in m_name or '청소' in m_name:
-                        material_usage_sums[0] += usage
-                    # 침투제: 침투액 → Index 1
-                    elif '침투제' in m_name or '침투액' in m_name:
-                        material_usage_sums[1] += usage
-                    # 현상제: 현상용 시약 → Index 2
-                    elif '현상제' in m_name or '현상액' in m_name:
-                        material_usage_sums[2] += usage
-                    # 자분: 자기 자분 → Index 3
-                    elif '자분' in m_name and '흑색' not in m_name:
-                        material_usage_sums[3] += usage
-                    # 흑색자분 → Index 4
-                    elif '흑색자분' in m_name or ('흑색' in m_name and '자분' in m_name):
-                        material_usage_sums[4] += usage
-                    # 글리세린 → Index 6
-                    elif '글리세' in m_name or '글리세린' in m_name:
-                        material_usage_sums[6] += usage
-                    # 정착액 → Index 8
-                    elif '정착액' in m_name or '정착' in m_name:
-                        material_usage_sums[8] += usage
-                    # 수적 → Index 9
-                    elif '수적' in m_name:
-                        material_usage_sums[9] += usage
-                    # 기타 PT/MT 화학약품이면 자동 매핑
-                    elif any(k in m_name.upper() for k in ['PENETRANT', 'DEVELOPER', 'CLEANER', 'NABAKEM', 'PT', 'MT']):
-                        matched = False
-                        for keyword, idx in mat_map.items():
-                            if keyword.lower() in m_name.lower():
-                                material_usage_sums[idx] += usage
-                                matched = True
-                                break
-                        if not matched:
-                            material_usage_sums[0] += usage
-                    total_mat_cost += usage * float(mat_id_cost_map.get(m_id, 0))
-
-    # 3. 폼에 입력 및 [5. 영업이익] '실행(실적)' 줄에 표시 결과 연동
-    # Update Special Unit Prices if LaborCostDetailWidget is available to compute correct revenue
-    ot_revenue = 0.0
-    if hasattr(self, 'labor_detail_widget'):
-        ot_revenue = sum(ot_data[t]['hours'] * _f(self.labor_detail_widget.entries[t]['unit_price'].get()) 
-                        for t in special_types if t in self.labor_detail_widget.entries)
+    # 감독일보가 현장별로 분리되지 않은 경우 다른 현장의 매출을 포함하지 않는다.
+    from site_apps.central.src.views.pnl_dashboard_tab import load_dashboard_sources
+    from site_apps.central.src.services.pnl_dashboard_service import (
+        build_pnl_report, daily_regular_wage, DEFAULT_EXECUTION_RATES,
+    )
+    from collections import Counter
+    history, _, materials, budget, settings, vehicles, cfg, salaries, _ = load_dashboard_sources(self)
+    # 다른 현장의 감독일보를 고객별 조회에 섞지 않는다.
+    all_sites = self.daily_usage_df['Site'].dropna().unique() if 'Site' in self.daily_usage_df else []
+    selected_history = {day: record for day, record in history.items()
+                        if start_ts.date().isoformat() <= day <= end_ts.date().isoformat()
+                        and (site == '전체' or len(all_sites) <= 1)}
+    report = build_pnl_report(
+        history=selected_history, daily_usage_df=df, materials_df=materials,
+        billing_config=cfg, base_salaries=salaries, budget_df=budget,
+        settings_df=settings, vehicles=vehicles, include_unlogged_days=True,
+        include_indirect=True,
+    )
+    daily = report['daily_rows']
+    total_mat_cost = report['summary']['material_cost']
+    equipment_days = Counter()
+    for day in daily:
+        for name, count, rate in day['equipment']:
+            equipment_days[name] += count
+    if selected_history:
+        total_net_revenue = report['summary']['revenue']
+    else:
+        messagebox.showwarning('감독일보 확인', '해당 범위의 감독일보를 찾지 못해 일일기록 기성액을 적용합니다. RT와 감독일보 장비 실적을 확인하세요.')
 
     # 3. 폼에 입력 (사후실적 칸만 업데이트)
     self.cb_budget_site.set(site)
@@ -1370,7 +1248,6 @@ def fill_budget_from_actuals_impl(self):
     # 4. 실적 인건비 상세 탭 누적 업데이트
     if hasattr(self, 'actual_labor_detail_widget'):
         labor_data = self.actual_labor_detail_widget.get_data()
-        planned_labor_data = self.labor_detail_widget.get_data() if hasattr(self, 'labor_detail_widget') else {}
         for rank in ranks:
             if rank in labor_data:
                 u_count = len(rank_labor_dates[rank])
@@ -1378,13 +1255,11 @@ def fill_budget_from_actuals_impl(self):
                 if u_count > 0:
                     avg_d = t_days / u_count
                     labor_data[rank]['personnel'] = f"{u_count:g}"
-                    labor_data[rank]['period'] = f"{avg_d:g}"
+                    labor_data[rank]['period'] = f"{avg_d:.15g}"
                 else:
                     labor_data[rank]['personnel'] = ""
                     labor_data[rank]['period'] = ""
-                # [FIX] 사전예산 단가 복사
-                if rank in planned_labor_data:
-                    labor_data[rank]['unit_price'] = planned_labor_data[rank].get('unit_price', '')
+                labor_data[rank]['unit_price'] = str(daily_regular_wage(rank, salaries))
         for stype in special_types:
             if stype in labor_data:
                 u_count = len(ot_data[stype]['names'])
@@ -1396,77 +1271,38 @@ def fill_budget_from_actuals_impl(self):
                 else:
                     labor_data[stype]['personnel'] = ""
                     labor_data[stype]['period'] = ""
-                # [FIX] 사전예산 단가 복사
-                if stype in planned_labor_data:
-                    labor_data[stype]['unit_price'] = str({'연장근무':4000, '야간근무':5000, '휴일근무':7500}[stype])
+                labor_data[stype]['unit_price'] = str({'연장근무':4000, '야간근무':5000, '휴일근무':7500}[stype])
         self.actual_labor_detail_widget.set_data(labor_data)
 
     # 5. 실적 자재비 상세 탭 누적 업데이트
     if hasattr(self, 'actual_material_detail_widget'):
         current_mat_data = self.actual_material_detail_widget.get_data()
-        planned_mat_data = self.material_detail_widget.get_data() if hasattr(self, 'material_detail_widget') else []
-        film_chem_qty = (total_film_count / 250.0) if total_film_count > 0 else 0.0
-        anti_drop_qty = (total_film_count / 500.0) if total_film_count > 0 else 0.0
-        if len(material_usage_sums) > 7:
-            material_usage_sums[7] = film_chem_qty
-        if len(material_usage_sums) > 8:
-            material_usage_sums[8] = film_chem_qty
-        if len(material_usage_sums) > 9:
-            material_usage_sums[9] = anti_drop_qty
-        if len(material_usage_sums) > 10:
-            # 동위원소(선원) 구매는 작업일수가 아닌 장비 투입 실적 기준 1대(1개) 구매
-            material_usage_sums[10] = 1.0 if len(rt_dates) > 0 else 0.0
-
-        for i, qty in enumerate(material_usage_sums):
-            if i < len(current_mat_data):
-                current_mat_data[i]['qty'] = f"{qty:g}" if qty > 0 else ""
-                # [FIX] 사전예산 단가 복사
-                if i < len(planned_mat_data):
-                    current_mat_data[i]['price'] = planned_mat_data[i].get('price', '')
+        # 감독일보 RT와 일일 사용약품을 대시보드와 같은 단가·환산량으로 반영한다.
+        usage = Counter()
+        for day in daily:
+            for _, name, qty, divisor, price, _ in day['material_details']:
+                usage[name, price] += qty / divisor
+        for i, (name, spec, _, _) in enumerate(self.actual_material_detail_widget.default_items):
+            label = f'{name} {spec}'
+            current_mat_data[i]['qty'] = ''
+            for (material, price), amount in usage.items():
+                if material == '자분(흑색·형광)':
+                    material = '자분'
+                if material == '현상액' and '필름' not in label:
+                    continue
+                if material == '필름' and ('현상' in name or '정착' in name):
+                    continue
+                if material in label:
+                    current_mat_data[i].update(qty=f'{amount:.12g}', price=f'{price:g}')
+                    break
         self.actual_material_detail_widget.set_data(current_mat_data)
 
     # 6. 실적 경비 상세 탭 누적 업데이트
     if hasattr(self, 'actual_expense_detail_widget'):
         current_exp_data = self.actual_expense_detail_widget.get_data()
-        planned_exp_data = self.expense_detail_widget.get_data() if hasattr(self, 'expense_detail_widget') else {}
-
-        # [NEW] 차량 대수 및 누적 투입 일수 계산 (차량유지비용 및 감가상각비)
-        vehicle_dates_map = {}
-        vehicles_list = getattr(self, 'vehicles', [])
-        vehicle_map = {v.split('(')[0].strip(): v for v in vehicles_list}
-
-        for _, row in df.iterrows():
-            raw_v_no = str(row.get('차량번호', '')).strip()
-            date_val = str(row.get('Date', '')).strip()
-            if raw_v_no and raw_v_no.lower() not in ['nan', 'none']:
-                # Split by || or comma in case multiple vehicles are entered in one cell
-                v_list = [v.strip() for v in raw_v_no.replace('||', ',').split(',') if v.strip()]
-
-                try:
-                    dt_obj = pd.to_datetime(date_val)
-                    date_key = dt_obj.date()
-                except:
-                    date_key = date_val
-
-                for v_no in v_list:
-                    resolved_v = vehicle_map.get(v_no, v_no)
-                    if resolved_v not in vehicle_dates_map:
-                        vehicle_dates_map[resolved_v] = set()
-                    vehicle_dates_map[resolved_v].add(date_key)
-
-        total_vehicle_days = sum(len(dates) for dates in vehicle_dates_map.values())
-        starex_days = sum(len(dates) for v, dates in vehicle_dates_map.items() if '스타렉스' in v)
-        toptruck_days = sum(len(dates) for v, dates in vehicle_dates_map.items() if '탑차' in v)
-
-        for i, row_data in enumerate(current_exp_data.get('site_expense', [])):
-            # [FIX] 사전예산 단가/규격 복사 (수량은 사용자가 직접 입력)
-            if 'site_expense' in planned_exp_data and i < len(planned_exp_data['site_expense']):
-                row_data['price'] = planned_exp_data['site_expense'][i].get('price', '')
-                row_data['unit'] = planned_exp_data['site_expense'][i].get('unit', '')
-
-            # 차량유지비는 작업 행 수가 아니라 차량별 고유 사용일수로 반영한다.
-            # 같은 날짜/현장의 700A, 200A 작업에 같은 차량이 반복 저장돼도 1일이다.
-            actual_days = len(set(str(r.get('Date', '')).strip().split(' ')[0] for _, r in df.iterrows() if str(r.get('Date', '')).strip()))
+        total_vehicle_days = sum(r['vehicle_count'] for r in daily)
+        actual_days = sum(bool(r['site_consumables_cost']) for r in daily)
+        for row_data in current_exp_data.get('site_expense', []):
             cat_name = str(row_data.get('cat', '')).strip()
             cat_upper = cat_name.upper()
             item_upper = str(row_data.get('item', '')).upper()
@@ -1485,61 +1321,36 @@ def fill_budget_from_actuals_impl(self):
                 row_data['price'] = 1667
             elif any(k in cat_upper or k in item_upper for k in ['SE-175', 'SE175', 'SE-75', 'SE75', '방사성동위원소', '동위원소']):
                 row_data['ppl'] = 'N/A'
-                row_data['qty'] = f"{len(rt_dates):g}" if len(rt_dates) > 0 else ""
-                row_data['unit'] = '일'
-                row_data['price'] = 35714
+                row_data.update(cat='Se-75', cont='감가상각비에 반영', qty='', unit='일', price=0)
 
-        for i, row_data in enumerate(current_exp_data.get('depreciation', [])):
-            item = row_data.get('item', '')
-
-            updated_days = False
-            if '스타렉스' in item:
-                row_data['days'] = f"{starex_days:g}" if starex_days > 0 else ""
-                if starex_days > 0: updated_days = True
-            elif '탑차' in item:
-                row_data['days'] = f"{toptruck_days:g}" if toptruck_days > 0 else ""
-                if toptruck_days > 0: updated_days = True
-            else:
-                item_upper_clean = str(item).upper().replace(' ', '')
-                if 'SCANNER(MANUAL)' in item_upper_clean:
-                    row_data['days'] = f"{len(paut_manual_scanner_dates):g}" if len(paut_manual_scanner_dates) > 0 else ""
-                    if len(paut_manual_scanner_dates) > 0: updated_days = True
-                elif 'SCANNER(COBRA)' in item_upper_clean:
-                    row_data['days'] = f"{len(paut_cobra_scanner_dates):g}" if len(paut_cobra_scanner_dates) > 0 else ""
-                    if len(paut_cobra_scanner_dates) > 0: updated_days = True
-                elif 'PAUT' in item_upper_clean:
-                    row_data['days'] = f"{len(paut_dates):g}" if len(paut_dates) > 0 else ""
-                    if len(paut_dates) > 0: updated_days = True
-                elif 'YOKE' in str(item).upper() or ('MT' in str(item).upper() and 'PAUT' not in str(item).upper()):
-                    row_data['days'] = f"{len(mt_dates):g}" if len(mt_dates) > 0 else ""
-                    if len(mt_dates) > 0: updated_days = True
-                else:
-                    item_upper = str(item).upper().strip()
-                    matched_days = 0
-                    for e_name, e_dates in equip_dates_map.items():
-                        if e_name.upper().strip() in item_upper or item_upper in e_name.upper().strip():
-                            matched_days = max(matched_days, len(e_dates))
-                    if matched_days > 0:
-                        row_data['days'] = f"{matched_days:g}"
-                        updated_days = True
-
-            # [FIX] 사전예산 단가 복사 및 수량 처리
-            if 'depreciation' in planned_exp_data and i < len(planned_exp_data['depreciation']):
-                row_data['rate'] = planned_exp_data['depreciation'][i].get('rate', '')
-
-                if updated_days:
-                    # 일수가 자동 합산된 항목은 중복곱셈을 막기 위해 수량을 무조건 1로 강제
-                    row_data['qty'] = '1'
-                else:
-                    # 자동 합산되지 않은 항목은 빈칸일 때만 사전예산 수량 복사
-                    current_qty = str(row_data.get('qty', '')).strip()
-                    planned_qty = str(planned_exp_data['depreciation'][i].get('qty', '')).strip()
-                    if not current_qty:
-                        row_data['qty'] = planned_qty if planned_qty else '1'
-            else:
-                if updated_days or not str(row_data.get('qty', '')).strip():
-                    row_data['qty'] = '1'
-
+        depreciation = current_exp_data.setdefault('depreciation', [])
+        depreciation[:] = [r for r in depreciation if r.get('item') not in ('Se-75', 'Se-175')]
+        depreciation.append(dict(item='Se-75', spec='방사성동위원소 · 자체 RT', life='0.5',
+                                 qty='1', days='', rate=DEFAULT_EXECUTION_RATES['isotope_daily']))
+        precise = []
+        for row_data in depreciation:
+            item = row_data.get('item', '').upper().replace(' ', '')
+            for token, name in [('MANUAL', '수동 스캐너'), ('COBRA', '코브라 스캐너'),
+                                ('PAUT', 'PAUT'), ('YOKE', 'MT 요크'), ('탑차', '탑차'),
+                                ('스타렉스', '스타렉스'), ('SE-75', 'Se-75')]:
+                if token in item:
+                    row_data.update(days=str(equipment_days[name]), qty='1')
+                    if name != 'Se-75':
+                        row_data['rate'] = next((rate for day in daily for label, _, rate
+                                                 in day['equipment'] if label == name), row_data['rate'])
+                    break
+            precise.append(_f(row_data.get('rate', 0)))
+            row_data['rate'] = f"{precise[-1]:,.0f}"
+        current_exp_data['_depreciation_precise_rates'] = precise
+        current_exp_data['_daily_rounding'] = {
+            'attendance_dates': sorted(set(df['_date_ts'].dt.strftime('%Y-%m-%d'))),
+            'labor': report['summary']['regular_labor'] + report['summary']['ot_cost'],
+            'insurance': report['summary']['insurance_cost'],
+            'direct': report['summary']['direct_cost'],
+            'indirect': report['summary']['indirect_cost'],
+            'equipment': [(r['item'], str(r['qty']), str(r['days']), str(r['rate'])) for r in depreciation],
+            'depreciation': report['summary']['depreciation_cost'],
+        }
         self.actual_expense_detail_widget.set_data(current_exp_data)
 
     # KPI & Diff Update
@@ -1551,11 +1362,7 @@ def fill_budget_from_actuals_impl(self):
         a_rev = float(self.ent_budget_actual_unit_price.get().replace(',', '') or 0)
         if a_rev == 0:
             a_rev = float(self.ent_budget_actual_revenue.get().replace(',', '') or 0)
-        a_lab = float(self.ent_budget_actual_labor.get().replace(',', '') or 0)
-        a_mat = float(self.ent_budget_actual_material.get().replace(',', '') or 0)
-        a_exp = float(self.ent_budget_actual_expense.get().replace(',', '') or 0)
-        a_out = float(self.ent_budget_actual_outsource.get().replace(',', '') or 0)
-        a_cost = a_lab + a_mat + a_exp + a_out
+        a_cost = self.actual_expense_detail_widget.grand_total
         a_profit = a_rev - a_cost
         a_margin = (a_profit / a_rev * 100) if a_rev > 0 else 0.0
 

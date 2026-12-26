@@ -12,7 +12,7 @@ Pure data service with no Tkinter dependencies. Role separation:
    - Vehicles (`차량유지비 6,667원/대·일` + `탑차/스타렉스` 감가상각)
    - Consumable materials (`NDT_*` MT/PT chemicals, general consumables) & travel/meal expenses
    - Combined with statutory 4대보험 (`10.8644%`), daily site consumables (`5,000원/일`),
-     in-house RT isotope (`35,714원/일`), equipment depreciation, and optional HQ indirect (`17%`).
+     in-house Se-75 depreciation and optional HQ indirect (17%).
 """
 
 from __future__ import annotations
@@ -47,6 +47,10 @@ ANNUAL_WORKING_DAYS = 240
 INSURANCE_RATE = 0.108644
 INDIRECT_COST_RATE = 0.17
 
+SE75_PRICE = 10_300_000
+SE75_LIFE = 0.5
+SE75_DAILY = SE75_PRICE / (SE75_LIFE * 12 * 30)
+
 DEFAULT_EXECUTION_RATES: dict[str, float] = {
     # 2) 재료비 (MaterialDetail index 0..9)
     "pt_cleaner": 2200.0,         # [0] PT 세척제 (CAN)
@@ -63,7 +67,7 @@ DEFAULT_EXECUTION_RATES: dict[str, float] = {
     "vehicle_maint_daily": 6667.0,
     "consumables_daily": 3333.0,
     "welfare_daily": 1667.0,
-    "isotope_daily": 35714.0,
+    "isotope_daily": SE75_DAILY,
     # 3-(3) 외주 RT 기본 단가
     "outsource_rt_per_film": 15000.0,
     # 3-(5) 장비·차량 일별 감가상각 정밀 단가
@@ -209,9 +213,6 @@ def resolve_execution_budget_rates(
                     rates["consumables_daily"] = round(daily_p)
                 elif "복리후생" in cat_name:
                     rates["welfare_daily"] = round(daily_p)
-                elif any(k in cat_name.upper() for k in ("SE-175", "SE175", "SE-75", "SE75", "동위원소")):
-                    if unit == "일" and price < 200000:
-                        rates["isotope_daily"] = round(price)
 
             precise_list = exp_obj.get("_depreciation_precise_rates")
             dep_items = exp_obj.get("depreciation", []) or []
@@ -715,7 +716,9 @@ def compute_daily_costs_from_inputs(
 
     # Finalize integer KRW totals per day
     finalized: dict[str, dict[str, Any]] = {}
-    for day, b in by_day.items():
+    source_days = 0
+    for day in sorted(by_day):
+        b = by_day[day]
         rt_films = float(b["supervisor_rt_films"])
         is_outsource_rt_day = bool(rt_films > 0 and b["has_outsource_rt_flag"] and not b["workers"])
 
@@ -745,11 +748,12 @@ def compute_daily_costs_from_inputs(
         site_consumables_cost = (
             int(round(rates["consumables_daily"] + rates["welfare_daily"])) if is_active_day else 0
         )
-        isotope_cost = (
-            int(round(rates["isotope_daily"]))
-            if (b["has_inhouse_rt"] and not is_outsource_rt_day)
-            else 0
-        )
+        isotope_cost = 0
+        if b["has_inhouse_rt"] and not is_outsource_rt_day:
+            # Keep the fractional won until the cumulative usage amount is rounded.
+            rate = rates["isotope_daily"]
+            isotope_cost = round((source_days + 1) * rate) - round(source_days * rate)
+            source_days += 1
         insurance_cost = int(round((b["regular_labor"] + b["ot_cost"]) * INSURANCE_RATE))
         outsource_cost = (
             int(round(rt_films * rates["outsource_rt_per_film"])) if is_outsource_rt_day else 0
@@ -760,7 +764,6 @@ def compute_daily_costs_from_inputs(
             travel_meal_cost
             + vehicle_maint_cost
             + site_consumables_cost
-            + isotope_cost
             + insurance_cost
             + outsource_cost
         )
@@ -779,7 +782,9 @@ def compute_daily_costs_from_inputs(
         if starex_count > 0:
             equipment.append(("스타렉스", starex_count, rates["dep_starex"]))
         dep_total = sum(count * rate for _, count, rate in equipment)
-        depreciation_cost = int(round(dep_total))
+        depreciation_cost = int(round(dep_total)) + isotope_cost
+        if isotope_cost:
+            equipment.append(("Se-75", 1, isotope_cost))
 
         finalized[day] = {
             "workers": b["workers"],
