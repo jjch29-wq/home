@@ -52,6 +52,52 @@ class CentralPnLDashboardTest(unittest.TestCase):
         self.assertEqual(daily_regular_wage("부장 주진철", self.salaries), 200000)
         self.assertEqual(daily_regular_wage("계장 박상태", self.salaries), 150000)
 
+    def test_mixed_day_is_counted_once(self):
+        day = "2026-12-01"
+        history = {day: {"ndt_results": [
+            {"검사방법": "MT", "MT": 1},
+            {"검사방법": "PT", "PT": 2},
+        ]}}
+        report = build_pnl_report(
+            history=history, daily_usage_df=pd.DataFrame([{"Date": day, "User": "부장 주진철"}]),
+            materials_df=pd.DataFrame(), billing_config=self.billing_cfg,
+            base_salaries=self.salaries, expected_quantities={},
+        )
+        [row] = report["daily_rows"]
+        self.assertEqual(row["quantities"], {"MT": 1, "PT": 2})
+
+    def test_unpriced_quantity_and_partial_mt_rate(self):
+        day = "2026-11-06"
+        mt = {"검사방법": "MT", "MT": 2}
+        def report(details):
+            return build_pnl_report(
+                history={day: {"ndt_results": details}},
+                daily_usage_df=pd.DataFrame([{"Date": day, "User": "부장 A"}]),
+                materials_df=pd.DataFrame(), billing_config=self.billing_cfg,
+                base_salaries=self.salaries, expected_quantities={},
+            )["daily_rows"][0]
+
+        normal = report([mt])
+        mixed = report([mt, {"검사방법": "PAUT", "PAUT": 3}])
+        self.assertEqual(mixed["revenue"], normal["revenue"])
+        self.assertEqual(mixed["billed_quantities"], {"MT": 2, "PAUT": 0})
+        self.assertEqual(mixed["quantities"]["PAUT"], 3)
+        unresolved = report([{"검사방법": "PAUT", "PAUT": 3}])
+        self.assertTrue(unresolved["is_confirmed"])
+        self.assertEqual(unresolved["revenue"], 0)
+        self.assertEqual(unresolved["profit"], -unresolved["total_cost"])
+        self.assertGreater(unresolved["total_cost"], 0)
+        self.assertEqual(unresolved["billed_quantities"], {"PAUT": 0})
+        self.assertIn("PAUT 규격 미확인", unresolved["pricing_issues"])
+        self.assertFalse(normal["pricing_issues"])
+        del self.billing_cfg["LABOR_COST"]["열배관"]["일반"]["MT_MT"]
+        partial = report([mt])
+        self.assertEqual(partial["revenue"], 822)
+        self.assertIn("MT 일반 노무비 단가 누락·0원", partial["pricing_issues"])
+        self.assertTrue(partial["pricing_issues"])
+        del self.billing_cfg["MATERIAL_COST"]["MT_MT"]
+        zero = report([mt])
+        self.assertEqual(zero["billed_quantities"]["MT"], 0)
     def test_deduplicates_workers_ot_and_applies_site_expenses_and_depreciation(self):
         history = {
             "2026-12-20": {
@@ -143,6 +189,7 @@ class CentralPnLDashboardTest(unittest.TestCase):
 
         rows = {r["date"]: r for r in report["daily_rows"]}
         d20 = rows["2026-12-20"]
+        self.assertEqual(rows["2026-12-21"]["quantities"], {"MT": 1})
         self.assertEqual(d20["worker_count"], 2)
         self.assertEqual(d20["vehicle_count"], 1)
         self.assertEqual(d20["regular_labor"], 350000)
@@ -270,6 +317,7 @@ class CentralPnLDashboardTest(unittest.TestCase):
         self.assertNotIn("2026-10-25", rows)
 
         mt_day = rows["2026-10-20"]
+        self.assertEqual(mt_day["quantities"]["MT"], 6.2)
         self.assertEqual(mt_day["material_cost"], 5600)
         self.assertEqual(mt_day["vehicle_maint_cost"], 6667)
         self.assertLess(mt_day["revenue"], 1000000)  # Uses 감독일보 6.2m, NOT 일일일보 9,999,999
@@ -296,6 +344,8 @@ class CentralPnLDashboardTest(unittest.TestCase):
         u_rows = {r["date"]: r for r in unlogged_report["daily_rows"]}
         self.assertIn("2026-10-25", u_rows)
         self.assertEqual(u_rows["2026-10-25"]["revenue"], 0)
+        self.assertEqual(unlogged_report["summary"]["unlogged_cost"], u_rows["2026-10-25"]["total_cost"])
+        self.assertEqual(strict_report["summary"]["unlogged_cost"], u_rows["2026-10-25"]["direct_cost"])
         self.assertEqual(u_rows["2026-10-25"]["source"], "감독미작성")
         # Unlogged days must be tracked separately rather than inflating confirmed deficit_days
         self.assertEqual(unlogged_report["summary"]["confirmed_work_days"], 2)
@@ -305,6 +355,30 @@ class CentralPnLDashboardTest(unittest.TestCase):
             u_rows["2026-10-23"]["indirect_cost"],
             round(rt_day["direct_cost"] * 0.17),
         )
+
+    def test_monthly_overrun_is_already_in_revenue(self):
+        history = {
+            f"2026-{month}-01": {"ndt_results": [
+                {"검사방법": "MT", "MT": qty, "근무구분": "야간"}
+            ]} for month, qty in (("08", 8), ("09", 5), ("10", 2))
+        }
+        def report(month):
+            return build_pnl_report(
+                history=history, daily_usage_df=pd.DataFrame(), materials_df=pd.DataFrame(),
+                billing_config=self.billing_cfg, base_salaries=self.salaries,
+                expected_quantities={"MT_전체(야간)": "10"}, target_ym=month,
+            )
+        sep = report("2026-09")
+        row = next(a for a in sep["quota_alerts"] if a["key"] == "MT_전체(야간)")
+        self.assertEqual(row["period_excess"], 3)
+        self.assertEqual(row["breakdown"][0][:4], ("2026-09-01", 8, 5, 3))
+        self.assertEqual(sum(detail[-1] for detail in row["breakdown"]), row["overrun_revenue"])
+        rate = sep["daily_rows"][0]["revenue"] // 5
+        self.assertGreater(rate, 0)
+        self.assertEqual(sep["summary"]["overrun_revenue"], 3 * rate)
+        self.assertEqual(sep["summary"]["revenue"], 5 * rate)
+        self.assertEqual(report("2026-10")["summary"]["overrun_revenue"], 2 * rate)
+        self.assertEqual(report("전체")["summary"]["overrun_revenue"], 5 * rate)
 
     def test_quota_alerts_detect_warning_and_overrun(self):
         history = {

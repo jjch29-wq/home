@@ -482,12 +482,9 @@ def load_data_impl(self):
                 logger.debug("Loaded Settings sheet.")
             except Exception as e:
                 logger.debug("Settings sheet missing or load failed: %s. Initializing defaults.", e)
-                # Initialize with hardcoded defaults
+                from site_apps.central.src.services.labor_rates import STANDARD
                 labor_defaults = [
-                    ['Labor', r, '', '', s] for r, s in {
-                        "이사": 55250000, "부장": 55250000, "차장": 47670000, "과장": 41170000,
-                        "대리": 37920000, "계장": 34670000, "주임": 31420000, "기사": 29250000
-                    }.items()
+                    ['Labor', r, '', '', s] for r, s in STANDARD.items()
                 ]
                 material_defaults = [
                     ['Material', item, spec, unit, price] for item, spec, unit, price in [

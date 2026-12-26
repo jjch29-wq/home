@@ -4,6 +4,7 @@ from datetime import datetime
 import tkinter.messagebox as messagebox
 import re
 import math
+from site_apps.central.src.services.labor_rates import current_salaries
 from site_apps.central.src.utils.helpers import *
 
 def get_base_salaries_impl(self):
@@ -19,7 +20,7 @@ def get_base_salaries_impl(self):
             "이사": 58012500, "부장": 58012500, "차장": 50053500, "과장": 43228500,
             "대리": 39816000, "계장": 36403500, "주임": 32991000, "기사": 30712500
         }
-    return df.set_index('Name')['Rate'].to_dict()
+    return current_salaries(df.set_index('Name')['Rate'].to_dict())
 
 
 def _calculate_ot_from_worktime_impl(self, worktime_value, calculation_date):
