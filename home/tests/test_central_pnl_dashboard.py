@@ -319,12 +319,14 @@ class CentralPnLDashboardTest(unittest.TestCase):
         mt_day = rows["2026-10-20"]
         self.assertEqual(mt_day["quantities"]["MT"], 6.2)
         self.assertEqual(mt_day["material_cost"], 5600)
+        self.assertEqual(sum(item[-1] for item in mt_day["material_details"]), 5600)
         self.assertEqual(mt_day["vehicle_maint_cost"], 6667)
         self.assertLess(mt_day["revenue"], 1000000)  # Uses 감독일보 6.2m, NOT 일일일보 9,999,999
 
         rt_day = rows["2026-10-23"]
         self.assertEqual(rt_day["rt_film_count"], 45)         # Strictly 감독일보 45 films (NOT 60)
         self.assertEqual(rt_day["material_cost"], 85095)      # 45 * 1,891
+        self.assertEqual([item[-1] for item in rt_day["material_details"]], [76500, 4140, 4140, 315])
         self.assertEqual(rt_day["isotope_cost"], 35714)
         self.assertEqual(rt_day["depreciation_cost"], 16667)
 
@@ -344,6 +346,16 @@ class CentralPnLDashboardTest(unittest.TestCase):
         u_rows = {r["date"]: r for r in unlogged_report["daily_rows"]}
         self.assertIn("2026-10-25", u_rows)
         self.assertEqual(u_rows["2026-10-25"]["revenue"], 0)
+        self.assertIsNone(u_rows["2026-10-25"]["margin_pct"])
+        self.assertTrue(u_rows["2026-10-25"]["provisional"])
+        summary = unlogged_report["summary"]
+        self.assertEqual(summary["settled_profit"] + summary["provisional_profit"], summary["profit"])
+        self.assertEqual(summary["provisional_profit"], sum(
+            row["profit"] for row in u_rows.values() if row.get("pricing_issues") or not row["is_confirmed"]
+        ))
+        for row in u_rows.values():
+            self.assertEqual(sum(row["wages"].values()), row["regular_labor"])
+            self.assertEqual(round(sum(q * rate for _, q, rate in row["equipment"])), row["depreciation_cost"])
         self.assertEqual(unlogged_report["summary"]["unlogged_cost"], u_rows["2026-10-25"]["total_cost"])
         self.assertEqual(strict_report["summary"]["unlogged_cost"], u_rows["2026-10-25"]["direct_cost"])
         self.assertEqual(u_rows["2026-10-25"]["source"], "감독미작성")

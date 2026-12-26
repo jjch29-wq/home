@@ -497,9 +497,9 @@ def _new_day_bucket() -> dict[str, Any]:
     return {
         "workers": set(),
         "regular_labor": 0,
+        "wages": {},
         "ot_cost": 0,
-        "base_material_cost": 0.0,
-        "chem_material_cost": 0.0,
+        "material_items": {},
         "supervisor_rt_films": 0.0,
         "has_outsource_rt_flag": False,
         "travel_meal_cost": 0,
@@ -575,7 +575,9 @@ def compute_daily_costs_from_inputs(
                     if clean_person and clean_person != "차량점검" and clean_person not in seen_workers_by_day[day]:
                         seen_workers_by_day[day].add(clean_person)
                         bucket["workers"].add(clean_person)
-                        bucket["regular_labor"] += daily_regular_wage(clean_person, salaries)
+                        wage = daily_regular_wage(clean_person, salaries)
+                        bucket["wages"][clean_person] = wage
+                        bucket["regular_labor"] += wage
                 if worker_time_pairs:
                     bucket["has_work_activity"] = True
 
@@ -660,23 +662,26 @@ def compute_daily_costs_from_inputs(
                     chem_sig = (day, site_name, method, _clean_str(row.get("Usage", "")), chem_tuple)
                     if chem_sig not in seen_chem_signatures:
                         seen_chem_signatures.add(chem_sig)
-                        bucket["chem_material_cost"] += (
-                            cleaner_q * rates["pt_cleaner"]
-                            + penetrant_q * rates["pt_penetrant"]
-                            + developer_q * rates["pt_developer"]
-                            + white_q * rates["mt_white_paint"]
-                            + black_q * rates["mt_black_powder"]
-                        )
+                        for name, qty, key in (
+                            ("세척제", cleaner_q, "pt_cleaner"),
+                            ("침투제(형광 포함)", penetrant_q, "pt_penetrant"),
+                            ("현상제", developer_q, "pt_developer"),
+                            ("백색페인트", white_q, "mt_white_paint"),
+                            ("자분(흑색·형광)", black_q, "mt_black_powder"),
+                        ):
+                            if qty:
+                                item = (method, name, rates[key], 1)
+                                items = bucket["material_items"]
+                                items[item] = items.get(item, 0) + qty
                         bucket["has_work_activity"] = True
 
                 usage = _to_float(row.get("Usage", 0))
                 if "RT" not in method and mid and usage > 0:
                     unit_cost = mat_cost_map.get(mid, 0.0)
-                    if unit_cost > 0:
-                        bucket["base_material_cost"] += usage * unit_cost
-                        bucket["has_work_activity"] = True
-                    elif "글리세" in m_name:
-                        bucket["base_material_cost"] += usage * rates["glycerin"]
+                    if unit_cost > 0 or "글리세" in m_name:
+                        item = (method, m_name or mid, unit_cost if unit_cost > 0 else rates["glycerin"], 1)
+                        items = bucket["material_items"]
+                        items[item] = items.get(item, 0) + usage
                         bucket["has_work_activity"] = True
 
             # 6. Travel + meal expenses (일일일보 기준, 중복 저장 방어)
@@ -714,16 +719,21 @@ def compute_daily_costs_from_inputs(
         rt_films = float(b["supervisor_rt_films"])
         is_outsource_rt_day = bool(rt_films > 0 and b["has_outsource_rt_flag"] and not b["workers"])
 
-        rt_film_and_chem_cost = 0.0
+        items = b["material_items"]
         if rt_films > 0 and not is_outsource_rt_day:
-            rt_film_and_chem_cost = (
-                rt_films * rates["rt_film"]
-                + (rt_films / 250.0) * rates["rt_developer_chem"]
-                + (rt_films / 250.0) * rates["rt_fixer_chem"]
-                + (rt_films / 500.0) * rates["rt_anti_drop"]
-            )
+            for name, key, sheets in (
+                ("필름", "rt_film", 1),
+                ("현상액", "rt_developer_chem", 250),
+                ("정착액", "rt_fixer_chem", 250),
+                ("수적방지액", "rt_anti_drop", 500),
+            ):
+                items["감독일보 RT", name, rates[key], sheets] = rt_films
 
-        material_cost = int(round(b["base_material_cost"] + b["chem_material_cost"] + rt_film_and_chem_cost))
+        material_details = [
+            (source, name, qty, divisor, price, qty / divisor * price)
+            for (source, name, price, divisor), qty in items.items()
+        ]
+        material_cost = int(round(sum(detail[-1] for detail in material_details)))
 
         unique_vehicles = b["vehicles"]
         vehicle_count = len(unique_vehicles)
@@ -755,28 +765,32 @@ def compute_daily_costs_from_inputs(
             + outsource_cost
         )
 
-        dep_total = 0.0
+        equipment = []
         if b["has_paut"]:
-            dep_total += rates["dep_paut"]
+            equipment.append(("PAUT", 1, rates["dep_paut"]))
             if b["has_cobra"]:
-                dep_total += rates["dep_scanner_cobra"]
+                equipment.append(("코브라 스캐너", 1, rates["dep_scanner_cobra"]))
             if b["has_manual_scanner"]:
-                dep_total += rates["dep_scanner_manual"]
+                equipment.append(("수동 스캐너", 1, rates["dep_scanner_manual"]))
         if b["has_mt"]:
-            dep_total += rates["dep_yoke"]
+            equipment.append(("MT 요크", 1, rates["dep_yoke"]))
         if toptruck_count > 0:
-            dep_total += toptruck_count * rates["dep_toptruck"]
+            equipment.append(("탑차", toptruck_count, rates["dep_toptruck"]))
         if starex_count > 0:
-            dep_total += starex_count * rates["dep_starex"]
+            equipment.append(("스타렉스", starex_count, rates["dep_starex"]))
+        dep_total = sum(count * rate for _, count, rate in equipment)
         depreciation_cost = int(round(dep_total))
 
         finalized[day] = {
             "workers": b["workers"],
             "vehicles": unique_vehicles,
             "regular_labor": int(b["regular_labor"]),
+            "wages": b["wages"],
+            "equipment": equipment,
             "ot_cost": int(b["ot_cost"]),
             "material_cost": material_cost,
             "rt_film_count": int(round(rt_films)),
+            "material_details": material_details,
             "travel_meal_cost": travel_meal_cost,
             "vehicle_maint_cost": vehicle_maint_cost,
             "site_consumables_cost": site_consumables_cost,
@@ -902,7 +916,7 @@ def build_pnl_report(
                 continue
 
         profit = rev - total_cost
-        margin = (profit / rev * 100.0) if rev > 0 else (-100.0 if total_cost > 0 else 0.0)
+        margin = profit / rev * 100.0 if rev > 0 else None
 
         tot_rev += rev
         tot_reg_labor += reg_labor
@@ -922,8 +936,11 @@ def build_pnl_report(
             "worker_count": worker_cnt,
             "vehicle_count": len(cinfo.get("vehicles", ())),
             "rt_film_count": int(cinfo.get("rt_film_count", 0)),
+            "material_details": cinfo.get("material_details", []),
             "revenue": rev,
             "regular_labor": reg_labor,
+            "wages": cinfo.get("wages", {}),
+            "equipment": cinfo.get("equipment", []),
             "ot_cost": ot_cost,
             "material_cost": mat_cost,
             "travel_meal_cost": int(cinfo.get("travel_meal_cost", 0)),
@@ -939,7 +956,7 @@ def build_pnl_report(
             "indirect_potential": indirect_potential,
             "total_cost": total_cost,
             "profit": profit,
-            "margin_pct": round(margin, 1),
+            "margin_pct": round(margin, 1) if margin is not None else None,
         })
 
         if day in process_details:
@@ -950,7 +967,11 @@ def build_pnl_report(
 
     tot_cost = tot_direct + tot_indirect
     tot_profit = tot_rev - tot_cost
-    tot_margin = (tot_profit / tot_rev * 100.0) if tot_rev > 0 else (-100.0 if tot_cost > 0 else 0.0)
+    tot_margin = tot_profit / tot_rev * 100.0 if tot_rev > 0 else None
+    for row in daily_rows:
+        row["provisional"] = not row["is_confirmed"] or bool(row.get("pricing_issues"))
+    settled = [row for row in daily_rows if not row["provisional"]]
+    settled_profit = sum(row["profit"] for row in settled)
 
     quota_alerts = compute_quota_alerts(
         billing_rates=billing_rates,
@@ -991,7 +1012,10 @@ def build_pnl_report(
             "confirmed_work_days": confirmed_work_days,
             "total_cost": tot_cost,
             "profit": tot_profit,
-            "margin_pct": round(tot_margin, 1),
+            "margin_pct": round(tot_margin, 1) if tot_margin is not None else None,
+            "settled_profit": settled_profit,
+            "settled_days": len(settled),
+            "provisional_profit": tot_profit - settled_profit,
             "work_days": len(daily_rows),
             "deficit_days": confirmed_deficit_days,
         },

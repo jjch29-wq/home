@@ -13,6 +13,10 @@ from site_apps.central.src.runtime_config import resolve_runtime_config
 from site_apps.central.src.services.pnl_dashboard_service import build_pnl_report
 
 
+def _margin_text(value):
+    return "산정 불가" if value is None else f"{value:.1f}%"
+
+
 class PnLDashboardTab(ttk.Frame):
     """Interactive P&L and contract quota alert dashboard."""
 
@@ -183,12 +187,14 @@ class PnLDashboardTab(ttk.Frame):
         for cid, text, width, anchor in headings:
             self.pnl_tree.heading(cid, text=text)
             self.pnl_tree.column(cid, width=width, anchor=anchor)
+        self._setup_columns(self.pnl_tree, "pnl_col_widths")
 
         self.pnl_tree.tag_configure("deficit", background="#ffe4e6", foreground="#9f1239")
         self.pnl_tree.tag_configure("unlogged", background="#fef9c3", foreground="#854d0e")
         self.pnl_tree.tag_configure("even", background="#f8fafc", foreground="#0f172a")
         self.pnl_tree.tag_configure("odd", background="#ffffff", foreground="#0f172a")
         self.pnl_tree.bind("<<TreeviewSelect>>", self._on_select_daily_row)
+        self.pnl_tree.bind("<Double-1>", self._show_daily_costs)
 
         pnl_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.pnl_tree.yview)
         self.pnl_tree.configure(yscrollcommand=pnl_scroll.set)
@@ -238,8 +244,10 @@ class PnLDashboardTab(ttk.Frame):
         for cid, text, width, anchor in q_headings:
             self.quota_tree.heading(cid, text=text)
             self.quota_tree.column(cid, width=width, anchor=anchor)
+        self._setup_columns(self.quota_tree, "quota_col_widths")
 
-        self.quota_tree.tag_configure("overrun", background="#fee2e2", foreground="#991b1b")
+        self.quota_tree.tag_configure("overrun", background="#dbeafe", foreground="#1e40af")
+        self.quota_tree.tag_configure("missing_rate", background="#fee2e2", foreground="#991b1b")
         self.quota_tree.tag_configure("warning", background="#fef3c7", foreground="#92400e")
         self.quota_tree.tag_configure("subtotal", font=("맑은 고딕", 9, "bold"), background="#f1f5f9")
         self.quota_tree.tag_configure("normal", background="#ffffff", foreground="#1e293b")
@@ -414,33 +422,31 @@ class PnLDashboardTab(ttk.Frame):
 
         p_color = "#059669" if profit >= 0 else "#dc2626"
         sign = "+" if profit > 0 else ""
-        confirmed_days = int(summary.get("confirmed_work_days", summary["work_days"]))
-        disp_unlogged = int(summary.get("displayed_unlogged_days", 0))
-        self._kpi_title_labels["profit"].configure(
-            text="잠정 손익 (기성 - 원가)" if pending or unlogged_cnt else "순손익 (기성 - 원가)"
-        )
+        settled_days = summary["settled_days"]
+        provisional_days = len(rows) - settled_days
+        self._kpi_title_labels["profit"].configure(text="합산 손익" if provisional_days else "순손익")
         self._kpi_val_labels["profit"].configure(text=f"{sign}{profit:,}원", foreground=p_color)
-        if summary.get("include_unlogged_days") and disp_unlogged > 0:
-            profit_sub = (
-                f"확정 적자 {summary['deficit_days']}일 / 확정 {confirmed_days}일 "
-                f"(미작성 {disp_unlogged}일 별도)"
-            )
-        else:
-            profit_sub = f"적자 발생일 {summary['deficit_days']}일 / 확정 {confirmed_days}일"
+        profit_sub = (
+            f"확정 {settled_days}일 {summary['settled_profit']:,}원  |  "
+            f"잠정 {provisional_days}일 {summary['provisional_profit']:,}원"
+        )
+        disp_unlogged = summary["displayed_unlogged_days"]
         if disp_unlogged:
             profit_sub += f"\n미작성 {disp_unlogged}일 원가 {summary['unlogged_cost']:,}원 포함 · 상세 보기"
         elif unlogged_cnt:
             profit_sub += f"\n미작성 {unlogged_cnt}일 원가 {summary['unlogged_cost']:,}원 제외 · 상세 보기"
-        self._kpi_sub_labels["profit"].configure(text=profit_sub)
+        profit_sub += "\n확정 기준 · 감독일보 작성 및 단가 확인 완료"
+        self._kpi_sub_labels["profit"].configure(text=profit_sub, justify="left")
 
-        self._kpi_val_labels["margin"].configure(text=f"{margin:.1f}%", foreground=p_color)
+        self._kpi_title_labels["margin"].configure(text="합산 이익률 · 최근일 손익" if provisional_days else "이익률 · 최근일 손익")
+        self._kpi_val_labels["margin"].configure(text=_margin_text(margin), foreground=p_color)
         confirmed_rows = [r for r in rows if r.get("is_confirmed", True)]
         unlogged_rows = [r for r in rows if not r.get("is_confirmed", True)]
         if confirmed_rows:
             c_last = confirmed_rows[-1]
             lsign = "+" if c_last["profit"] > 0 else ""
             margin_sub = (
-                f"최근 감독일보({c_last['date']}) {'잠정 ' if c_last.get('pricing_issues') else ''}{lsign}{c_last['profit']:,}원 ({c_last['margin_pct']:.1f}%)"
+                f"최근 감독일보({c_last['date']}) {'잠정 ' if c_last.get('pricing_issues') else ''}{lsign}{c_last['profit']:,}원 ({_margin_text(c_last['margin_pct'])})"
             )
             if unlogged_rows:
                 margin_sub += f" · 미작성 최신 {unlogged_rows[-1]['date'][5:]}"
@@ -457,7 +463,7 @@ class PnLDashboardTab(ttk.Frame):
         self.pnl_tree.delete(*self.pnl_tree.get_children())
         self._rows_by_iid.clear()
         self._detail_var.set(
-            "💡 행을 클릭하면 해당 날짜의 자재·현장경비(차량·소모품·동위원소·4대보험)·감가상각 세부 내역이 표시됩니다."
+            "행 클릭 시 원가 요약 · 더블클릭 시 자재별 수량과 단가, 일자별 손익 상세 보기"
         )
 
         for idx, r in enumerate(reversed(rows)):
@@ -469,8 +475,8 @@ class PnLDashboardTab(ttk.Frame):
                 tag = "even" if idx % 2 == 1 else "odd"
             psign = "+" if r["profit"] > 0 else ""
             w_text = f"{r['worker_count']}명" if r["worker_count"] > 0 else "-"
-            margin_text = f"{r['margin_pct']:.1f}%" if r.get("is_confirmed", True) else "미작성"
-            if r.get("pricing_issues"):
+            margin_text = _margin_text(r["margin_pct"])
+            if r.get("pricing_issues") and r["margin_pct"] is not None:
                 margin_text = "잠정"
             iid = self.pnl_tree.insert(
                 "",
@@ -532,6 +538,59 @@ class PnLDashboardTab(ttk.Frame):
             f"감가상각 {r['depreciation_cost']:,}원{ind_note}"
         )
 
+    def _setup_columns(self, tree, key):
+        widths = getattr(self.main_app, "tab_config", {}).get(key, {})
+        for col in tree["columns"]:
+            width = widths.get(col) if isinstance(widths, dict) else None
+            if not isinstance(width, int) or width < 50:
+                width = tree.column(col, "width")
+            tree.column(col, width=width, minwidth=50, stretch=False, anchor="center")
+        bar = ttk.Scrollbar(tree.master, orient="horizontal", command=tree.xview)
+        tree.configure(xscrollcommand=bar.set)
+        bar.pack(side="bottom", fill="x")
+
+        def save_widths(event):
+            if self.main_app is None:
+                return
+            current = {col: tree.column(col, "width") for col in tree["columns"]}
+            if current != self.main_app.tab_config.get(key):
+                self.main_app.tab_config[key] = current
+                self.main_app.save_tab_config()
+
+        tree.bind("<ButtonRelease-1>", save_widths, add="+")
+
+    def _show_daily_costs(self, event):
+        if self.pnl_tree.identify_region(event.x, event.y) != "cell":
+            return
+        r = self._rows_by_iid.get(self.pnl_tree.identify_row(event.y))
+        if not r:
+            return
+        rows = []
+        for source, name, qty, divisor, price, amount in r["material_details"]:
+            quantity = f"{qty:,g}"
+            if source == "감독일보 RT":
+                quantity += "매"
+                if divisor > 1:
+                    quantity += f" ÷ {divisor}매/통"
+            rows.append((source, name, quantity, f"{price:,g}", f"{amount:,.2f}".rstrip("0").rstrip(".")))
+        for worker, wage in sorted(r["wages"].items()):
+            rows.append(("정시 인건비", worker, "1일", f"{wage:,}", f"{wage:,}"))
+        for name, count, rate in r["equipment"]:
+            rows.append(("감가상각", name, f"{count}대", f"{rate:,.2f}", f"{count * rate:,.2f}"))
+        for label, key in (
+            ("자재 원가", "material_cost"), ("정시 인건비", "regular_labor"),
+            ("OT 수당", "ot_cost"), ("현장·보험경비", "expense_cost"),
+            ("감가상각비", "depreciation_cost"), ("본사 간접비", "indirect_cost"),
+            ("총원가", "total_cost"), ("예상 기성액", "revenue"), ("당일 순손익", "profit"),
+        ):
+            rows.append(("손익", label, "", "", f"{r[key]:,}"))
+        self._show_detail_table(
+            f"{r['date']} 손익 상세",
+            ("구분", "항목", "수량 / 배분 기준", "단가(원)", "금액(원)"), rows,
+            f"{r['date']}  ·  {self.pnl_tree.item(self.pnl_tree.identify_row(event.y), 'values')[1]}  ·  "
+            f"자재 원가 {r['material_cost']:,}원 (합산 후 반올림)",
+        )
+
     def _show_detail_table(self, title, headings, rows, footer):
         win = tk.Toplevel(self)
         win.title(title)
@@ -542,6 +601,7 @@ class PnLDashboardTab(ttk.Frame):
             tree.column(col, width=135, anchor="center")
         for values in rows:
             tree.insert("", "end", values=values)
+        self._setup_columns(tree, "pnl_detail_" + "_".join(headings))
         scroll = ttk.Scrollbar(win, command=tree.yview)
         scroll.pack(side="right", fill="y")
         tree.configure(yscrollcommand=scroll.set)
@@ -558,6 +618,8 @@ class PnLDashboardTab(ttk.Frame):
                                 rows, f"미작성 {len(rows)}일 · 원가 {total:,}원 · 손익 계산에서 {state}")
 
     def _show_overrun(self, event):
+        if self.quota_tree.identify_region(event.x, event.y) != "cell":
+            return
         iid = self.quota_tree.identify_row(event.y)
         if not iid:
             return
@@ -610,6 +672,8 @@ class PnLDashboardTab(ttk.Frame):
             tag = item["level"] if item["level"] in ("overrun", "warning") else (
                 "subtotal" if item["is_subtotal"] else "normal"
             )
+            if item["missing_rate"] and not item["is_subtotal"]:
+                tag = "missing_rate"
             iid = self.quota_tree.insert(
                 "",
                 "end",
