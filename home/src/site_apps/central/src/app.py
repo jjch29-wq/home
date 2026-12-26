@@ -1269,12 +1269,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.notebook.add(self.tab_ndt_billing, text='기성 정산 (NDT)')
         self._load_tab_on_first_map(self.tab_ndt_billing, self.setup_ndt_billing_tab, show_loading=True)
 
-        # Tab 9: Project Execution Budget (공사실행예산서)
-        self.tab_budget = ttk.Frame(self.notebook)
-        self.notebook.add(self.tab_budget, text='공사실행예산서')
-        self.setup_budget_tab()
-
-        # Tab 9.5: Daily & Monthly P&L Dashboard (손익 대시보드)
+        # Tab 9: 손익 대시보드
         pnl_page = ttk.Frame(self.notebook)
         self.notebook.add(pnl_page, text='📊 손익 대시보드')
         self._load_tab_on_first_map(
@@ -1283,7 +1278,12 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             show_loading=True,
         )
 
-        # Tab 10: NDT Inspection Report Generator (비파괴검사 성적서/보고서)
+        # 공사실행예산서
+        self.tab_budget = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_budget, text='공사실행예산서')
+        self.setup_budget_tab()
+
+        # NDT Inspection Report Generator (비파괴검사 성적서/보고서)
         try:
             from site_apps.central.src.views.ndt_report_tab import NDTReportTab
             self.tab_ndt_report = NDTReportTab(self.notebook, main_app=self, lazy=True)

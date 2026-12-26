@@ -78,6 +78,7 @@ class TabConfigMixin:
             '월별 집계',
             '작업/감독일보',
             '기성 정산 (NDT)',
+            '📊 손익 대시보드',
             '공사실행예산서'
         ]
         try:
@@ -328,6 +329,7 @@ class TabConfigMixin:
                 '월별 집계',
                 '작업/감독일보',
                 '기성 정산 (NDT)',
+                '📊 손익 대시보드',
                 '공사실행예산서'
             ]
             self.tab_config['tab_order'] = default_tab_order
@@ -483,6 +485,7 @@ class TabConfigMixin:
                     '월별 집계',
                     '작업/감독일보',
                     '기성 정산 (NDT)',
+                    '📊 손익 대시보드',
                     '공사실행예산서'
                 ]
                 for i, tab_text in enumerate(default_order):
