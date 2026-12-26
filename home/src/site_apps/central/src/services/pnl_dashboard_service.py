@@ -29,7 +29,7 @@ from site_apps.central.src.reference_data import (
     EXPECTED_QTY_ORDER,
 )
 from site_apps.central.src.rt_quantities import corrected_rt_history, rt_counts
-from site_apps.central.src.services.ndt_calculator import calculate_billing
+from site_apps.central.src.services.ndt_calculator import calculate_billing, resolve_unit_costs
 
 
 DEFAULT_BASE_SALARIES: dict[str, int] = {
@@ -337,6 +337,8 @@ def compute_work_log_daily_revenue(
     overhead_rate: float = 1.10,
     technical_fee_rate: float = 0.20,
     location: str = "열배관",
+    process_details: dict | None = None,
+    billing_rates: dict | None = None,
 ) -> dict[str, int]:
     """Compute supervisor-log expected supply amount (KRW, VAT excluded) keyed by YYYY-MM-DD."""
     if not history or not isinstance(history, Mapping):
@@ -353,6 +355,9 @@ def compute_work_log_daily_revenue(
             continue
 
         grouped_qty: dict[tuple[str, str, str], float] = defaultdict(float)
+        quantities = defaultdict(float)
+        billed = defaultdict(float)
+        issues = set()
         for detail in day_data.get("ndt_results", []) or []:
             if not isinstance(detail, Mapping):
                 continue
@@ -362,17 +367,21 @@ def compute_work_log_daily_revenue(
             qty = float(rt_counts(detail)[0]) if method == "RT" else _to_float(detail.get(method, 0))
             if qty <= 0:
                 continue
+            quantities[method] += qty
             resolved = _resolve_billing_material_key("PAUT" if method == "UT" else method, detail)
             if resolved is None:
+                issues.add(f"{method} 규격 미확인")
                 continue
             mat_suffix, work_time = resolved
             eff_method = "PAUT" if method == "UT" else method
             grouped_qty[(eff_method, mat_suffix, work_time)] += qty
+            billed[(eff_method, mat_suffix, work_time, method)] += qty
 
-        if not grouped_qty:
+        if not quantities:
             continue
 
         day_total = 0
+        priced = set()
         for (eff_method, mat_suffix, work_time), qty in grouped_qty.items():
             res = calculate_billing(
                 quantity=round(qty, 4),
@@ -387,6 +396,23 @@ def compute_work_log_daily_revenue(
                 technical_fee_rate=technical_fee_rate,
             )
             day_total += int(res["subtotal"])
+            if billing_rates is not None:
+                billing_rates[day, eff_method, mat_suffix, work_time] = res["unit_price"]
+            if res["unit_price"] > 0:
+                priced.add((eff_method, mat_suffix, work_time))
+            if process_details is not None:
+                units = resolve_unit_costs(f"{eff_method}_{mat_suffix}", eff_method, location, work_time, material_costs, labor_costs)
+                for unit, label in zip(units, ("자재비", "노무비")):
+                    if int(float(unit or 0)) <= 0:
+                        issues.add(f"{eff_method} {work_time} {label} 단가 누락·0원")
+        if process_details is not None:
+            reflected = dict.fromkeys(quantities, 0.0)
+            for (method, suffix, shift, original), amount in billed.items():
+                if (method, suffix, shift) in priced:
+                    reflected[original] += amount
+                else:
+                    issues.add(f"{original} {shift} 단가 0원")
+            process_details[day] = (dict(quantities), reflected, sorted(issues))
         daily_revenue[str(day)] = day_total
 
     return daily_revenue
@@ -786,8 +812,12 @@ def build_pnl_report(
     material_costs = billing_config.get("MATERIAL_COST", {})
     labor_costs = billing_config.get("LABOR_COST", {})
 
+    process_details = {}
+    billing_rates = {}
     work_log_rev = compute_work_log_daily_revenue(
         history,
+        process_details=process_details,
+        billing_rates=billing_rates,
         material_costs=material_costs,
         labor_costs=labor_costs,
         overhead_rate=overhead_rate,
@@ -840,7 +870,8 @@ def build_pnl_report(
     tot_indirect_potential = 0
     tot_indirect = 0
 
-    for day in filtered_days:
+    unlogged_rows = []
+    for day in sorted(set(filtered_days).union(filtered_unlogged_days)):
         cinfo = cost_by_day.get(day, {})
         is_confirmed = day in work_log_rev
         rev = int(work_log_rev.get(day, 0))
@@ -856,12 +887,19 @@ def build_pnl_report(
         worker_cnt = len(cinfo.get("workers", ()))
 
         direct_cost = reg_labor + ot_cost + mat_cost + exp_cost + dep_cost
-        if rev == 0 and direct_cost == 0:
+        if rev == 0 and direct_cost == 0 and not is_confirmed:
             continue
 
         indirect_potential = int(round(max(0, direct_cost - outsource_cost) * INDIRECT_COST_RATE))
         indirect_cost = indirect_potential if include_indirect else 0
         total_cost = direct_cost + indirect_cost
+        if not is_confirmed:
+            unlogged_rows.append({
+                "date": day, "worker_count": worker_cnt, "direct_cost": direct_cost,
+                "indirect_cost": indirect_cost, "total_cost": total_cost,
+            })
+            if not include_unlogged_days:
+                continue
 
         profit = rev - total_cost
         margin = (profit / rev * 100.0) if rev > 0 else (-100.0 if total_cost > 0 else 0.0)
@@ -904,11 +942,18 @@ def build_pnl_report(
             "margin_pct": round(margin, 1),
         })
 
+        if day in process_details:
+            quantities, reflected, issues = process_details[day]
+            daily_rows[-1]["quantities"] = quantities
+            daily_rows[-1]["billed_quantities"] = reflected
+            daily_rows[-1]["pricing_issues"] = issues
+
     tot_cost = tot_direct + tot_indirect
     tot_profit = tot_rev - tot_cost
     tot_margin = (tot_profit / tot_rev * 100.0) if tot_rev > 0 else (-100.0 if tot_cost > 0 else 0.0)
 
     quota_alerts = compute_quota_alerts(
+        billing_rates=billing_rates,
         history=history,
         expected_quantities=expected_quantities,
         up_to_ym=None if (not target_ym or target_ym == "전체") else target_ym,
@@ -924,7 +969,11 @@ def build_pnl_report(
         "available_months": available_months,
         "daily_rows": daily_rows,
         "unlogged_days": filtered_unlogged_days,
+        "unlogged_rows": unlogged_rows,
+        "latest_activity": max(confirmed_days.union(unlogged_cost_days), default="—"),
         "summary": {
+            "unlogged_cost": sum(row["total_cost"] for row in unlogged_rows),
+            "overrun_revenue": sum(a["overrun_revenue"] for a in quota_alerts if not a["is_subtotal"]),
             "revenue": tot_rev,
             "regular_labor": tot_reg_labor,
             "ot_cost": tot_ot,
@@ -952,6 +1001,7 @@ def build_pnl_report(
 
 def compute_quota_alerts(
     *,
+    billing_rates: Mapping | None = None,
     history: Mapping[str, Any] | None,
     expected_quantities: Mapping[str, str] | None = None,
     up_to_ym: str | None = None,
@@ -964,6 +1014,10 @@ def compute_quota_alerts(
                 exp_map[k] = str(v).strip()
 
     cum_by_key: dict[str, float] = defaultdict(float)
+    period_excess = defaultdict(float)
+    breakdown = defaultdict(list)
+    amounts = defaultdict(int)
+    missing = set()
     if history and isinstance(history, Mapping):
         safe_history = corrected_rt_history(dict(history))
         valid_days = sorted(
@@ -972,6 +1026,7 @@ def compute_quota_alerts(
             and (up_to_ym is None or str(d)[:7] <= up_to_ym)
         )
         for day in valid_days:
+            daily_groups = defaultdict(float)
             day_data = safe_history.get(day) or {}
             for detail in day_data.get("ndt_results", []) or []:
                 if not isinstance(detail, Mapping):
@@ -1003,7 +1058,26 @@ def compute_quota_alerts(
                 else:
                     ref_key = f"{eff_method}_{'전체(야간)' if is_night else '전체(주간)'}"
                 if ref_key:
-                    cum_by_key[ref_key] += qty
+                    daily_groups[ref_key, eff_method, mat_suffix, work_time] += qty
+            for (key, method, suffix, shift), quantity in daily_groups.items():
+                limit = _to_float(exp_map.get(key, 0))
+                before = round(cum_by_key[key], 4)
+                cum_by_key[key] += quantity
+                if up_to_ym and day[:7] != up_to_ym:
+                    continue
+                qty = round(quantity, 4)
+                covered = min(qty, max(0, round(limit - before, 4)))
+                excess = round(qty - covered, 4)
+                if excess <= 0:
+                    continue
+                period_excess[key] += excess
+                rate = (billing_rates or {}).get((day, method, suffix, shift), 0)
+                if rate <= 0:
+                    missing.add(key)
+                # Allocate the billed subtotal so won truncation matches the daily report.
+                amount = int(qty * rate) - int(covered * rate)
+                amounts[key] += amount
+                breakdown[key].append((day, before, qty, excess, rate, amount))
 
     cum_by_key["PAUT_소계"] = sum(
         v for k, v in cum_by_key.items() if k.startswith("PAUT_") and k != "PAUT_소계"
@@ -1020,9 +1094,12 @@ def compute_quota_alerts(
         rate = (cum_val / exp_val * 100.0) if exp_val > 0 else (100.0 if cum_val > 0 else 0.0)
         remaining = exp_val - cum_val
 
-        if rate >= 100.0 and cum_val > 0:
+        if remaining < 0:
             level = "overrun"
-            badge = "초과 (설계변경)"
+            badge = "계약량 초과"
+        elif remaining == 0 and cum_val > 0:
+            level = "warning"
+            badge = "계약량 도달"
         elif rate >= 80.0:
             level = "warning"
             badge = "주의 (80%↑)"
@@ -1032,6 +1109,10 @@ def compute_quota_alerts(
 
         alerts.append({
             "key": key,
+            "period_excess": round(period_excess[key], 4),
+            "breakdown": breakdown[key],
+            "overrun_revenue": amounts[key],
+            "missing_rate": key in missing,
             "method": method,
             "spec": spec,
             "is_subtotal": spec == "소계",

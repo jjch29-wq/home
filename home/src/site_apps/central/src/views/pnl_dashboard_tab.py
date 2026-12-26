@@ -23,6 +23,7 @@ class PnLDashboardTab(ttk.Frame):
         self.include_indirect_var = tk.BooleanVar(value=False)
         self.include_unlogged_var = tk.BooleanVar(value=False)
         self.only_alerts_var = tk.BooleanVar(value=False)
+        self.only_excess_var = tk.BooleanVar(value=False)
         self._initial_month_set = False
         self._rows_by_iid: dict[str, dict] = {}
 
@@ -67,9 +68,10 @@ class PnLDashboardTab(ttk.Frame):
         )
         self._chk_unlogged.pack(side="left", padx=(0, 10))
 
+        self.source_text = tk.StringVar()
         ttk.Label(
             ctrl,
-            text="※ 수량·기성·RT매수: 감독일보 100%  |  원가(인원·OT·차량·약품·경비): 일일일보 + 실행예산",
+            textvariable=self.source_text,
             foreground="#64748b",
             font=("맑은 고딕", 8),
         ).pack(side="right")
@@ -128,6 +130,9 @@ class PnLDashboardTab(ttk.Frame):
             self._kpi_title_labels[key] = title_lbl
             self._kpi_val_labels[key] = val_lbl
             self._kpi_sub_labels[key] = sub_lbl
+            if key == "profit":
+                sub_lbl.configure(cursor="hand2")
+                sub_lbl.bind("<Button-1>", self._show_unlogged_costs)
 
         # 3. Split PanedWindow: Daily P&L Table (top) + Quota Alerts Table (bottom)
         paned = ttk.PanedWindow(self, orient="vertical")
@@ -152,7 +157,7 @@ class PnLDashboardTab(ttk.Frame):
         pnl_cols = (
             "date", "source", "workers", "revenue",
             "reg_labor", "ot_cost", "mat_cost", "exp_cost", "dep_cost",
-            "total_cost", "profit", "margin",
+            "indirect", "total_cost", "profit", "margin",
         )
         tree_wrap = ttk.Frame(top_pane)
         tree_wrap.pack(fill="both", expand=True)
@@ -170,6 +175,7 @@ class PnLDashboardTab(ttk.Frame):
             ("mat_cost", "자재 원가", 90, "e"),
             ("exp_cost", "현장·보험경비", 105, "e"),
             ("dep_cost", "감가상각비", 95, "e"),
+            ("indirect", "본사 간접비", 100, "e"),
             ("total_cost", "총 투입원가", 115, "e"),
             ("profit", "당일 순손익", 110, "e"),
             ("margin", "이익률", 75, "e"),
@@ -191,7 +197,7 @@ class PnLDashboardTab(ttk.Frame):
 
         # --- Lower Pane: Quota Exhaustion Alerts ---
         bot_pane = ttk.LabelFrame(
-            paned, text="⚠️ 계약 예상물량 소진 및 설계변경 경보 (감독일보 확정 수량 기준)", padding=6
+            paned, text="계약 예상량 소진 및 초과분 기성액 (현재 등록된 계약 예상량 기준 · 조회 기간 기성에 포함)", padding=6
         )
         paned.add(bot_pane, weight=2)
 
@@ -205,10 +211,16 @@ class PnLDashboardTab(ttk.Frame):
             bot_bar,
             text="경보 항목(80% 이상 소진/초과)만 보기",
             variable=self.only_alerts_var,
-            command=self._render_quota_rows,
+            command=self._toggle_quota_filter,
+        ).pack(side="right")
+        self.excess_filter_text = tk.StringVar(value="누적 초과분만 보기")
+        ttk.Checkbutton(
+            bot_bar, textvariable=self.excess_filter_text, variable=self.only_excess_var,
+            command=lambda: self._toggle_quota_filter(excess=True),
         ).pack(side="right")
 
-        q_cols = ("badge", "method", "spec", "expected", "cumulative", "remaining", "rate")
+        ttk.Label(bot_bar, text="초과 행 더블클릭 · 날짜별 내역", foreground="#475569").pack(side="left", padx=12)
+        q_cols = ("badge", "method", "spec", "expected", "cumulative", "remaining", "rate", "excess", "amount")
         self.quota_tree = ttk.Treeview(
             bot_pane, columns=q_cols, show="headings", selectmode="browse", height=7
         )
@@ -220,6 +232,8 @@ class PnLDashboardTab(ttk.Frame):
             ("cumulative", "누적 작업량", 115, "e"),
             ("remaining", "잔여 물량", 115, "e"),
             ("rate", "소진율(%)", 100, "e"),
+            ("excess", "누적 계약 초과량", 140, "center"),
+            ("amount", "누적 초과분 기성액(원)", 180, "center"),
         )
         for cid, text, width, anchor in q_headings:
             self.quota_tree.heading(cid, text=text)
@@ -233,6 +247,7 @@ class PnLDashboardTab(ttk.Frame):
         q_scroll = ttk.Scrollbar(bot_pane, orient="vertical", command=self.quota_tree.yview)
         self.quota_tree.configure(yscrollcommand=q_scroll.set)
         self.quota_tree.pack(side="left", fill="both", expand=True)
+        self.quota_tree.bind("<Double-1>", self._show_overrun)
         q_scroll.pack(side="right", fill="y")
 
         self._cached_quota_alerts: list[dict] = []
@@ -341,6 +356,17 @@ class PnLDashboardTab(ttk.Frame):
             "total_cost",
             text="총원가(간접포함)" if include_indirect else "총 투입원가",
         )
+        self._unlogged_rows = report["unlogged_rows"]
+        self._unlogged_included = include_unlogged
+        db = getattr(self.main_app, "db_path", None)
+        local = Path(__file__).resolve().parents[2] / "data"
+        source = "재고 경로 미확인" if not db else (
+            "로컬 재고" if Path(db).resolve().parent == local else f"재고 {Path(db).anchor}"
+        )
+        self.source_text.set(f"{source} · 최근 작업일 {report['latest_activity']}  |  기성: 감독일보 · 원가: 일일일보 + 실행예산")
+        self.pnl_tree.configure(displaycolumns=[
+            col for col in self.pnl_tree["columns"] if col != "indirect" or report["summary"]["include_indirect"]
+        ])
         self._render_kpis(report["summary"], report["daily_rows"])
         self._render_daily_rows(report["daily_rows"])
         self._cached_quota_alerts = report["quota_alerts"]
@@ -361,7 +387,14 @@ class PnLDashboardTab(ttk.Frame):
             rev_sub = f"표시 {summary['work_days']}일 (감독일보 미작성 {unlogged_cnt}일은 기성 0원)"
         else:
             rev_sub = f"감독일보 확정 {summary['work_days']}일 기준 (부가세 별도)"
-        self._kpi_sub_labels["rev"].configure(text=rev_sub)
+        pending = sum(bool(r.get("pricing_issues")) for r in rows)
+        if pending:
+            rev_sub = f"기성 확인 필요 {pending}일 포함 · 부가세 별도"
+        excess = summary["overrun_revenue"]
+        share = f"{excess / rev:.1%}" if rev > 0 else "비중 산정 불가"
+        self._kpi_sub_labels["rev"].configure(
+            text=rev_sub + f"\n이 중 계약 예상량 초과분 {excess:,}원 ({share})"
+        )
 
         self._kpi_val_labels["cost"].configure(text=f"{cost:,}원")
         if summary.get("include_indirect"):
@@ -383,6 +416,9 @@ class PnLDashboardTab(ttk.Frame):
         sign = "+" if profit > 0 else ""
         confirmed_days = int(summary.get("confirmed_work_days", summary["work_days"]))
         disp_unlogged = int(summary.get("displayed_unlogged_days", 0))
+        self._kpi_title_labels["profit"].configure(
+            text="잠정 손익 (기성 - 원가)" if pending or unlogged_cnt else "순손익 (기성 - 원가)"
+        )
         self._kpi_val_labels["profit"].configure(text=f"{sign}{profit:,}원", foreground=p_color)
         if summary.get("include_unlogged_days") and disp_unlogged > 0:
             profit_sub = (
@@ -391,6 +427,10 @@ class PnLDashboardTab(ttk.Frame):
             )
         else:
             profit_sub = f"적자 발생일 {summary['deficit_days']}일 / 확정 {confirmed_days}일"
+        if disp_unlogged:
+            profit_sub += f"\n미작성 {disp_unlogged}일 원가 {summary['unlogged_cost']:,}원 포함 · 상세 보기"
+        elif unlogged_cnt:
+            profit_sub += f"\n미작성 {unlogged_cnt}일 원가 {summary['unlogged_cost']:,}원 제외 · 상세 보기"
         self._kpi_sub_labels["profit"].configure(text=profit_sub)
 
         self._kpi_val_labels["margin"].configure(text=f"{margin:.1f}%", foreground=p_color)
@@ -400,7 +440,7 @@ class PnLDashboardTab(ttk.Frame):
             c_last = confirmed_rows[-1]
             lsign = "+" if c_last["profit"] > 0 else ""
             margin_sub = (
-                f"최근 확정({c_last['date']}): {lsign}{c_last['profit']:,}원 ({c_last['margin_pct']:.1f}%)"
+                f"최근 감독일보({c_last['date']}) {'잠정 ' if c_last.get('pricing_issues') else ''}{lsign}{c_last['profit']:,}원 ({c_last['margin_pct']:.1f}%)"
             )
             if unlogged_rows:
                 margin_sub += f" · 미작성 최신 {unlogged_rows[-1]['date'][5:]}"
@@ -430,12 +470,14 @@ class PnLDashboardTab(ttk.Frame):
             psign = "+" if r["profit"] > 0 else ""
             w_text = f"{r['worker_count']}명" if r["worker_count"] > 0 else "-"
             margin_text = f"{r['margin_pct']:.1f}%" if r.get("is_confirmed", True) else "미작성"
+            if r.get("pricing_issues"):
+                margin_text = "잠정"
             iid = self.pnl_tree.insert(
                 "",
                 "end",
                 values=(
                     r["date"],
-                    r["source"],
+                    "기성 확인 필요" if r.get("pricing_issues") else r["source"],
                     w_text,
                     f"{r['revenue']:,}",
                     f"{r['regular_labor']:,}",
@@ -443,6 +485,7 @@ class PnLDashboardTab(ttk.Frame):
                     f"{r['material_cost']:,}",
                     f"{r['expense_cost']:,}",
                     f"{r['depreciation_cost']:,}",
+                    f"{r['indirect_cost']:,}",
                     f"{r['total_cost']:,}",
                     f"{psign}{r['profit']:,}",
                     margin_text,
@@ -481,21 +524,82 @@ class PnLDashboardTab(ttk.Frame):
             else f"  |  (간접비 17% 참고: {r.get('indirect_potential', 0):,}원)"
         )
         status_note = "" if r.get("is_confirmed", True) else " [감독일보 미작성·기성 0원]"
+        if r.get("pricing_issues"):
+            status_note = " [잠정 손익 · " + " / ".join(r["pricing_issues"]) + "]"
         self._detail_var.set(
             f"[{r['date']}]{status_note} 자재 {r['material_cost']:,}원{rt_note}  |  "
             f"현장·보험경비 {r['expense_cost']:,}원 ({exp_desc})  |  "
             f"감가상각 {r['depreciation_cost']:,}원{ind_note}"
         )
 
+    def _show_detail_table(self, title, headings, rows, footer):
+        win = tk.Toplevel(self)
+        win.title(title)
+        ttk.Label(win, text=footer, padding=10).pack(anchor="w")
+        tree = ttk.Treeview(win, columns=headings, show="headings", height=min(16, len(rows)))
+        for col in headings:
+            tree.heading(col, text=col)
+            tree.column(col, width=135, anchor="center")
+        for values in rows:
+            tree.insert("", "end", values=values)
+        scroll = ttk.Scrollbar(win, command=tree.yview)
+        scroll.pack(side="right", fill="y")
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(fill="both", expand=True)
+
+    def _show_unlogged_costs(self, event=None):
+        if not self._unlogged_rows:
+            return
+        rows = [(r["date"], r["worker_count"], f"{r['direct_cost']:,}", f"{r['indirect_cost']:,}",
+                 f"{r['total_cost']:,}") for r in self._unlogged_rows]
+        total = sum(r["total_cost"] for r in self._unlogged_rows)
+        state = "포함" if self._unlogged_included else "제외"
+        self._show_detail_table("감독일보 미작성일 원가", ("작업일", "인원", "직접원가(원)", "본사 간접비(원)", "총원가(원)"),
+                                rows, f"미작성 {len(rows)}일 · 원가 {total:,}원 · 손익 계산에서 {state}")
+
+    def _show_overrun(self, event):
+        iid = self.quota_tree.identify_row(event.y)
+        if not iid:
+            return
+        item = self._quota_by_id[iid]
+        if not item["breakdown"]:
+            return
+        unit = "매" if item["method"] == "RT" else "m"
+        rows = [(day, f"{before:,}", f"{qty:,}", f"{excess:,}", f"{rate:,}" if rate else "단가 확인",
+                 f"{amount:,}") for day, before, qty, excess, rate, amount in item["breakdown"]]
+        self._show_detail_table(
+            f"{item['method']} {item['spec']} · 초과분 기성 내역",
+            ("작업일", "전일 누적량", "당일 검사량", "당일 초과량", f"단가(원/{unit})", "초과분 기성액(원)"),
+            rows, f"계약 예상량 {item['expected']:,}{unit} · 초과 {item['period_excess']:,}{unit} · 합계 {item['overrun_revenue']:,}원",
+        )
+
+    def _toggle_quota_filter(self, excess=False):
+        if excess:
+            self.only_alerts_var.set(False)
+        else:
+            self.only_excess_var.set(False)
+        self._render_quota_rows()
+
     def _render_quota_rows(self):
         self.quota_tree.delete(*self.quota_tree.get_children())
         alerts = self._cached_quota_alerts
+        self._quota_by_id = {}
+        monthly = self.month_var.get() not in ("", "전체")
+        scope = "당월" if monthly else "누적"
+        self.quota_tree.heading("excess", text="당월 신규 초과량" if monthly else "누적 계약 초과량")
+        self.quota_tree.heading("amount", text=f"{scope} 초과분 기성액(원)")
+        self.excess_filter_text.set(f"{scope} 초과분만 보기")
         non_sub = [a for a in alerts if not a["is_subtotal"]]
         over_cnt = sum(1 for a in non_sub if a["level"] == "overrun")
         warn_cnt = sum(1 for a in non_sub if a["level"] == "warning")
+        period = [a for a in non_sub if a["period_excess"] > 0]
         self._quota_summary_var.set(
-            f"설계변경 초과: {over_cnt}건  |  80% 이상 소진 주의: {warn_cnt}건"
+            f"누적 초과 {over_cnt}건  |  80~100% 소진 {warn_cnt}건  |  단가 확인 {sum(a['missing_rate'] for a in non_sub)}건"
+            + (f"  |  당월 신규 초과 {len(period)}건" if monthly else "")
+            + f"  |  {scope} 초과분 기성액 {sum(a['overrun_revenue'] for a in period):,}원"
         )
+        if self.only_excess_var.get():
+            alerts = sorted(period, key=lambda a: a["overrun_revenue"], reverse=True)
 
         only_alerts = self.only_alerts_var.get()
         for item in alerts:
@@ -506,7 +610,7 @@ class PnLDashboardTab(ttk.Frame):
             tag = item["level"] if item["level"] in ("overrun", "warning") else (
                 "subtotal" if item["is_subtotal"] else "normal"
             )
-            self.quota_tree.insert(
+            iid = self.quota_tree.insert(
                 "",
                 "end",
                 values=(
@@ -515,8 +619,11 @@ class PnLDashboardTab(ttk.Frame):
                     item["spec"],
                     fmt(item["expected"]),
                     fmt(item["cumulative"]),
-                    fmt(item["remaining"]),
+                    fmt(max(0, item["remaining"])),
                     f"{item['rate_pct']:.1f}%",
+                    "—" if item["is_subtotal"] else fmt(item["period_excess"]) + ("m" if is_len else "매"),
+                    "—" if item["is_subtotal"] else f"{item['overrun_revenue']:,}" + (" (단가 확인)" if item["missing_rate"] else ""),
                 ),
                 tags=(tag,),
             )
+            self._quota_by_id[iid] = item
