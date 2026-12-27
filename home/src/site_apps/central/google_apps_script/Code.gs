@@ -383,8 +383,8 @@ function buildRowMap(req, preserveEntryTime) {
     '입력시간': nowStr,
     'FilmCount': (req.method === 'RT') ? Number(req.qty || 0) : 0,
     // 지역난방공사 단가계약 비율
-    '제경비율': 1.10,
-    '기술료율': 0.20,
+    '제경비율': 110,
+    '기술료율': 20,
     // 핫태핑
     '핫태핑차수': req.hot_tap_stage || '',
     '핫태핑개소': req.hot_tap_joints || '',

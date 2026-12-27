@@ -638,8 +638,13 @@ def load_daily_usage_to_form_impl(self, record):
                     except: pass
             return default_val
 
-        self.ndt_overhead_var.set(get_valid_rate('제경비율', 110.0))
-        self.ndt_tech_var.set(get_valid_rate('기술료율', 20.0))
+        overhead = get_valid_rate('제경비율', 110.0)
+        tech = get_valid_rate('기술료율', 20.0)
+        # 모바일에서 계약 요율을 소수로 저장한 경우에만 %로 복원한다.
+        if (overhead, tech) == (1.1, 0.2):
+            overhead, tech = 110.0, 20.0
+        self.ndt_overhead_var.set(overhead)
+        self.ndt_tech_var.set(tech)
 
         # NDT 상세 조건 필드 로딩
         if '관경(Inch)' in record and pd.notna(record['관경(Inch)']):

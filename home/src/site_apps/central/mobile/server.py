@@ -592,8 +592,9 @@ def build_row_data(req: RecordSaveRequest, preserve_entry_time: Optional[str] = 
         "작업자": req.workers[0].user if req.workers else "",
         "User": req.workers[0].user if req.workers else "",
         "FilmCount": req.qty if req.method == 'RT' else 0,
-        "제경비율": 1.10,
-        "기술료율": 0.20,
+        # PC 일일 사용량 화면과 동일하게 백분율로 저장한다.
+        "제경비율": 110.0,
+        "기술료율": 20.0,
         "핫태핑차수": req.hot_tap_stage,
         "핫태핑개소": req.hot_tap_joints,
         "핫태핑관경": req.hot_tap_pipe,

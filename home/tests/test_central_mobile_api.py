@@ -117,6 +117,12 @@ class TestCentralMobileApi(unittest.TestCase):
                 )
                 res_save = save_record(req_save)
                 self.assertEqual(res_save["status"], "success")
+                with test_db.open("rb") as saved_file:
+                    saved_book = openpyxl.load_workbook(saved_file, read_only=True)
+                    saved_row = dict(zip(headers, next(saved_book["DailyUsage"].iter_rows(min_row=2, values_only=True))))
+                    saved_book.close()
+                self.assertEqual(saved_row["제경비율"], 110)
+                self.assertEqual(saved_row["기술료율"], 20)
 
                 # 2. Get recent records
                 res_rec = get_recent_records(date="2026-11-10")
