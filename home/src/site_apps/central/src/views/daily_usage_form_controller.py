@@ -1336,6 +1336,9 @@ def _get_inout_session_data_impl(self):
         },
         'trans': {
             'material': self.cb_material.get().strip(),
+            'registration_kind': self.registration_kind.get(),
+            'equipment_name': self.cb_eq_name.get(),
+            'due': self.due.get(),
             'type': self.cb_type.get().strip(),
             'qty': self.ent_qty.get().strip(),
             'site': self.cb_trans_site.get().strip(),
@@ -1363,13 +1366,21 @@ def _set_inout_session_data_impl(self, data):
     self.cb_mfr.set(reg.get('mfr', ''))
     self.cb_origin.set(reg.get('origin', ''))
     self.ent_reorder.delete(0, tk.END); self.ent_reorder.insert(0, reg.get('reorder', '0'))
-    self.ent_init.delete(0, tk.END); self.ent_init.insert(0, reg.get('init', '0'))
     self.ent_price.delete(0, tk.END); self.ent_price.insert(0, reg.get('price', '0'))
     self.ent_cost.delete(0, tk.END); self.ent_cost.insert(0, reg.get('cost', '0'))
 
     trans = data.get('trans', {})
+    self.registration_kind.set(trans.get('registration_kind', '자재'))
+    self._registration_mode()
+    self.ent_init.delete(0, tk.END)
+    self.ent_init.insert(0, reg.get('init', '0'))
+    self.cb_eq_name.set(trans.get('equipment_name', ''))
     self.cb_material.set(trans.get('material', ''))
     self.cb_type.set(trans.get('type', 'OUT'))
+    self.cb_type.set({'IN': '입고', 'OUT': '출고'}.get(self.cb_type.get(), self.cb_type.get()))
+    self.on_material_selected()
+    self.due.delete(0, tk.END)
+    self.due.insert(0, trans.get('due', ''))
     self.ent_qty.delete(0, tk.END); self.ent_qty.insert(0, trans.get('qty', ''))
     self.cb_trans_site.set(trans.get('site', ''))
     self.cb_warehouse.set(trans.get('warehouse', ''))

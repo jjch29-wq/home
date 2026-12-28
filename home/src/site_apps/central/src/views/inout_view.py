@@ -13,6 +13,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
 import pandas as pd
+from ..method_catalog import transaction_methods
+from .registration_catalog import setup_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +28,43 @@ def transaction_chemical_quantities(name, material, quantity):
     return model, {f'NDT_{key}': quantity if key == model else 0
                    for key in ('백색페인트', '흑색자분')}
 
+def history_equipment(*fields):
+    parts = []
+    for field in fields:
+        for part in re.split(r'[;\r\n]+', str(field)):
+            name = re.sub(r'(?i)\[\s*nan\s*\]|\(\s*nan\s*\)', '', part).strip()
+            if name.lower() not in ('', '-', 'none', 'nan', '<na>'):
+                parts.append(name)
+    return parts
+
+
 class InoutViewMixin:
+    def _show_history_equipment(self, event):
+        tree = self.inout_tree
+        item = tree.identify_row(event.y)
+        if not item or tree.identify_region(event.x, event.y) != 'cell':
+            return
+        parts = self._history_equipment.get(item, [])
+        if not parts:
+            return
+        dialog = tk.Toplevel(tree)
+        dialog.title(f"장비 상세 · {tree.set(item, '날짜')} · {tree.set(item, '현장')} · {len(parts)}건")
+        dialog.transient(tree.winfo_toplevel())
+        details = tk.Text(dialog, wrap='word', width=75, height=min(20, len(parts)*2+3),
+                          padx=14, pady=12, font=('Malgun Gothic', 10))
+        scroll = ttk.Scrollbar(dialog, command=details.yview)
+        scroll.pack(side='right', fill='y')
+        details.configure(yscrollcommand=scroll.set)
+        details.pack(fill='both', expand=True)
+        for i, part in enumerate(parts, 1):
+            details.insert('end', f'{i}.  {part}\n')
+        for key in ('SN', '규격'):
+            value = tree.set(item, key)
+            if value and value != '-':
+                details.insert('end', f'\n{key}  {value}')
+        details.configure(state='disabled')
+        dialog.bind('<Escape>', lambda e: dialog.destroy())
+        ttk.Button(dialog, text='닫기', command=dialog.destroy).pack(pady=6)
     """입출고 탭 UI 배치, 자재 등록, 입출고 내역 추가/수정/삭제 관리 Mixin"""
     def setup_inout_tab(self):
         # Main PanedWindow (Vertical): Top (Registration) vs Bottom (History)
@@ -35,14 +73,24 @@ class InoutViewMixin:
         
         # Horizontal PanedWindow for Registration Sections (Side-by-Side)
         self.inout_top_paned = ttk.Panedwindow(self.inout_paned, orient='horizontal')
-        self.inout_paned.add(self.inout_top_paned, weight=1)
+        self.inout_paned.add(self.inout_top_paned, weight=0)
         
         # Save sash position on adjustment
         self.inout_paned.bind("<ButtonRelease-1>", lambda e: self.save_tab_config())
         
         # Side 1: New Material Registration
-        reg_container = ttk.Frame(self.inout_top_paned)
-        self.inout_top_paned.add(reg_container, weight=1)
+        reg_container = tk.Toplevel(self.tab_inout)
+        reg_container.withdraw()
+        reg_container.title("자재 / 장비 신규 등록")
+        reg_container.protocol("WM_DELETE_WINDOW", reg_container.withdraw)
+        self.registration_window = reg_container
+        setup_catalog(self, reg_container)
+        modes = ttk.Frame(reg_container)
+        modes.pack(fill='x', padx=10, pady=5)
+        self.registration_kind = tk.StringVar(master=modes, value="자재")
+        for kind in ("자재", "장비"):
+            ttk.Radiobutton(modes, text=kind, value=kind, variable=self.registration_kind,
+                            command=self._registration_mode).pack(side='left', padx=8)
         
         # Frame for Registration (Directly packed)
         reg_frame = ttk.LabelFrame(reg_container, text="📦 자재 / 장비 신규 등록")
@@ -157,6 +205,16 @@ class InoutViewMixin:
         # Row 8
         btn_reg = ttk.Button(reg_frame, text="➕ 자재 / 장비 등록", command=self.register_material, style="Primary.TButton")
         btn_reg.grid(row=8, column=0, columnspan=4, pady=10)
+        self._registration_mode()
+        for box, attr in ((self.cb_item_name, 'registration_items'),
+                          (self.cb_eq_name, 'registration_equipment'),
+                          (self.cb_model, 'registration_models')):
+            self.enable_autocomplete(box, values_list_attr=attr)
+        for flag in self.registration_methods.values():
+            flag.trace_add('write', self._registration_filter_changed)
+        for box in (self.cb_item_name, self.cb_eq_name):
+            box.bind('<<ComboboxSelected>>', self._filter_registration, add='+')
+        self.cb_model.configure(postcommand=self._filter_registration)
         
 
         
@@ -180,6 +238,9 @@ class InoutViewMixin:
         
         self.cb_material = ttk.Combobox(mat_sel_container, width=45, font=('Malgun Gothic', 10))
         self.cb_material.pack(side='left', fill='x', expand=True)
+        ttk.Button(mat_sel_container, text="＋ 신규 등록", command=reg_container.deiconify).pack(side='right', padx=6)
+        self.stock_hint = ttk.Label(trans_frame, foreground='#155676', text="품목을 선택하면 재고와 위치가 표시됩니다.")
+        self.stock_hint.grid(row=1, column=0, columnspan=4, sticky='w', padx=5, pady=3)
         self.cb_material.bind('<<ComboboxSelected>>', self.on_material_selected)
         self.cb_material.bind('<Return>', lambda e: self.cb_type.focus_set())
         
@@ -191,7 +252,15 @@ class InoutViewMixin:
         btn_mat_search.place(relx=1.0, x=-20, rely=0.5, anchor='e', width=18, height=18)
         
         # Register autocomplete for material selection
-        self.enable_autocomplete(self.cb_material, values_list=[]) # Initial empty, will be updated
+        filters = ttk.Frame(trans_frame)
+        filters.grid(row=0, column=0, columnspan=4, sticky='w', padx=5, pady=4)
+        self.transaction_method = tk.StringVar(master=filters, value='전체')
+        ttk.Label(filters, text='검사 방법').pack(side='left', padx=(0, 12))
+        from .registration_catalog import METHODS
+        for method in ('전체', *METHODS, '미분류'):
+            ttk.Radiobutton(filters, text=method, value=method, variable=self.transaction_method,
+                            command=self._filter_transaction_choices).pack(side='left', padx=6)
+        self.enable_autocomplete(self.cb_material, values_list_attr='transaction_suggestions')
         self.update_material_combo()
         
         # Model List display - Moved to row 4 for narrower fit
@@ -205,9 +274,9 @@ class InoutViewMixin:
         self.list_models.config(yscrollcommand=model_vsb.set)
         
         ttk.Label(trans_frame, text="구분:").grid(row=1, column=0, padx=5, pady=2, sticky='w')
-        self.cb_type = ttk.Combobox(trans_frame, values=["IN", "OUT"], state="readonly", width=15)
+        self.cb_type = ttk.Combobox(trans_frame, values=["입고", "출고"], state="readonly", width=15)
         self.cb_type.grid(row=1, column=1, padx=5, pady=2, sticky='ew')
-        self.cb_type.set("OUT")
+        self.cb_type.set("출고")
         self.cb_type.bind('<Return>', lambda e: self.ent_qty.focus_set())
         
         ttk.Label(trans_frame, text="수량:").grid(row=1, column=2, padx=5, pady=2, sticky='w')
@@ -239,7 +308,26 @@ class InoutViewMixin:
         self.ent_note.bind('<Return>', lambda e: btn_trans.focus_set())
         
         btn_trans = ttk.Button(trans_frame, text="💾 기록 저장", command=self.add_transaction, style="Action.TButton")
-        btn_trans.grid(row=5, column=0, columnspan=4, pady=10)
+        btn_trans.grid(row=6, column=0, columnspan=4, pady=6)
+        for widget in trans_frame.winfo_children():
+            row = int(widget.grid_info()['row'])
+            if 1 <= row <= 4 and widget is not self.stock_hint:
+                widget.grid_configure(row=row + 1)
+        self.due_label = ttk.Label(trans_frame, text="반납 예정일:")
+        self.due_label.grid(row=6, column=0, sticky='w', padx=5)
+        self.due = ttk.Entry(trans_frame, width=14)
+        self.due.grid(row=6, column=1, sticky='w', padx=5)
+        self.due_label.grid_remove()
+        self.due.grid_remove()
+        self.cb_type.bind('<<ComboboxSelected>>', self._show_due)
+        self.cb_material.bind('<Return>', self.on_material_selected)
+        self.cb_material.bind('<FocusOut>', self.on_material_selected, add='+')
+        for widget in trans_frame.winfo_children():
+            if widget is not filters and widget.winfo_manager() == 'grid':
+                widget.grid_configure(row=int(widget.grid_info()['row']) + 1)
+        self.due.grid_configure(row=7)
+        self.due_label.grid_configure(row=7)
+        self._show_due()
         
         # Frame for displaying transaction history
         history_frame = ttk.LabelFrame(history_container, text="📜 최근 입출고 내역")
@@ -341,6 +429,8 @@ class InoutViewMixin:
         self.enable_tree_column_drag(self.inout_tree, context_menu_handler=_show_inout_tree_context_menu)
         self.inout_tree.bind('<ButtonRelease-1>', lambda e: self.save_tab_config(), add='+')
         self.inout_tree.bind('<F5>', lambda e: (self.refresh_inout_history(), 'break')[1])
+        self.inout_tree.bind('<Double-1>', self._show_history_equipment, add='+')
+        self.inout_tree.heading('장비명', text='장비명 (더블클릭 상세)')
 
         self.inout_tree.grid(row=0, column=0, sticky='nsew')
         inout_vsb.grid(row=0, column=1, sticky='ns')
@@ -363,13 +453,9 @@ class InoutViewMixin:
                 total_h = self.inout_paned.winfo_height()
                 if total_h > 200:
                     # Set vertical sash to 40% of total height (registration area smaller)
-                    new_pos = int(total_h * 0.4)
+                    new_pos = min(self.inout_top_paned.winfo_reqheight(), int(total_h * 0.65))
                     self.inout_paned.sashpos(0, new_pos)
                     
-                    # Set horizontal sash for side-by-side
-                    total_w = self.inout_top_paned.winfo_width()
-                    if total_w > 200:
-                        self.inout_top_paned.sashpos(0, int(total_w * 0.45))
                     print(f"Set inout sash to {new_pos} (total height: {total_h})")
         except Exception as e:
             print(f"Error ensuring inout sash visibility: {e}")
@@ -477,6 +563,8 @@ class InoutViewMixin:
     def update_material_combo(self):
         """Update both In/Out and Daily Usage material comboboxes with unified list"""
         mat_list = []
+        self.transaction_choices = {}
+        self.transaction_methods_by_id = {}
         inactive_ids = set()
         inactive_names = set()
         if not hasattr(self, '_mat_display_cache'):
@@ -499,9 +587,9 @@ class InoutViewMixin:
                 if not name or str(name).strip() == '':
                     continue
                 
-                sn = str(getattr(row, 'SN', '') or '').strip()
-                spec = str(getattr(row, '규격', '') or '').strip()
-                model = str(getattr(row, '모델명', '') or '').strip()
+                sn = self.clean_nan(getattr(row, 'SN', ''))
+                spec = self.clean_nan(getattr(row, '규격', ''))
+                model = self.clean_nan(getattr(row, '모델명', ''))
                 
                 display = name
                 if sn: display = f"{name}-{sn}"
@@ -509,6 +597,8 @@ class InoutViewMixin:
                 if spec: display = f"{display} [{spec}]"
                 
                 mat_list.append(display)
+                self.transaction_choices.setdefault(str(display).strip(), []).append(mat_id)
+                self.transaction_methods_by_id[norm_id] = transaction_methods(row._asdict())
                 if mat_id is not None:
                     self._mat_display_cache[mat_id] = display
                 if norm_id:
@@ -525,6 +615,13 @@ class InoutViewMixin:
                 name = self.get_material_display_name(mat_id)
                 if name: history_materials.append(name)
         
+        for label, ids in list(self.transaction_choices.items()):
+            if len(ids) > 1:
+                for mid in ids:
+                    option = f"{label} · ID {mid}"
+                    self.transaction_choices[option] = [mid]
+                    mat_list.append(option)
+
         # Merge database items with centralized films list and historical materials, unique and sort
         all_vals = list(set([str(m) for m in mat_list + self.carestream_films + history_materials if pd.notna(m) and str(m).strip()]))
         all_vals.sort()
@@ -532,7 +629,7 @@ class InoutViewMixin:
         # Update ComboBoxes
         self.cached_material_list = all_vals
         if hasattr(self, 'cb_material'):
-            self.cb_material['values'] = all_vals
+            self._filter_transaction_choices()
         if hasattr(self, 'cb_daily_material'):
             if isinstance(self.cb_daily_material, ttk.Combobox):
                 # [NEW] Filter: Only include actual consumables (films, chemicals) in the material dropdown
@@ -963,6 +1060,8 @@ class InoutViewMixin:
             eq_vals = list(getattr(self, 'equipments', []) or [])
             eq_vals.extend(non_consumable_names)
             self.cb_eq_name['values'] = sorted(list(set(eq_vals)))
+            self.registration_all_equipment = sorted(set(eq_vals))
+            self._filter_registration()
             
         # [FIX] Do NOT overwrite cb_filter_name values here; it was already set with consumable filtering above.
         # Just ensure the autocomplete list is refreshed when already ready (create_widgets schedules initial pass via after(200)).
@@ -995,6 +1094,11 @@ class InoutViewMixin:
             messagebox.showwarning("입력 오류", "재고, 단가, 원가 정보는 숫자여야 합니다.")
             return
             
+        if self.registration_kind.get() == '장비':
+            item_name = ''
+        else:
+            eq_name = ''
+            eq_code = sn = ''
         if not item_name and not eq_name:
             messagebox.showwarning("입력 오류", "자재명 또는 장비명을 입력해주세요.")
             return
@@ -1004,9 +1108,6 @@ class InoutViewMixin:
         
         old_materials = self.materials_df.copy(deep=True)
         old_equipments = list(getattr(self, 'equipments', []))
-        if is_equipment and hasattr(self, 'equipments') and eq_name not in self.equipments:
-            self.equipments.append(eq_name)
-        
         # Generate MaterialID
         if self.materials_df.empty:
             mat_id = 1
@@ -1017,11 +1118,24 @@ class InoutViewMixin:
         # Extract SN from Model Name (Now using newly added model name combobox)
         model_name = self.cb_model.get().strip() if hasattr(self, 'cb_model') else ''
         new_model, new_sn = self.extract_sn_from_model(model_name, sn)
+        if new_model and not self.materials_df.empty:
+            existing = self.materials_df
+            models = existing.get('모델명', pd.Series('', index=existing.index)).fillna('').astype(str).str.strip()
+            specs = existing.get('규격', pd.Series('', index=existing.index)).fillna('').astype(str).str.strip()
+            matches = existing[(models.str.casefold() == new_model.casefold()) & (specs.str.casefold() == spec.casefold())]
+            if len(matches):
+                names = ', '.join(matches['품목명'].astype(str).unique()[:4])
+                if not messagebox.askyesno('기존 재고 확인', f'{names} · 동일 모델과 규격 {len(matches)}건이 있습니다.\n별도 품목으로 등록할까요?', parent=self.registration_window):
+                    return
+        if is_equipment and hasattr(self, 'equipments') and eq_name not in self.equipments:
+            self.equipments.append(eq_name)
         new_row = {
             'MaterialID': mat_id,
+            '검사방법': '/'.join(k for k, flag in self.registration_methods.items() if flag.get()),
             '회사코드': co_code,
             '관리품번': eq_code,
             '품목명': final_item_name,
+            '등록구분': '장비' if is_equipment else '자재',
             'SN': new_sn,
             '창고': '',
             '모델명': new_model,
@@ -1034,7 +1148,7 @@ class InoutViewMixin:
             '원가': cost_val,
             '관리단위': unit if unit else 'EA',
             '수량': init_stock,
-            '재고하한': reorder_point,
+            '재고하한': 0 if is_equipment else reorder_point,
             'Active': 1
         }
         
@@ -1070,6 +1184,10 @@ class InoutViewMixin:
         self.ent_reorder.insert(0, "0")
         self.ent_init.delete(0, tk.END)
         self.ent_init.insert(0, "0")
+        self._registration_mode()
+        self.registration_window.withdraw()
+        for flag in self.registration_methods.values():
+            flag.set(False)
         # Clear additional fields
         if hasattr(self, 'cb_model'):
             self.cb_model.set('')
@@ -1082,7 +1200,8 @@ class InoutViewMixin:
         """Record an IN or OUT transaction"""
         try:
             mat_selection = self.cb_material.get().strip()
-            t_type = self.cb_type.get()
+            action = self.cb_type.get()
+            t_type = {'반출': 'OUT', '반납': 'IN', '입고': 'IN', '출고': 'OUT'}.get(action, action)
             user = self.ent_user.get().strip()
             
             if not mat_selection:
@@ -1118,15 +1237,34 @@ class InoutViewMixin:
                 # If exact match fails, try a case-insensitive or stripped match
                 mat_rows = self.materials_df[self.materials_df['품목명'].str.strip() == pure_mat_name]
             
-            if mat_rows.empty:
+            selected = self._transaction_item()
+            if selected is not None:
+                mat_id = selected['MaterialID']
+                pure_mat_name = selected['품목명']
+                equipment = self._equipment_item(selected)
+                if equipment != (action in ('반출', '반납')):
+                    self.on_material_selected()
+                    messagebox.showwarning("선택 확인", "품목에 맞는 구분과 수량을 확인해주세요.")
+                    return
+                if equipment and t_type == 'OUT' and self.due.get().strip():
+                    try:
+                        due = datetime.date.fromisoformat(self.due.get().strip())
+                    except ValueError:
+                        messagebox.showwarning("날짜 확인", "반납 예정일을 YYYY-MM-DD 형식으로 입력하세요.")
+                        return
+                    note = f"반납 예정일 {due} {note}".strip()
+            elif mat_selection in self.transaction_choices or not mat_rows.empty:
+                messagebox.showwarning("선택 확인", "목록에서 일련번호·규격 또는 ID가 표시된 품목을 선택하세요.")
+                return
+            else:
                 # [NEW] Ask to register new material instead of just showing error
                 confirm = messagebox.askyesno("신규 자재", f"'{pure_mat_name}'은(는) 등록되지 않은 자재입니다. 신규 자재로 등록하고 진행할까요?")
                 if confirm:
                     mat_id = self.register_new_material(pure_mat_name)
                 else:
                     return
-            else:
-                mat_id = mat_rows['MaterialID'].values[0]
+                if not mat_id:
+                    return
             
             old_materials = self.materials_df.copy(deep=True)
             old_transactions = self.transactions_df.copy(deep=True)
@@ -1191,6 +1329,8 @@ class InoutViewMixin:
             
             # Clear UI fields
             self.ent_qty.delete(0, tk.END)
+            self.due.delete(0, tk.END)
+            self.on_material_selected()
             self.ent_note.delete(0, tk.END)
             if hasattr(self, 'ent_user') and hasattr(self.ent_user, 'set'):
                 self.ent_user.set('')
@@ -1228,6 +1368,7 @@ class InoutViewMixin:
 
             # 1. Clear existing view
             self.inout_tree.delete(*self.inout_tree.get_children())
+            self._history_equipment = {}
             
             # 2. Prepare Transaction Records
             df_trans = pd.DataFrame()
@@ -1342,7 +1483,7 @@ class InoutViewMixin:
                     aux_eq = str(row.get('보조장비', '')).strip()
                     if eq_name == 'nan': eq_name = ''
                     if aux_eq == 'nan': aux_eq = ''
-                    full_eq = f"{eq_name} ({aux_eq})" if (eq_name and aux_eq) else (eq_name if eq_name else (aux_eq if aux_eq else ""))
+                    full_eq = '; '.join(history_equipment(eq_name, aux_eq))
 
                     has_chem = any(v > 0 for v in ndt_vals_list)
                     has_mat = bool(mat_id and self._is_consumable_material(mat_name, method_val))
@@ -1510,6 +1651,9 @@ class InoutViewMixin:
                     except:
                         qty_str = self.clean_nan(raw_qty)
 
+                    if ''.join(str(row.get('품목명', '')).split()).upper() == 'MT약품':
+                        qty_str = ""
+
                     # NDT columns formatting
                     def _q_str(val):
                         try:
@@ -1517,12 +1661,16 @@ class InoutViewMixin:
                             return f"{v:g}" if v > 0 else ""
                         except: return ""
 
-                    self.inout_tree.insert('', tk.END, values=(
+                    parts = history_equipment(row.get('장비명', ''))
+                    summary = parts[0] if parts else '-'
+                    if len(parts) > 1:
+                        summary = f'{summary} 외 {len(parts)-1}건'
+                    item = self.inout_tree.insert('', tk.END, values=(
                         usage_date,
                         self.clean_nan(row.get('Site', '')),
                         self.clean_nan(row.get('Type', '-')),
                         self.clean_nan(row.get('품목명', '')),
-                        self.clean_nan(row.get('장비명', '')),
+                        summary,
                         qty_str,
                         _q_str(row.get('NDT_세척제', 0)),
                         _q_str(row.get('NDT_침투제', 0)),
@@ -1536,6 +1684,7 @@ class InoutViewMixin:
                         self.clean_nan(row.get('Note', '')),
                         fee_str
                     ), tags=(str(row.get('OrigIdx', '')), row.get('Source', 'TRANS')))
+                    self._history_equipment[item] = parts
 
 
                 except Exception as e:
@@ -1613,9 +1762,165 @@ class InoutViewMixin:
 
         messagebox.showinfo("완료", "거래 기록이 삭제되었습니다.")
 
-    def on_material_selected(self, *args, **kwargs):
-        from site_apps.central.src.controllers.event_controller import on_material_selected_impl
-        return on_material_selected_impl(self, *args, **kwargs)
+    def _registration_filter_changed(self, *args):
+        previous = ((self.cb_eq_name, self.registration_equipment),
+                    (self.cb_item_name, self.registration_items))
+        self._filter_registration()
+        for box, old in previous:
+            if box.get() in old and box.get() not in box['values']:
+                box.set('')
+                self.cb_model.set('')
+                self._filter_registration()
+
+    def _filter_registration(self, *args):
+        from .registration_catalog import PRODUCTS
+        selected = {key for key, flag in self.registration_methods.items() if flag.get()}
+        kind = self.registration_kind.get()
+        current = self.cb_eq_name.get() if kind == '장비' else self.cb_item_name.get()
+        names = {'장비': set(), '자재': set()}
+        models = set()
+        if selected:
+            for row in self.materials_df.to_dict('records'):
+                if str(row.get('Active', 1)) in ('0', '0.0', 'False') or not selected.intersection(transaction_methods(row)):
+                    continue
+                name = self.clean_nan(row.get('품목명', ''))
+                if not name:
+                    continue
+                group = self.clean_nan(row.get('등록구분', ''))
+                if group not in names:
+                    group = '자재' if self._is_consumable_material(name, '') else '장비'
+                names[group].add(name)
+                if group == kind and (not current or current == name):
+                    models.add(self.clean_nan(row.get('모델명', '')))
+            for _, methods, group, name, model, *_ in PRODUCTS:
+                if selected.intersection(methods.split('/')):
+                    names[group].add(name)
+                    if group == kind and (not current or current == name):
+                        models.add(model)
+            if 'RT' in selected:
+                names['자재'].update(getattr(self, 'carestream_films', []))
+            self.registration_items = sorted(names['자재'])
+            self.registration_equipment = sorted(names['장비'])
+            self.registration_models = sorted(models - {''})
+        else:
+            self.registration_items = getattr(self, 'item_name_list', [])
+            self.registration_equipment = getattr(self, 'registration_all_equipment', getattr(self, 'equipments', []))
+            self.registration_models = getattr(self, 'model_list', [])
+        self.cb_item_name['values'] = self.registration_items
+        self.cb_eq_name['values'] = self.registration_equipment
+        self.cb_model['values'] = self.registration_models
+
+    def _registration_mode(self):
+        self._filter_registration()
+        equipment = self.registration_kind.get() == '장비'
+        frame = self.cb_eq_code.master
+        for row, col in ((0, 2), (1, 2), (2, 2), (1, 0), (6, 2)):
+            for column in (col, col + 1):
+                for widget in frame.winfo_children():
+                    info = getattr(widget, '_registration_cell', None)
+                    if info is None:
+                        info = (widget.grid_info()['row'], widget.grid_info()['column'])
+                        widget._registration_cell = info
+                    if info == (row, column):
+                        visible = equipment if col == 2 and row < 3 else not equipment
+                        if visible:
+                            widget.grid()
+                        else:
+                            widget.grid_remove()
+        if self.ent_init.get() in ('0', '1'):
+            self.ent_init.delete(0, 'end')
+            self.ent_init.insert(0, '1' if equipment else '0')
+        self.cb_co_code.bind('<Return>', lambda e: (self.cb_eq_code if equipment else self.cb_item_name).focus_set())
+        self.cb_item_name.bind('<Return>', lambda e: self.cb_model.focus_set())
+        self.cb_model.bind('<Return>', lambda e: (self.ent_sn if equipment else self.cb_class).focus_set())
+        self.cb_origin.bind('<Return>', lambda e: self.ent_init.focus_set())
+        self.ent_init.bind('<Return>', lambda e: (self.ent_price if equipment else self.ent_reorder).focus_set())
+
+    def _transaction_allowed(self, mid):
+        method = self.transaction_method.get()
+        methods = self.transaction_methods_by_id.get(self.normalize_id(mid), set())
+        if method == '전체':
+            return True
+        if method == '미분류':
+            return not methods
+        if method == '공통':
+            return len(methods) > 1 or '공통' in methods
+        return method in methods
+
+    def _filter_transaction_choices(self):
+        method = self.transaction_method.get()
+        choices = []
+        for label in self.cached_material_list:
+            ids = self.transaction_choices.get(label, [])
+            if method == '전체' or any(self._transaction_allowed(mid) for mid in ids):
+                choices.append(label)
+            elif not ids:
+                methods = transaction_methods({'품목명': label})
+                if method in methods or (method == '미분류' and not methods) or (method == '공통' and len(methods) > 1):
+                    choices.append(label)
+        self.transaction_suggestions = choices
+        self.cb_material['values'] = choices
+        if self.cb_material.get() and self.cb_material.get() not in choices:
+            self.cb_material.set('')
+            self.on_material_selected()
+
+    def _transaction_item(self):
+        label = self.cb_material.get().strip()
+        ids = self.transaction_choices.get(label, [])
+        if len(ids) != 1 or not self._transaction_allowed(ids[0]):
+            return None
+        rows = self.materials_df[self.materials_df['MaterialID'] == ids[0]]
+        return rows.iloc[0] if len(rows) == 1 else None
+
+    def _equipment_item(self, item):
+        kind = self.clean_nan(item.get('등록구분', ''))
+        if kind in ('장비', '자재'):
+            return kind == '장비'
+        return item['품목명'] in getattr(self, 'equipments', [])
+
+    def _show_due(self, event=None):
+        for widget in (self.due_label, self.due):
+            if self.cb_type.get() == '반출':
+                widget.grid()
+            else:
+                widget.grid_remove()
+
+    def on_material_selected(self, event=None):
+        item = self._transaction_item()
+        self.list_models.delete(0, 'end')
+        equipment = item is not None and self._equipment_item(item)
+        actions = ('반납', '반출') if equipment else ('입고', '출고')
+        self.cb_type.configure(values=actions)
+        if self.cb_type.get() not in actions:
+            self.cb_type.set(actions[1])
+        self._show_due()
+        if item is None:
+            self.stock_hint.configure(text="목록에서 품목을 선택하세요. 같은 이름은 규격·SN·ID로 구분합니다.")
+            return
+        mid = item['MaterialID']
+        stock = self.calculate_current_stock(mid)
+        unit = self.clean_nan(item.get('관리단위', '')) or 'EA'
+        location = self.clean_nan(item.get('창고', '')) or '창고 미지정'
+        hint = f"현재고 {stock:g} {unit}  ·  {location}"
+        if equipment:
+            sn = self.clean_nan(item.get('SN', ''))
+            if sn and not self.ent_qty.get().strip():
+                self.ent_qty.insert(0, '1')
+            if not self.transactions_df.empty:
+                records = self.transactions_df[self.transactions_df['MaterialID'].map(self.normalize_id) == self.normalize_id(mid)]
+                if not records.empty:
+                    dates = pd.to_datetime(records['Date'], errors='coerce', utc=True)
+                    last = records.iloc[dates.argsort(kind='stable').iloc[-1]] if dates.notna().all() else records.iloc[-1]
+                    if last['Type'] == 'OUT':
+                        location = self.clean_nan(last.get('Site', '')) or '현장 미지정'
+                        user = self.clean_nan(last.get('User', '')) or '담당자 미지정'
+                        hint = f"최근 반출 · {location} · {user} · 현재고 {stock:g} {unit}"
+            hint = f"장비  ·  SN {sn or '미등록'}  ·  {hint}"
+        self.stock_hint.configure(text=hint)
+        related = self.materials_df[self.materials_df['품목명'] == item['품목명']]
+        for model in sorted(set(related['모델명'].dropna().astype(str))):
+            if model.strip():
+                self.list_models.insert('end', model)
 
     def _on_trans_site_return(self, *args, **kwargs):
         from site_apps.central.src.controllers.event_controller import _on_trans_site_return_impl

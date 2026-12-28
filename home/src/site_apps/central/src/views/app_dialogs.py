@@ -1133,6 +1133,8 @@ class AppDialogsMixin:
                     
                     if not is_active:
                         continue
+                    if target_form == 'transaction' and not self._transaction_allowed(row.get('MaterialID')):
+                        continue
                     if target_form == 'daily_usage':
                         from site_apps.central.src.method_catalog import row_allowed, current_method
                         if current_method(self) and not row_allowed(self, row, include_unknown=include_unknown.get()):
@@ -1180,7 +1182,13 @@ class AppDialogsMixin:
             sn = str(vals[3])
             
             if target_form == 'transaction':
-                self.cb_material.set(name)
+                selected_id = self.normalize_id(vals[0])
+                choice = next((label for label, ids in self.transaction_choices.items()
+                               if len(ids) == 1 and self.normalize_id(ids[0]) == selected_id), None)
+                if not choice:
+                    messagebox.showwarning("품목 확인", "활성 상태와 관리 ID를 확인하세요.", parent=dlg)
+                    return
+                self.cb_material.set(choice)
                 self.on_material_selected()
                 dlg.destroy()
             elif target_form == 'daily_usage':

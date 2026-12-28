@@ -1058,7 +1058,6 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         """Map specific comboboxes to their data lists for autocomplete"""
         # Mapping: {widget_attr_name: values_list_attr_name}
         mappings = {
-            'cb_material': 'materials_display_list',
             'cb_trans_filter_mat': 'materials_display_list',
             'cb_trans_filter_site': 'sites',
             'cb_budget_site': 'budget_sites',
@@ -1077,9 +1076,6 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             'cb_filter_eq': 'eq_code_list',
             'cb_co_code': 'co_code_list',
             'cb_eq_code': 'eq_code_list',
-            'cb_item_name': 'item_name_list',
-            'cb_eq_name': 'equipments',
-            'cb_model': 'model_list',
             'cb_class': 'class_list',
             'cb_spec': 'spec_list',
             'cb_unit': 'unit_list',
@@ -1632,13 +1628,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
     def export_transaction_history(self):
         """Export the detailed In/Out history to Excel summerly"""
         history_data = []
-        columns = [self.inout_tree.heading(col, 'text') for col in self.inout_tree['columns']]
+        columns = list(self.inout_tree['columns'])
 
         for item in self.inout_tree.get_children():
             values = self.inout_tree.item(item, 'values')
             row_data = {}
             for i, col in enumerate(columns):
                 row_data[col] = values[i] if i < len(values) else ''
+            equipment = getattr(self, '_history_equipment', {}).get(item)
+            if equipment:
+                row_data['장비명'] = '; '.join(equipment)
             history_data.append(row_data)
 
         if not history_data:

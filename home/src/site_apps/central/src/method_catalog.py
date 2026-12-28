@@ -65,6 +65,35 @@ def row_classification(row):
                     row.get('품목군코드', ''))
 
 
+def transaction_methods(row):
+    """Inventory categories may list multiple inspection methods."""
+    assigned = set(text(row.get('검사방법', '')).upper().split('/')) & {'RT', 'UT', 'PAUT', 'MT', 'PT', 'PMI', 'ET', 'VT', '공명', '온도', '기타', '공통'}
+    if assigned:
+        return assigned
+    category = text(row.get('품목군코드', '')).upper()
+    label = ' '.join(text(row.get(k, '')) for k in ('품목명', '모델명')).upper()
+    # Legacy inventory groups phased arrays under UT and X-ray alloy analyzers under RT.
+    specific = set()
+    if re.search(r'PMI|합금\s*분석|XRF|NITON|VANTA', label):
+        specific.add('PMI')
+    if re.search(r'PAUT|OMNI.?SCAN|PHASED\s*ARRAY|위상\s*배열', label):
+        specific.add('PAUT')
+    if specific:
+        return specific | set(re.findall(r'PAUT|PMI|RT|UT|MT|PT', category)) if re.search(r'[/,+&·]', category) else specific
+    if category in ('공통', 'COMMON'):
+        return {'공통'}
+    methods = set(re.findall(r'PAUT|PMI|RT|UT|MT|PT', category))
+    if methods and not re.sub(r'PAUT|PMI|RT|UT|MT|PT|장비|자재|약품|검사|소모품|[\s,·/+&_-]', '', category):
+        return methods
+    methods, _ = row_classification(row)
+    if re.search(r'방사선원|선량계|콜리메이터|콜리메타|서베이미터|개인피폭계', label):
+        methods.add('RT')
+    methods.update(re.findall(r'(?<![A-Z])(?:PAUT|PMI|RT|UT|MT|PT)(?![A-Z])', label))
+    if '공통' in category or category == 'COMMON':
+        methods.add('공통')
+    return methods
+
+
 def row_allowed(app, row, role='material', include_unknown=False):
     method = current_method(app)
     if not method:
