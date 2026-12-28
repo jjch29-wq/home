@@ -46,6 +46,31 @@ def click_steps_for_profile(profile_key):
         return (1, 2, 3)
     return ()
 
+def wait_for_omnipc():
+    import pygetwindow as gw
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        window = gw.getActiveWindow()
+        if window and 'omnipc' in window.title.casefold() and window.isMaximized:
+            return
+        time.sleep(1)
+    raise TimeoutError("OmniPC 최대화 화면 대기 시간 초과")
+
+
+def dual_screen_ready(image):
+    """Check the two sector views and the left edge of the lower scan."""
+    sample = image.convert("RGB").resize((100, 50))
+
+    def bright_count(box):
+        left, top, right, bottom = box
+        return sum(min(sample.getpixel((x, y))) > 180
+                   for y in range(top, bottom) for x in range(left, right))
+
+    return (100 <= bright_count((23, 2, 58, 22)) <= 600
+            and 100 <= bright_count((63, 2, 98, 22)) <= 600
+            and bright_count((23, 30, 41, 47)) >= 40)
+
+
 class SnippingToolOverlay:
     def __init__(self, parent, callback):
         self.parent = parent
@@ -441,11 +466,14 @@ class AutoCaptureApp:
                 self.log("작업을 취소합니다. 폴더 내에 처리할 데이터 파일이 없습니다.")
                 return
 
-            for idx, target_file in enumerate(all_files, 1):
+            pending = [(path, False) for path in all_files]
+            failed = []
+            for idx, (target_file, retry) in enumerate(pending, 1):
                 profile_key = classify_capture_profile(target_file)
                 profile = self.config["capture_profiles"][profile_key]
                 self.log(f"  -> 자동 분류: {PROFILE_LABELS[profile_key]}")
-                self.log(f"[{idx}/{len(all_files)}] {target_file.name} 처리 중...")
+                progress = '재시도' if retry else f'{idx}/{len(all_files)}'
+                self.log(f"[{progress}] {target_file.name} 처리 중...")
                 
                 try:
                     # 캡처 앱이 결과 이미지에 포함되지 않도록 완전히 숨긴다.
@@ -479,6 +507,8 @@ class AutoCaptureApp:
 
                             # 클릭 과정이 눈에 보이도록 마우스를 부드럽게 이동
                             for click_number in click_steps_for_profile(profile_key):
+                                if profile_key == 'opd_dual':
+                                    wait_for_omnipc()
                                 x = profile.get(f"click{click_number}_x", 0)
                                 y = profile.get(f"click{click_number}_y", 0)
                                 if x or y:
@@ -491,16 +521,26 @@ class AutoCaptureApp:
                     # 4. 캡처
                     screenshot_path = capture_dir / f"{target_file.stem}_capture.png"
                     
-                    if profile.get("use_region", False) and profile.get("region") != [0,0,0,0]:
-                        reg = profile["region"]
-                        pyautogui.screenshot(str(screenshot_path), region=(reg[0], reg[1], reg[2], reg[3]))
-                        self.log(f"  -> 📸 지정된 영역 캡처 완료: {screenshot_path.name}")
-                    else:
-                        pyautogui.screenshot(str(screenshot_path))
-                        self.log(f"  -> 📸 전체 화면 캡처 완료: {screenshot_path.name}")
+                    reg = profile.get("region") if profile.get("use_region") else None
+                    region = tuple(reg) if reg and any(reg) else None
+                    frame = pyautogui.screenshot(region=region)
+                    if profile_key == "opd_dual":
+                        deadline = time.monotonic() + 30
+                        while not dual_screen_ready(frame):
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("듀얼 검사 화면 미완성 · 저장 생략")
+                            time.sleep(1)
+                            frame = pyautogui.screenshot(region=region)
+                    frame.save(screenshot_path)
+                    self.log(f"  -> 캡처 완료: {screenshot_path.name}")
                     
                 except Exception as e:
                     self.log(f"  -> ❌ 에러 발생: {e}")
+                    if isinstance(e, TimeoutError) and not retry:
+                        pending.append((target_file, True))
+                        self.log("  -> 목록 마지막에 한 번 더 실행합니다.")
+                    else:
+                        failed.append(target_file.name)
                     
                 finally:
                     # 캡처 완료(또는 에러) 후 창 다시 복원
@@ -511,8 +551,13 @@ class AutoCaptureApp:
                     self.log("  -> 다음 파일을 위해 프로그램을 닫습니다.\n")
                     time.sleep(2)
                     
-            self.log("✅ 모든 캡처 작업이 성공적으로 완료되었습니다!")
-            messagebox.showinfo("완료", "모든 캡처 작업이 완료되었습니다!")
+            result = f"성공 {len(all_files)-len(failed)}건 · 실패 {len(failed)}건"
+            self.log(result)
+            if failed:
+                self.log("\n".join(failed))
+                messagebox.showwarning("캡처 실패", result + "\n" + "\n".join(failed[:10]))
+            else:
+                messagebox.showinfo("완료", result)
             
         except Exception as e:
             self.log(f"치명적 에러 발생: {e}")
