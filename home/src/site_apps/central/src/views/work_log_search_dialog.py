@@ -1,5 +1,6 @@
 # History search and copy dialog for central-site daily work logs.
 from datetime import datetime
+import re
 import tkinter as tk
 from tkinter import ttk, messagebox
 from tkcalendar import DateEntry
@@ -402,6 +403,24 @@ def open_history_search_dialog(self):
         tree.heading(col_id, text=header_text)
         tree.column(col_id, width=col_width, minwidth=40, anchor=align, stretch=False)
 
+    joint_descending = None
+
+    def sort_joints():
+        def joint_key(iid):
+            number = filtered_records[int(iid)]['joint_no'].strip().casefold()
+            return [int(part) if part.isdigit() else part for part in re.split(r'([0-9]+)', number)]
+
+        for position, iid in enumerate(sorted(tree.get_children(), key=joint_key, reverse=joint_descending)):
+            tree.move(iid, '', position)
+        tree.heading('joint_no', text='Joint No. ▼' if joint_descending else 'Joint No. ▲')
+        tree.yview_moveto(0)
+
+    def toggle_joint_sort():
+        nonlocal joint_descending
+        joint_descending = False if joint_descending is None else not joint_descending
+        sort_joints()
+
+    tree.heading('joint_no', command=toggle_joint_sort)
     v_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=tree.yview)
     h_scroll = ttk.Scrollbar(table_frame, orient="horizontal", command=tree.xview)
     tree.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
@@ -487,6 +506,8 @@ def open_history_search_dialog(self):
                         r['joint_no'], r['pipe'], r['thick'], r['welder'], r['result'], spec_display)
             )
 
+        if joint_descending is not None:
+            sort_joints()
         status_var.set(f"총 {len(filtered)}건의 작업내역이 조회되었습니다. (선택 후 버튼 클릭)")
 
     def move_to_selected(_event=None):

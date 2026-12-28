@@ -2460,6 +2460,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self._update_budget_kpis()
 
         self._budget_loaded_site = site
+        if hasattr(self, 'budget_fill_status'):
+            self.budget_fill_status.set("저장된 예산서 불러옴")
         self._budget_baseline = self._capture_budget_input()
 
     def fill_budget_from_actuals(self, *args, **kwargs):
@@ -2479,7 +2481,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
     def save_budget_entry(self):
         """Save or update budget entry"""
         site = self.cb_budget_site.get().strip()
-        if not site:
+        if not site or site == '전체':
             messagebox.showwarning("입력 오류", "현장명을 입력해주세요.")
             return
 
@@ -2600,6 +2602,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         # [NEW] 저장 후 현장 목록 갱신 (새로 기입한 현장명 반영)
         self.refresh_inquiry_filters()
         # self.clear_budget_form() # [UX] Don't clear immediately so user can verify
+        return True
 
     def _toggle_hidden_site(self, site, hide=True):
         """현장명을 드롭다운 목록에서 숨기거나 다시 표시한다."""
@@ -2661,6 +2664,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
     def clear_budget_form(self):
         """Reset budget form fields while maintaining site selection context"""
+        if hasattr(self, 'budget_fill_status'):
+            self.budget_fill_status.set("실적 반영 전")
         # self.cb_budget_site.set('')  <- Removed to preserve 'appearance' as per user request
         if hasattr(self, 'budget_widgets'):
             for k, w in self.budget_widgets.items():

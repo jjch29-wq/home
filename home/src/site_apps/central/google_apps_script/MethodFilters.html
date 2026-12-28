@@ -1,7 +1,9 @@
 <script>
 function methodChoices(config, method) {
   const catalog=(config.method_catalog||{})[method];
-  return catalog||{inventory:[],materials:[],main:[],aux:[]};
+  if(catalog)return catalog;
+  const backup=typeof bundledEquipment!=='undefined'&&bundledEquipment[method];
+  return {inventory:[],materials:[],main:backup?backup.main:[],aux:backup?backup.aux:[]};
 }
 function matchingMaterialRows(config,method,label){
   return methodChoices(config,method).inventory.filter(row=>row.role==='material'&&

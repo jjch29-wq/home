@@ -14,6 +14,13 @@ def build():
     script='\n\n'.join((SOURCE/name).read_text(encoding='utf-8')
                        for name in ('Code.gs','Reference.gs','Workspace.gs'))
     html=(SOURCE/'index.html').read_text(encoding='utf-8')
+    reference=(SOURCE/'Reference.gs').read_text(encoding='utf-8')
+    config=json.loads(reference.split(' = ',1)[1].strip().rstrip(';'))['config']
+    equipment={method:{key:row[key] for key in ('main','aux')}
+               for method,row in config['method_catalog'].items()}
+    payload=json.dumps(equipment,ensure_ascii=False).replace('<',r'\u003c')
+    html=html.replace('const DEFAULT_CONFIG = {',
+                      'const bundledEquipment = '+payload+';\n    const DEFAULT_CONFIG = {')
     html=html.replace("<?!= include('MobileShell'); ?>",(SOURCE/'MobileShell.html').read_text(encoding='utf-8'))
     html=html.replace("<?!= include('MethodFilters'); ?>",(SOURCE/'MethodFilters.html').read_text(encoding='utf-8'))
     assert "include('MobileShell')" not in html

@@ -44,9 +44,47 @@ def setup_budget_tab_impl(self):
     top_btn_frame = ttk.Frame(self.tab_budget)
     top_btn_frame.pack(fill='x', padx=10, pady=5)
 
-    ttk.Button(top_btn_frame, text="📥 실적 데이터 채우기", command=self.fill_budget_from_actuals, style="Primary.TButton").pack(side='left', padx=3)
-    ttk.Button(top_btn_frame, text="💾 저장/수정", command=self.save_budget_entry, style="Action.TButton").pack(side='left', padx=3)
-    ttk.Button(top_btn_frame, text="🗑️ 삭제", command=self.delete_budget_entry, style="Danger.TButton").pack(side='left', padx=3)
+    filters = ttk.Frame(self.tab_budget)
+    filters.pack(fill='x', padx=10, pady=3)
+
+    ttk.Label(filters, text="🏢 현장:").pack(side='left', padx=(4, 2))
+    self.cb_budget_view_site = ttk.Combobox(filters, width=18, state='readonly')
+    site_values = ['전체'] + sorted([str(s).strip() for s in (self.sites or []) if str(s).strip()])
+    self.cb_budget_view_site['values'] = site_values
+    self.cb_budget_view_site.pack(side='left', padx=(0, 6))
+    self.cb_budget_view_site.set('전체')
+
+    ttk.Label(filters, text="🗓️ 시작일:").pack(side='left', padx=(6, 2))
+    self.budget_view_start = DateEntry(filters, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', showweeknumbers=True)
+    self.budget_view_start.pack(side='left', padx=(0, 4))
+    today = datetime.datetime.now()
+    self.budget_view_start.set_date(datetime.date(2024, 1, 1))
+
+    ttk.Label(filters, text=" ~ 📅 종료일:").pack(side='left', padx=(4, 2))
+    self.budget_view_end = DateEntry(filters, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', showweeknumbers=True)
+    self.budget_view_end.pack(side='left', padx=(0, 6))
+    self.budget_view_end.set_date(today)
+    ttk.Button(filters, text="실적 데이터 채우기", command=lambda: filters_changed(force=True), style="Primary.TButton").pack(side='left', padx=3)
+
+    def open_daily_records():
+        self._daily_usage_first_load_done = True
+        self.ent_daily_start_date.set_date(self.budget_view_start.get_date())
+        self.ent_daily_end_date.set_date(self.budget_view_end.get_date())
+        self.cb_daily_filter_site.set(self.cb_budget_view_site.get())
+        for key in ('company', 'material', 'equipment', 'worker', 'vehicle', 'shift', 'method'):
+            field = getattr(self, 'cb_daily_filter_' + key, None)
+            if field is not None:
+                field.set('전체')
+        self.notebook.select(self.tab_daily_usage_query)
+        self.update_daily_usage_view()
+
+    ttk.Button(filters, text="일일기록 보기", command=open_daily_records).pack(side='left', padx=3)
+    self.budget_fill_status = tk.StringVar(value="실적 반영 전")
+    ttk.Label(filters, textvariable=self.budget_fill_status).pack(side='left', padx=6)
+    save_button = ttk.Button(top_btn_frame, text="💾 저장/수정", command=self.save_budget_entry, style="Action.TButton", state='disabled')
+    save_button.pack(side='left', padx=3)
+    delete_button = ttk.Button(top_btn_frame, text="🗑️ 삭제", command=self.delete_budget_entry, style="Danger.TButton", state='disabled')
+    delete_button.pack(side='left', padx=3)
     ttk.Button(top_btn_frame, text="🧹 초기화", command=self.clear_budget_form, style="Warning.TButton").pack(side='left', padx=3)
 
     # Pop-out button
@@ -66,23 +104,8 @@ def setup_budget_tab_impl(self):
     top_container = ttk.Frame(main_paned)
     main_paned.add(top_container, weight=2)
 
-    canvas = tk.Canvas(top_container, highlightthickness=0)
-    v_scroll = ttk.Scrollbar(top_container, orient="vertical", command=canvas.yview)
-    form_scrollable = ttk.Frame(canvas)
-
-    form_scrollable.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-    _canvas_win = canvas.create_window((0, 0), window=form_scrollable, anchor="nw")
-    canvas.configure(yscrollcommand=v_scroll.set)
-
-    # [FIX] 우측 빈 공간 제거: Canvas 너비 변경 시 내부 프레임 너비를 동기화
-    def _on_canvas_resize(event):
-        canvas.itemconfigure(_canvas_win, width=event.width)
-    canvas.bind("<Configure>", _on_canvas_resize)
-
-    # Scroll binding is handled globally in MaterialManager.__init__
-
-    canvas.pack(side="left", fill="both", expand=True)
-    v_scroll.pack(side="right", fill="y")
+    form_scrollable = ttk.Frame(top_container)
+    form_scrollable.pack(fill='both', expand=True)
 
     # 1. Main Budget Form
     form_frame = ttk.LabelFrame(form_scrollable, text="📋 실행예산 입력/수정", padding=10)
@@ -137,7 +160,8 @@ def setup_budget_tab_impl(self):
         # [FIX] 현장명을 가장 먼저 캡처 - focus_set() 호출 전에 해야 값이 유지됨
         selected_site = self.cb_budget_site.get().strip()
         # 폼 로드 (현장명 먼저 캡처했으므로 안전)
-        self._load_budget_to_form(selected_site, silent=True)
+        self.cb_budget_view_site.set(selected_site)
+        filters_changed()
         # 포커스 이동은 폼 로드 완료 후에 (after로 지연)
         self.root.after(50, self.ent_budget_revenue.focus_set)
     self.cb_budget_site.bind('<<ComboboxSelected>>', _on_budget_site_selected)
@@ -146,11 +170,88 @@ def setup_budget_tab_impl(self):
     self.detail_notebook = ttk.Notebook(form_scrollable)
     self.detail_notebook.pack(fill='both', expand=True, pady=(0, 10), padx=5)
 
-    self.tab_planned = ttk.Frame(self.detail_notebook)
-    self.tab_actual = ttk.Frame(self.detail_notebook)
+    summary = ttk.Frame(form_scrollable)
+    headline = ttk.Label(summary, font=('Malgun Gothic', 10, 'bold'))
+    headline.pack(anchor='w')
+    costs = ttk.Label(summary)
+    costs.pack(anchor='w')
+    summary.pack(fill='x', before=self.detail_notebook, padx=10, pady=3)
 
-    self.detail_notebook.add(self.tab_planned, text='사전예산 상세 (Planned)')
-    self.detail_notebook.add(self.tab_actual, text='사후원가(실적) 상세 (Actuals)')
+    def refresh_summary(*args):
+        if getattr(self, '_budget_filling', False):
+            return
+        actual = self.detail_notebook.index('current') == 1
+        prefix = 'ent_budget_actual_' if actual else 'ent_budget_'
+
+        def value(key):
+            return self.budget_widgets[prefix + key].get().strip() or '0'
+
+        title = '사후원가(실적)' if actual else '사전예산(계획)'
+        amount = value('unit_price') if actual else value('revenue')
+        if actual and amount.replace(',', '') in ('0', '0.0'):
+            amount = value('revenue')
+        label = '매출' if actual else '계약금액'
+        profit = value('profit').split('(')[0].strip()
+        headline.config(text=f"{title}    {label} {amount}원    영업이익 {profit}원")
+        costs.config(text='    '.join(f"{name} {value(key)}원" for name, key in (
+            ('노무비', 'labor'), ('재료비', 'material'), ('경비', 'expense'), ('외주비', 'outsource'))))
+
+    def toggle_form():
+        if form_frame.winfo_manager():
+            form_frame.pack_forget()
+            summary.pack(fill='x', before=self.detail_notebook, padx=10, pady=3)
+            toggle.config(text='예산표 펼치기')
+        else:
+            summary.pack_forget()
+            form_frame.pack(fill='x', before=self.detail_notebook, padx=5, pady=(0, 10))
+            toggle.config(text='예산표 접기')
+
+    toggle = ttk.Button(filters, text='예산표 접기', command=toggle_form)
+    toggle.pack(side='right', padx=4)
+    summary.pack_forget()
+
+    def fit_header(event):
+        if form_frame.winfo_manager() and event.height < form_frame.winfo_reqheight() + 120:
+            toggle_form()
+
+    top_container.bind('<Configure>', fit_header)
+
+    def make_detail_tab(title):
+        page = ttk.Frame(self.detail_notebook)
+        self.detail_notebook.add(page, text=title)
+        canvas = tk.Canvas(page, highlightthickness=0)
+        bar = ttk.Scrollbar(page, orient='vertical', command=canvas.yview)
+        bar.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+        body = ttk.Frame(canvas)
+        window = canvas.create_window((0, 0), window=body, anchor='nw')
+        body.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(window, width=e.width))
+
+        previous_top = 0
+
+        def on_scroll(first, last):
+            nonlocal previous_top
+            bar.set(first, last)
+            top = canvas.canvasy(0)
+            if top > previous_top and form_frame.winfo_manager() and page.winfo_ismapped():
+                toggle_form()
+            previous_top = top
+
+        canvas.configure(yscrollcommand=on_scroll)
+        return body
+
+    self.tab_planned = make_detail_tab('사전예산 상세 (Planned)')
+    self.tab_actual = make_detail_tab('사후원가(실적) 상세 (Actuals)')
+    self.detail_notebook.bind('<<NotebookTabChanged>>', refresh_summary)
+    for name, entry in self.budget_widgets.items():
+        if name.startswith(('ent_budget_diff_', 'cb_')) or name.endswith(('_period', '_note')):
+            continue
+        variable = tk.StringVar(master=entry, value=entry.get())
+        entry.configure(textvariable=variable)
+        entry.summary_variable = variable
+        variable.trace_add('write', refresh_summary)
+    refresh_summary()
 
     # ===== [ 사전예산 (Planned) 상세 위젯 ] =====
     labor_detail_frame = ttk.LabelFrame(self.tab_planned, text="인건비 상세 (Labor Cost Detail)", padding=10)
@@ -304,16 +405,17 @@ def setup_budget_tab_impl(self):
     # --- 하단: 현장별 일일사용량 조회 프레임 ---
     # ===============================================================
     bottom_container = ttk.Frame(main_paned)
-    main_paned.add(bottom_container, weight=3)
-    self._budget_bottom_visible = True
+    self._budget_bottom_visible = False
+    self.btn_toggle_bottom.config(text="🔼 하단 일일기록 펼치기")
 
     def toggle_budget_bottom():
         if getattr(self, '_budget_bottom_visible', True):
-            main_paned.remove(bottom_container)
+            main_paned.forget(bottom_container)
             self.btn_toggle_bottom.config(text="🔼 하단 일일기록 펼치기")
             self._budget_bottom_visible = False
         else:
             main_paned.add(bottom_container, weight=3)
+            self.update_budget_site_view()
             self.btn_toggle_bottom.config(text="🔽 하단 일일기록 숨기기")
             self._budget_bottom_visible = True
 
@@ -324,25 +426,89 @@ def setup_budget_tab_impl(self):
     bottom_filter.pack(fill='x', pady=(5, 2))
 
     ttk.Label(bottom_filter, text="📊 현장별 실적 조회", font=('Malgun Gothic', 10, 'bold')).pack(side='left', padx=(0, 10))
+    def filters_changed(event=None, force=False):
+        if getattr(self, '_budget_filling', False):
+            return
+        site = self.cb_budget_view_site.get().strip()
+        start = self.budget_view_start.get_date()
+        end = self.budget_view_end.get_date()
+        previous = self._budget_query
+        if not force and previous == (site, start, end) and self.cb_budget_site.get() == site:
+            return
 
-    ttk.Label(bottom_filter, text="🏢 현장:").pack(side='left', padx=(4, 2))
-    self.cb_budget_view_site = ttk.Combobox(bottom_filter, width=18, state='readonly')
-    site_values = ['전체'] + sorted([str(s).strip() for s in (self.sites or []) if str(s).strip()])
-    self.cb_budget_view_site['values'] = site_values
-    self.cb_budget_view_site.pack(side='left', padx=(0, 6))
-    self.cb_budget_view_site.set('전체')
-    self.cb_budget_view_site.bind('<<ComboboxSelected>>', lambda e: self.update_budget_site_view())
+        def restore():
+            self.cb_budget_view_site.set(previous[0])
+            self.budget_view_start.set_date(previous[1])
+            self.budget_view_end.set_date(previous[2])
+            self.cb_budget_site.set(self._budget_loaded_site)
 
-    ttk.Label(bottom_filter, text="🗓️ 시작일:").pack(side='left', padx=(6, 2))
-    self.budget_view_start = DateEntry(bottom_filter, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', showweeknumbers=True)
-    self.budget_view_start.pack(side='left', padx=(0, 4))
-    today = datetime.datetime.now()
-    self.budget_view_start.set_date(datetime.date(2024, 1, 1))
+        if not site or start > end:
+            restore()
+            messagebox.showwarning('조회 조건', '현장과 시작일·종료일 순서를 확인해주세요.')
+            return
+        changed = site != previous[0] or site != self._budget_loaded_site
+        current = self._capture_budget_input()
+        if changed and previous[0] != '전체' and current != self._budget_baseline:
+            restore()
+            answer = messagebox.askyesnocancel('현장 변경', '현재 예산서를 저장하고 이동할까요?\n아니요를 선택하면 수정 내용을 버립니다.', parent=self.root)
+            if answer is None or (answer and not self.save_budget_entry()):
+                return
+            self.cb_budget_view_site.set(site)
+            self.budget_view_start.set_date(start)
+            self.budget_view_end.set_date(end)
 
-    ttk.Label(bottom_filter, text=" ~ 📅 종료일:").pack(side='left', padx=(4, 2))
-    self.budget_view_end = DateEntry(bottom_filter, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', showweeknumbers=True)
-    self.budget_view_end.pack(side='left', padx=(0, 6))
-    self.budget_view_end.set_date(today)
+        if not changed and previous[0] != '전체' and current != self._budget_baseline:
+            def actual_values(snapshot):
+                return {k: v for group in snapshot.values() for k, v in group.items()
+                        if k.startswith(('ent_budget_actual_', 'actual_'))}
+            if actual_values(current) != actual_values(self._budget_baseline):
+                if not messagebox.askyesno('실적 재집계', '직접 수정한 실적을 새 집계로 교체할까요?', parent=self.root):
+                    restore()
+                    return
+
+        self.budget_fill_status.set(f"{site} · 실적 집계 중")
+        self.root.update_idletasks()
+        self._budget_filling = True
+        self._budget_history_warning = False
+        try:
+            apply_actuals(site, start, end, changed)
+        except Exception:
+            self.budget_fill_status.set("집계 오류 · 실적 다시 채우기")
+            raise
+        finally:
+            self._budget_filling = False
+            refresh_summary()
+            self.root.update_idletasks()
+        if self._budget_history_warning:
+            messagebox.showwarning('감독일보 확인', '감독일보가 없어 일일기록 기성액을 적용했습니다. RT와 감독일보 장비 실적을 확인하세요.')
+
+    def apply_actuals(site, start, end, changed):
+        if changed:
+            self.clear_budget_form()
+            self.cb_budget_site.set(site)
+            self._budget_loaded_site = site
+            self._budget_baseline = self._capture_budget_input()
+            if site != '전체':
+                self._load_budget_to_form(site, silent=True)
+
+        for button in (save_button, delete_button):
+            button.config(state='disabled' if site == '전체' else 'normal')
+        self.cb_budget_site.config(state='readonly')
+        before = self._capture_budget_input()
+        fill_budget_from_actuals_impl(self, automatic=True)
+        _update_budget_kpis_impl(self, flush=False)
+        self._budget_query = (site, start, end)
+        after = self._capture_budget_input()
+        for group, values in before.items():
+            for key, value in values.items():
+                if key.startswith(('ent_budget_actual_', 'actual_')) or value == self._budget_baseline[group].get(key):
+                    self._budget_baseline[group][key] = after[group][key]
+        if self._budget_bottom_visible:
+            self.update_budget_site_view()
+
+    self.cb_budget_view_site.bind('<<ComboboxSelected>>', filters_changed)
+    for field in (self.budget_view_start, self.budget_view_end):
+        field.bind('<<DateEntrySelected>>', filters_changed)
 
     ttk.Button(bottom_filter, text="🔍 조회", command=self.update_budget_site_view, style="Primary.TButton").pack(side='left', padx=3)
     ttk.Button(bottom_filter, text="📥 예산 수정/불러오기",
@@ -446,8 +612,11 @@ def setup_budget_tab_impl(self):
     # 초기 데이터 로드 (첫 현장 자동 선택 후 표시)
     self.root.after(100, _safe_update_budget)
 
+    self.cb_budget_site.set(self.cb_budget_view_site.get())
+    self.cb_budget_site.config(state='readonly')
     self._budget_loaded_site = self.cb_budget_site.get().strip()
     self._budget_baseline = self._capture_budget_input()
+    self._budget_query = (self.cb_budget_view_site.get(), self.budget_view_start.get_date(), self.budget_view_end.get_date())
 
 def _billing_rounding_adjustments(df, history):
     """감독일보 물량과 일치하는 분할 실적의 원 미만 절사 차액을 마지막 행에 배분한다."""
@@ -980,23 +1149,26 @@ def update_budget_site_view_impl(self):
     except Exception as e:
         print(f"ERROR in update_budget_site_view: {e}")
 
-def fill_budget_from_actuals_impl(self):
+def fill_budget_from_actuals_impl(self, automatic=False):
     """하단 필터(현장, 기간) 기준으로 실제 실적 데이터를 집계하여 상단 예산 폼에 자동 입력한다."""
     site = self.cb_budget_view_site.get().strip()
     if not site:
-        messagebox.showwarning("현장 미선택", "하단 '현장별 실적 조회' 영역에서 현장을 먼저 선택해주세요.")
+        messagebox.showwarning("현장 미선택", "상단에서 현장을 먼저 선택해주세요.")
         return
 
     start_ts = pd.Timestamp(self.budget_view_start.get_date())
     end_ts = pd.Timestamp(self.budget_view_end.get_date())
 
     if self.daily_usage_df.empty:
+        if automatic:
+            self.budget_fill_status.set("일일기록 0건 · 실적 갱신 안 됨")
+            return
         messagebox.showinfo("데이터 없음", "집계할 실적 데이터가 없습니다.")
         return
 
     # 1. 필터링
     df = self.daily_usage_df.copy()
-    df['_date_ts'] = pd.to_datetime(df['Date'], errors='coerce')
+    df['_date_ts'] = pd.to_datetime(df['Date'], errors='coerce').dt.normalize()
     if site == '전체':
         mask = (df['_date_ts'] >= start_ts) & (df['_date_ts'] <= end_ts)
     else:
@@ -1004,6 +1176,9 @@ def fill_budget_from_actuals_impl(self):
     df = df[mask].copy()
 
     if df.empty:
+        if automatic:
+            self.budget_fill_status.set("일일기록 0건 · 실적 갱신 안 됨")
+            return
         s_date = self.budget_view_start.get_date()
         e_date = self.budget_view_end.get_date()
         messagebox.showinfo("데이터 없음", f"선택한 기간 ({s_date} ~ {e_date}) 동안 '{site}' 현장의 실적이 없습니다.")
@@ -1209,6 +1384,8 @@ def fill_budget_from_actuals_impl(self):
             equipment_days[name] += count
     if selected_history:
         total_net_revenue = report['summary']['revenue']
+    elif automatic:
+        self._budget_history_warning = True
     else:
         messagebox.showwarning('감독일보 확인', '해당 범위의 감독일보를 찾지 못해 일일기록 기성액을 적용합니다. RT와 감독일보 장비 실적을 확인하세요.')
 
@@ -1355,6 +1532,10 @@ def fill_budget_from_actuals_impl(self):
 
     # KPI & Diff Update
     self._update_budget_kpis()
+    if hasattr(self, 'budget_fill_status'):
+        self.budget_fill_status.set(f"{site} · {start_ts:%Y-%m-%d} ~ {end_ts:%Y-%m-%d} · 일일기록 {len(df):,}건 반영")
+    if automatic:
+        return
     self.root.update_idletasks()
 
     # [NEW] Calculate profit/margin for the summary message
@@ -1374,6 +1555,8 @@ def fill_budget_from_actuals_impl(self):
     except:
         profit_str = ""
 
+    if automatic:
+        return
     messagebox.showinfo("조회 완료", 
                         f"'{site}' 현장의 실적 데이터를 집계하여 [사후원가(실적)] 칸에 표시하였습니다.\n"
                         f"사전예산은 방어되어 변경되지 않았습니다.\n"
@@ -1789,8 +1972,10 @@ def _show_budget_view_heading_context_menu_impl(self, event):
         menu.grab_release()
 
 
-def _update_budget_kpis_impl(self):
+def _update_budget_kpis_impl(self, flush=True):
     """Update the top KPI summary labels based on current budget form values"""
+    if flush and getattr(self, '_budget_filling', False):
+        return
     try:
         def _get_val(widget_name):
             try: 
@@ -1849,7 +2034,8 @@ def _update_budget_kpis_impl(self):
             self.lbl_kpi_cost.config(text=f"{p_l+p_m+p_e+p_o:,.0f}원")
             self.lbl_kpi_profit.config(text=f"{p_p:,.0f}원", foreground="#ef4444" if p_p < 0 else "#10b981")
             self.lbl_kpi_margin.config(text=f"{p_mg:.1f}%", foreground="#ef4444" if p_mg < 0 else "#10b981")
-        self.root.update_idletasks()
+        if flush:
+            self.root.update_idletasks()
     except Exception as e:
         print(f"DEBUG: Budget KPI sync error: {e}")
 
