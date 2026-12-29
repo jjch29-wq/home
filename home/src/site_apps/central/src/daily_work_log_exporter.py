@@ -182,7 +182,7 @@ class DailyWorkLogExporter:
             set_qty_cell(f'F{row_idx}', row_data.get('총누계', ''), force_m_format=is_m_unit)
             
             set_qty_cell(f'G{row_idx}', row_data.get('공정률', ''))
-            set_qty_cell(f'H{row_idx}', row_data.get('불량', ''))
+            set_qty_cell(f'H{row_idx}', row_data.get('불량', ''), force_m_format=method == 'PAUT')
             set_qty_cell(f'I{row_idx}', row_data.get('불량률', ''))
             set_cell(f'J{row_idx}', row_data.get('비고', ''))
             

@@ -158,7 +158,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             return spec, shift
 
         # 물량표(qty) 처리를 위해 시작일의 전일누계와 전체 금일작업 합산을 구함
-        from site_apps.central.src.rt_quantities import corrected_rt_history
+        from site_apps.central.src.rt_quantities import corrected_rt_history, paut_retest_length
         history_data = corrected_rt_history(history_data)
         first_day_data = history_data[target_dates[0]]
         last_day_data = history_data[target_dates[-1]]
@@ -251,7 +251,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                     joint_no = str(row.get('Joint No.', '') or '').strip().upper()
                     inspection_length = self._safe_float(row.get('PAUT'))
                     if welder and inspection_length > 0:
-                        if joint_no.endswith('R1'):
+                        if paut_retest_length(inspection_length, joint_no):
                             paut_retest_lengths_by_welder[welder] += inspection_length
                         elif joint_no:
                             paut_original_lengths_by_welder[welder] += inspection_length

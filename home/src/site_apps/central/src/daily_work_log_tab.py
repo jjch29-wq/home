@@ -22,7 +22,7 @@ import json
 import shutil
 import uuid
 from copy import deepcopy
-from site_apps.central.src.rt_quantities import rt_counts, sync_rt_widgets, widget_rt_values, resolve_rt_row, retest_parent, default_rt_copy, corrected_rt_history
+from site_apps.central.src.rt_quantities import rt_counts, sync_rt_widgets, widget_rt_values, resolve_rt_row, retest_parent, default_rt_copy, corrected_rt_history, paut_key, paut_retest_length
 from site_apps.central.src.services.section_line_helper import (
     extract_company_section_line_mapping,
     get_sections_for_company,
@@ -3774,17 +3774,11 @@ class DailyWorkLogTab(ttk.Frame):
             elif method == 'PAUT':
                 val = float(row_entries['PAUT'].get() or 0)
                 if val > 0:
-                    spec_key = '200A'
-                    if size_val >= 300: spec_key = '300A이상'
-                    elif size_val == 250: spec_key = '250A'
-                    elif size_val == 200: spec_key = '200A'
-                    elif 125 <= size_val <= 150: spec_key = '150A~125A'
-                    elif size_val <= 100: spec_key = '100A이하'
-                    if shift_str == '야간':
-                        spec_key += '-야간'
-                    comp = f"PAUT_{spec_key}"
-                    if comp in today_qty: today_qty[comp] += val
-                        
+                    comp = paut_key(size_val, shift_str)
+                    if comp in today_qty:
+                        today_qty[comp] += val
+                        today_rejects[comp] += paut_retest_length(val, row_entries['Joint No.'].get())
+
             elif method == 'MT':
                 val = float(row_entries['MT'].get() or 0)
                 if val > 0:
@@ -3896,22 +3890,23 @@ class DailyWorkLogTab(ttk.Frame):
             if rt_expected > 0:
                 self.qty_entries['RT_소계']['공정률'].insert(0, f"{(rt_total / rt_expected) * 100:.1f}")
                 
-        # RT_RE is a subset of the inspected films. 불량과 불량률도 총누계 기준이다.
+        # RT는 필름 수, PAUT는 검사 길이(m)를 기준으로 누적한다.
+        today_rejects['PAUT_소계'] = sum(v for k, v in today_rejects.items() if k.startswith('PAUT_') and k != 'PAUT_소계')
         today_rejects['RT_소계'] = sum(value for key, value in today_rejects.items() if key.startswith('RT_') and key != 'RT_소계')
         for key, entries in self.qty_entries.items():
-            if not key.startswith('RT_'):
+            if not key.startswith(('RT_', 'PAUT_')):
                 continue
             total = float(entries['총누계'].get() or 0)
             previous_defects = prev_data.get('qty_data', {}).get(key, {}).get('불량', '0') or '0'
             try:
-                previous_defects = int(float(str(previous_defects).replace(',', '')))
+                previous_defects = float(str(previous_defects).replace(',', ''))
             except (TypeError, ValueError):
                 previous_defects = 0
             defects = previous_defects + today_rejects.get(key, 0)
             if '불량' in entries:
                 entries['불량'].delete(0, tk.END)
                 if defects:
-                    entries['불량'].insert(0, str(defects))
+                    entries['불량'].insert(0, format_val(key, defects))
             if '불량률' in entries:
                 entries['불량률'].delete(0, tk.END)
                 entries['불량률'].insert(0, f'{defects / total * 100:.1f}' if total and defects else '')
