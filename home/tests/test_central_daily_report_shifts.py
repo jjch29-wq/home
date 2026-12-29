@@ -347,6 +347,7 @@ class DailyReportShiftTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 DailyWorkReportManager(str(template)).generate_report(
                     {'c401_inspection_section': True, 'materials': materials,
+                     'note': '(재검사 기록) ',
                      'methods': methods,
                      'inspection_details': [{'method': 'MT', 'shift': '주간', 'pipe_size': '125A',
                                              'points': 2, 'quantity': 0.8784}]}, output)
@@ -356,6 +357,13 @@ class DailyReportShiftTests(unittest.TestCase):
                 self.assertEqual((sheet['H15'].value, sheet['J15'].value), ('M', '2 POINT / 0.8784 M'))
                 self.assertEqual(sheet['J15'].number_format, 'General')
                 complaint = next(cell for cell in sheet['N'] if cell.value == '고객불만')
+                center = sheet['D33']
+                self.assertEqual(center.value, '센터\n미스')
+                self.assertFalse(center.alignment.shrink_to_fit)
+                self.assertTrue(center.alignment.wrap_text)
+                self.assertEqual((center.alignment.horizontal, center.alignment.vertical), ('center', 'center'))
+                self.assertEqual(center.font.size, complaint.font.size)
+                self.assertEqual(sheet.row_dimensions[33].height, 32)
                 self.assertTrue(complaint.alignment.shrink_to_fit)
                 self.assertFalse(complaint.alignment.wrap_text)
                 self.assertTrue(all(sheet.row_dimensions[row].hidden for row in range(18, 26)))

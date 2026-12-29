@@ -740,6 +740,18 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     length = quantity_per_joint(method, pipe_val, self.SIZE_LENGTH)
                     if length is None: return
                 
+                if method == 'PAUT':
+                    from site_apps.central.src.services.inspection_quantity import paut_total
+                    if not (self.ndt_ori_joint_var.get().strip() or self.ndt_rep_joint_var.get().strip()
+                            or self.ndt_rep_qty_var.get().strip()):
+                        return
+                    total = paut_total(self, length)
+                    if hasattr(self, 'ent_daily_test_amount'):
+                        self.ent_daily_test_amount.delete(0, tk.END)
+                        if total:
+                            self.ent_daily_test_amount.insert(0, f'{total:.4f}')
+                    return
+
                 # 원본 조인트수
                 ori_j = getattr(self, 'ndt_ori_joint_var').get().strip()
                 # 재촬영 조인트수
@@ -3280,6 +3292,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             if has_ori or not has_rep:
                 record_types.append('ORI')
             if has_rep:
+                if common_data['검사방법'] == 'PAUT':
+                    import math
+                    try:
+                        measured = float(self.ndt_rep_qty_var.get())
+                    except ValueError:
+                        measured = 0
+                    if not math.isfinite(measured) or measured <= 0:
+                        raise ValueError('PAUT REP 총물량을 0보다 큰 숫자로 입력하세요.')
                 record_types.append('REP')
         else:
             record_types.append('DEFAULT')

@@ -656,7 +656,11 @@ def load_daily_usage_to_form_impl(self, record):
         if not insp_type: insp_type = 'ORI'
         if insp_type == 'REP':
             self.ndt_rep_joint_var.set(self.clean_nan(record.get('조인트수', '')))
-            self.ndt_rep_qty_var.set(self.clean_nan(record.get('재검사매수', record.get('Usage', ''))))
+            if record.get('검사방법') == 'PAUT':
+                self._paut_auto_rep = None
+                self.ndt_rep_qty_var.set(self.clean_nan(record.get('Usage')) or self.clean_nan(record.get('검사량', '')))
+            else:
+                self.ndt_rep_qty_var.set(self.clean_nan(record.get('재검사매수', record.get('Usage', ''))))
         else:
             self.ndt_ori_joint_var.set(self.clean_nan(record.get('조인트수', '')))
             self.ndt_ori_qty_var.set(self.clean_nan(record.get('원본매수', record.get('Usage', ''))))

@@ -337,7 +337,7 @@ class DailyWorkReportManager:
             rtk_cols = {'센터미스': 4, '농도': 6, '마킹미스': 8, '필름마크': 10, '취급부주의': 12, '고객불만': 14, '기타': 16}
             if c401:
                 rtk_cols.update({'코드적용 부적합': 16, '기타': 18})
-                labels = {'농도': '농도\n(현상불량)', '코드적용 부적합': '코드적용\n부적합'}
+                labels = {'센터미스': '센터\n미스', '농도': '농도\n(현상불량)', '코드적용 부적합': '코드적용\n부적합'}
                 header_align = Alignment(horizontal='center', vertical='center', wrap_text=True)
                 for row, first_label in ((rtk_label_row, 'RTK원인'), (target_r, 'RTK수량')):
                     for col in range(2, 20):
@@ -740,6 +740,10 @@ class DailyWorkReportManager:
         detail_header = "검사 상세 (PAD 세부내역)\n" if pad_details else "검사 상세\n"
         detail_text = detail_header + "\n".join(inspection_lines) if inspection_lines else ""
         memo_text = str(data.get('note', '') or '').strip()
+        if c401:
+            # REP records carry this automatic prefix even when the memo is empty.
+            memo_text = '\n'.join(line for line in memo_text.splitlines()
+                                  if line.strip() != '(재검사 기록)').strip()
         if pad_details and memo_text.startswith('[PAD 세부내역]'):
             memo_text = ""
         note_text = "\n\n".join(text for text in (detail_text, memo_text) if text)

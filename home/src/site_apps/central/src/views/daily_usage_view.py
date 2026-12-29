@@ -558,7 +558,23 @@ def setup_daily_usage_tab_impl(self):
     ttk.Label(row3, text="  [REP] 조인트:").pack(side='left', padx=(5,0))
     ttk.Entry(row3, textvariable=self.ndt_rep_joint_var, width=5).pack(side='left', padx=2)
     ttk.Label(row3, text=" 물량:").pack(side='left', padx=(0,0))
-    ttk.Entry(row3, textvariable=self.ndt_rep_qty_var, width=5).pack(side='left', padx=2)
+    rep_entry = ttk.Entry(row3, textvariable=self.ndt_rep_qty_var, width=9)
+    rep_entry.pack(side='left', padx=2)
+
+    def edit_rep_total(*_):
+        value = self.ndt_rep_qty_var.get().strip()
+        if (self.cb_daily_test_method.get().strip().upper() != 'PAUT'
+                or value == getattr(self, '_paut_auto_rep', None)):
+            return
+        self._paut_auto_rep = None
+        if value and self.ndt_rep_joint_var.get().strip():
+            try:
+                float(value)
+            except ValueError:
+                return
+            _calculate_ndt_fee()
+
+    self.ndt_rep_qty_var.trace_add('write', edit_rep_total)
     
     row4 = ttk.Frame(self.ndt_calc_frame)
     row4.pack(fill='x', pady=2)
@@ -626,7 +642,13 @@ def setup_daily_usage_tab_impl(self):
                 else:
                     from site_apps.central.src.services.inspection_quantity import quantity_per_joint
                     length = quantity_per_joint(ndt_type, pipe_val, size_lookup)
-                    if length is not None:
+                    if length is not None and ndt_type == 'PAUT':
+                        from site_apps.central.src.services.inspection_quantity import paut_total
+                        calculated_qty = paut_total(self, length)
+                        if self.ndt_ori_joint_var.get().strip() or self.ndt_rep_joint_var.get().strip():
+                            self.ent_daily_test_amount.delete(0, tk.END)
+                            self.ent_daily_test_amount.insert(0, f'{calculated_qty:.4f}')
+                    elif length is not None:
                         total_joints = 0.0
                         ori_str = getattr(self, 'ndt_ori_joint_var').get().strip().replace(',', '')
                         if ori_str:

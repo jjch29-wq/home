@@ -3,13 +3,23 @@ from openpyxl.styles import Alignment, Border, Side, Font, PatternFill
 from openpyxl.utils import get_column_letter
 import os
 
+
+def _wrapped_lines(value, width):
+    # Excel does not auto-fit merged cells. Count wide characters as two units.
+    count = 0
+    for line in str(value or '').split('\n'):
+        units = sum(2 if ord(c) > 127 else 1 for c in line)
+        count += max(1, (units + width - 1) // width)
+    return count
+
 class DailyWorkLogExporter:
     def __init__(self):
         # Define basic styles
-        self.font_title = Font(name='맑은 고딕', size=16, bold=True)
-        self.font_normal = Font(name='맑은 고딕', size=9)
-        self.font_bold = Font(name='맑은 고딕', size=9, bold=True)
-        self.font_small = Font(name='맑은 고딕', size=8)
+        self.font_title = Font(name='맑은 고딕', size=18, bold=True)
+        self.font_normal = Font(name='맑은 고딕', size=10)
+        self.font_bold = Font(name='맑은 고딕', size=10, bold=True)
+        self.font_small = Font(name='맑은 고딕', size=9)
+        self.font_section = Font(name='맑은 고딕', size=11, bold=True)
         
         self.align_center = Alignment(horizontal='center', vertical='center', wrap_text=True)
         self.align_left = Alignment(horizontal='left', vertical='center', wrap_text=True)
@@ -28,9 +38,11 @@ class DailyWorkLogExporter:
 
         # 1. Set Column Widths (A to AA roughly)
         col_widths = {
-            'A': 5, 'B': 12, 'C': 8, 'D': 12, 'E': 26, 'F': 8, 'G': 8, 'H': 8, 'I': 13, 'J': 7, 'K': 7, 'L': 7,
-            'M': 7, 'N': 6, 'O': 10, 'P': 10, 'Q': 10, 'R': 7, 'S': 7, 'T': 7, 'U': 4, 'V': 4, 'W': 4, 'X': 4, 'Y': 4, 'Z': 4
+            'A': 5, 'B': 12, 'C': 8, 'D': 12, 'E': 26, 'F': 8, 'G': 8, 'H': 8, 'I': 13, 'J': 10, 'K': 10, 'L': 10,
+            'M': 10, 'N': 6, 'O': 10, 'P': 10, 'Q': 10, 'R': 7, 'S': 7, 'T': 7, 'U': 4, 'V': 4, 'W': 4, 'X': 4, 'Y': 4, 'Z': 4
         }
+        merged_methods = {'PAUT', 'PT', 'MT'}
+        section_width = sum(col_widths[c] for c in 'JKLM')
         for col, width in col_widths.items():
             ws.column_dimensions[col].width = width
 
@@ -56,6 +68,9 @@ class DailyWorkLogExporter:
 
         # Reduce spacer row heights to keep 1-page fit clean
         ws.row_dimensions[1].height = 6
+        ws.row_dimensions[2].height = 26
+        for heading in (7, 29):
+            ws.row_dimensions[heading].height = 17
         ws.row_dimensions[3].height = 6
         ws.row_dimensions[6].height = 6
 
@@ -79,9 +94,9 @@ class DailyWorkLogExporter:
 
         # Right Info (Signatures)
         
-        set_cell('O4', '현장대리인', font=self.font_small, fill=self.fill_header)
-        set_cell('P4', '감독', font=self.font_small, fill=self.fill_header)
-        merge_and_set('Q4:R4', '확인', font=self.font_small, fill=self.fill_header)
+        set_cell('O4', '현장대리인', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('P4', '감독', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        merge_and_set('Q4:R4', '확인', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         
         set_cell('O5', '') # Signature space
         set_cell('P5', '')
@@ -115,7 +130,7 @@ class DailyWorkLogExporter:
         # =========================================================================
         # SECTION 1: 작업 물량 및 누계 현황 (A7:J22)
         # =========================================================================
-        merge_and_set('A7:F7', "1. 작업 물량 및 누계 현황", font=self.font_bold, align=self.align_left, border=None)
+        merge_and_set('A7:F7', "1. 작업 물량 및 누계 현황", font=self.font_section, align=self.align_left, border=None)
         
         headers_qty = ['방법', '규격', '예상량', '전일 누계', '금일 작업', '총 누계', '공정률(%)', '불량', '불량률(%)', '비고']
         for i, header in enumerate(headers_qty):
@@ -133,7 +148,8 @@ class DailyWorkLogExporter:
         row_idx = 9
         for method, spec in qty_rows:
             set_cell(f'A{row_idx}', method)
-            set_cell(f'B{row_idx}', spec)
+            qty_font = self.font_bold if spec == '소계' else self.font_normal
+            set_cell(f'B{row_idx}', spec, font=qty_font, align=self.align_nowrap)
             
             # Fetch data from input dictionary
             row_data = data.get('qty_data', {}).get(f"{method}_{spec}", {})
@@ -154,8 +170,8 @@ class DailyWorkLogExporter:
                         cell.number_format = '0.0'
                     else:
                         cell.number_format = '0'
-                    cell.font = self.font_normal
-                    cell.alignment = self.align_center
+                    cell.font = qty_font
+                    cell.alignment = self.align_nowrap
                     cell.border = self.border_thin
                 except ValueError:
                     set_cell(coord, val_str)
@@ -181,10 +197,10 @@ class DailyWorkLogExporter:
         # RIGHT SIDE SECTION: Equipment and Personnel (L7:P23)
         # =========================================================================
         # Equipment
-        merge_and_set('L8:N8', '장비투입 현황(대)', font=self.font_bold, fill=self.fill_header)
-        set_cell('L9', '장비명', font=self.font_bold, fill=self.fill_header)
-        set_cell('M9', '금일', font=self.font_bold, fill=self.fill_header)
-        set_cell('N9', '누계', font=self.font_bold, fill=self.fill_header)
+        merge_and_set('L8:N8', '장비투입 현황(대)', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('L9', '장비명', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('M9', '금일', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('N9', '누계', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         
         equip_rows = ['PAUT장비', 'PAUT프로브', 'PAUT스캐너', 'RT장비', 'MT장비']
         for i, eq in enumerate(equip_rows):
@@ -195,8 +211,8 @@ class DailyWorkLogExporter:
             set_cell(f'N{r}', eq_data.get('누계', ''))
 
         # Personnel
-        merge_and_set('O8:R8', '금일 투입인원(명)', font=self.font_bold, fill=self.fill_header)
-        set_cell('O9', '구분(관리/안전)', font=self.font_small, fill=self.fill_header, align=self.align_nowrap)
+        merge_and_set('O8:R8', '금일 투입인원(명)', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('O9', '구분(관리/안전)', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         set_cell('P9', '검사원', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         merge_and_set('Q9:R9', '안전담당', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         
@@ -217,13 +233,13 @@ class DailyWorkLogExporter:
         merge_and_set('O13:R14', '', border=self.border_thin)
 
         # Remarks (특이사항 및 작업계획)
-        merge_and_set('L15:R15', '특이사항 및 작업계획', font=self.font_bold, fill=self.fill_header)
+        merge_and_set('L15:R15', '특이사항 및 작업계획', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         merge_and_set('L16:R27', data.get('remarks', ''), align=Alignment(horizontal='left', vertical='top', wrap_text=True))
 
         # =========================================================================
         # SECTION 2: 비파괴검사결과서 (A29:Y...)
         # =========================================================================
-        merge_and_set('A29:F29', "2. 비파괴검사결과서", font=self.font_bold, align=self.align_left, border=None)
+        merge_and_set('A29:F29', "2. 비파괴검사결과서", font=self.font_section, align=self.align_left, border=None)
         
         # Main Headers
         headers_ndt = [
@@ -232,21 +248,21 @@ class DailyWorkLogExporter:
             ('N30:N31', '결과'), ('O30:O31', '규격')
         ]
         for rng, text in headers_ndt:
-            merge_and_set(rng, text, font=self.font_small, fill=self.fill_header, align=self.align_nowrap)
+            merge_and_set(rng, text, font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
             
-        merge_and_set('J30:M30', '구간정보(Start/Length)', font=self.font_small, fill=self.fill_header)
-        set_cell('J31', '1', font=self.font_small, fill=self.fill_header)
-        set_cell('K31', '2', font=self.font_small, fill=self.fill_header)
-        set_cell('L31', '3', font=self.font_small, fill=self.fill_header)
-        set_cell('M31', '4', font=self.font_small, fill=self.fill_header)
+        merge_and_set('J30:M30', '구간정보(Start/Length)', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('J31', '1', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('K31', '2', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('L31', '3', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('M31', '4', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
             
-        merge_and_set('P30:Q30', 'RT매수', font=self.font_small, fill=self.fill_header)
-        set_cell('P31', 'OR', font=self.font_small, fill=self.fill_header)
-        set_cell('Q31', 'RE', font=self.font_small, fill=self.fill_header)
+        merge_and_set('P30:Q30', 'RT매수', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('P31', 'OR', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        set_cell('Q31', 'RE', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         
-        merge_and_set('R30:R31', 'PAUT(m)', font=self.font_small, fill=self.fill_header)
-        merge_and_set('S30:S31', 'MT(m)', font=self.font_small, fill=self.fill_header)
-        merge_and_set('T30:T31', 'PT(m)', font=self.font_small, fill=self.fill_header)
+        merge_and_set('R30:R31', 'PAUT(m)', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        merge_and_set('S30:S31', 'MT(m)', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
+        merge_and_set('T30:T31', 'PT(m)', font=self.font_bold, fill=self.fill_header, align=self.align_nowrap)
         
         # Populate NDT Results
         raw_ndt = data.get('ndt_results', [])
@@ -303,24 +319,34 @@ class DailyWorkLogExporter:
             sec_info = sec_info_raw.split(',')
             sec_info += [''] * (4 - len(sec_info)) # Pad to 4
             
-            if method in ['PAUT', 'PT', 'MT'] or sec_info_raw == "관련지시 없음":
-                set_cell(f'J{row_idx}', sec_info_raw)
+            if method in merged_methods or sec_info_raw == "관련지시 없음":
+                # Allow modest shrinkage for a single indication, preserving explicit line breaks.
+                single_line = _wrapped_lines(sec_info_raw, int(section_width * 1.3)) == 1
+                set_cell(f'J{row_idx}', sec_info_raw, align=self.align_nowrap if single_line else self.align_center)
                 set_cell(f'K{row_idx}', '')
                 set_cell(f'L{row_idx}', '')
                 set_cell(f'M{row_idx}', '')
                 ws.merge_cells(f'J{row_idx}:M{row_idx}')
+                if not single_line:
+                    num_lines = max(num_lines, _wrapped_lines(sec_info_raw, section_width))
             else:
                 set_cell(f'J{row_idx}', sec_info[0])
                 set_cell(f'K{row_idx}', sec_info[1])
                 set_cell(f'L{row_idx}', sec_info[2])
                 set_cell(f'M{row_idx}', sec_info[3])
+                for col, info in zip('JKLM', sec_info):
+                    num_lines = max(num_lines, _wrapped_lines(info, col_widths[col]))
             
             spec_val = res.get('규격', '')
             shift_val = res.get('근무구분', '')
             if shift_val and shift_val != '주간':
                 spec_val = f"{spec_val}({shift_val})" if spec_val else shift_val
                 
-            set_cell(f'N{row_idx}', res.get('결과', ''))
+            result = res.get('결과', '')
+            result_font = self.font_bold if str(result).strip().upper() in ('불합격', 'REJ') else self.font_normal
+            set_cell(f'N{row_idx}', result, font=result_font,
+                     align=self.align_nowrap if _wrapped_lines(result, col_widths['N']) == 1 else self.align_center)
+            num_lines = max(num_lines, _wrapped_lines(res.get('결과'), col_widths['N']))
             set_cell(f'O{row_idx}', spec_val, align=self.align_nowrap)
             if str(res.get('검사방법', '')).strip().upper() == 'RT':
                 from site_apps.central.src.rt_quantities import rt_counts
@@ -330,9 +356,9 @@ class DailyWorkLogExporter:
             else:
                 set_cell(f'P{row_idx}', res.get('RT_OR', ''))
                 set_cell(f'Q{row_idx}', res.get('RT_RE', ''))
-            set_cell(f'R{row_idx}', res.get('PAUT', ''))
-            set_cell(f'S{row_idx}', res.get('MT', ''))
-            set_cell(f'T{row_idx}', res.get('PT', ''))
+            set_cell(f'R{row_idx}', res.get('PAUT', ''), align=self.align_nowrap)
+            set_cell(f'S{row_idx}', res.get('MT', ''), align=self.align_nowrap)
+            set_cell(f'T{row_idx}', res.get('PT', ''), align=self.align_nowrap)
             
             if i == len(ndt_results):
                 merge_and_set(f'B{row_idx}:T{row_idx}', "- 이 하 여 백 -", font=self.font_normal, align=self.align_center, border=self.border_thin)
@@ -357,8 +383,7 @@ class DailyWorkLogExporter:
         ws.evenHeader.right.text = "Page &P of &N"
         
         # Margins
-        ws.page_margins.left = 0.5
-        ws.page_margins.right = 0.5
+        ws.page_margins.left = ws.page_margins.right = 0.3
         # Leave enough room between the right header and the repeated table
         # header on continuation pages.
         ws.page_margins.top = 0.65
