@@ -1,8 +1,8 @@
 {
-    "PMI_SASH_RATIO": 0.24554039874081846,
-    "RT_SASH_RATIO": 0.3111227701993704,
-    "PT_SASH_RATIO": 0.35047219307450156,
-    "PAUT_SASH_RATIO": 0.3310598111227702,
+    "PMI_SASH_RATIO": 0.2454835281615303,
+    "RT_SASH_RATIO": 0.3108395324123273,
+    "PT_SASH_RATIO": 0.35015940488841657,
+    "PAUT_SASH_RATIO": 0.33103081827842723,
     "PMI_COL_WIDTHS": {
         "ST": 40,
         "V": 40,
@@ -189,7 +189,7 @@
     },
     "WINDOW_GEOMETRY": "1920x1009+-2070+-24",
     "WINDOW_STATE": "zoomed",
-    "ACTIVE_TAB": 3,
+    "ACTIVE_TAB": 5,
     "PMI_TARGET_PATH": "F:/\ub0b4 \ub4dc\ub77c\uc774\ube0c/01_\uc5c5\ubb34_\ubc0f_\ud68c\uc0ac/Office/\ucc29\uacf5/Project PROVIDENCE \uc911 \ube44\ud30c\uad34\uac80\uc0ac/\ubcf4\uace0\uc11c/PMI/260915/XL2-200983.xls",
     "PMI_TEMPLATE_PATH": "C:/Users/-/OneDrive/\ubc14\ud0d5 \ud654\uba74/PMI \ud15c\ud50c\ub9bf \ubcf4\uace0\uc11c.xlsm",
     "RT_TARGET_PATH": "",
@@ -285,11 +285,7 @@
         "shift_x": "4",
         "shift_y": "2",
         "dpi": "96",
-        "selected_files": [
-            "G:\\\ub0b4 \ub4dc\ub77c\uc774\ube0c\\01_\uc5c5\ubb34_\ubc0f_\ud68c\uc0ac\\Office\\\ucc29\uacf5\\2026\ub144 \uc911\uc559\uc9c0\uc0ac \uc5f4\uc218\uc1a1\uad00 \ube44\ud30c\uad34\uac80\uc0ac \ub2e8\uac00\uacc4\uc57d\\PAUT DATA\\JA2026-017-007-0-1-350A\\JA2026-017-007-0-1-350A_S01_capture.png",
-            "G:\\\ub0b4 \ub4dc\ub77c\uc774\ube0c\\01_\uc5c5\ubb34_\ubc0f_\ud68c\uc0ac\\Office\\\ucc29\uacf5\\2026\ub144 \uc911\uc559\uc9c0\uc0ac \uc5f4\uc218\uc1a1\uad00 \ube44\ud30c\uad34\uac80\uc0ac \ub2e8\uac00\uacc4\uc57d\\PAUT DATA\\JA2026-017-007-0-1-350A\\JA2026-017-007-0-1-350A_S02_capture.png",
-            "G:\\\ub0b4 \ub4dc\ub77c\uc774\ube0c\\01_\uc5c5\ubb34_\ubc0f_\ud68c\uc0ac\\Office\\\ucc29\uacf5\\2026\ub144 \uc911\uc559\uc9c0\uc0ac \uc5f4\uc218\uc1a1\uad00 \ube44\ud30c\uad34\uac80\uc0ac \ub2e8\uac00\uacc4\uc57d\\PAUT DATA\\JA2026-017-007-0-1-350A\\JA2026-017-007-0-1-350A_S03_capture.png"
-        ],
+        "selected_files": [],
         "item_metadata": {},
         "last_save_dir": "G:\\\ub0b4 \ub4dc\ub77c\uc774\ube0c\\01_\uc5c5\ubb34_\ubc0f_\ud68c\uc0ac\\Office\\\ucc29\uacf5\\2026\ub144 \uc911\uc559\uc9c0\uc0ac \uc5f4\uc218\uc1a1\uad00 \ube44\ud30c\uad34\uac80\uc0ac \ub2e8\uac00\uacc4\uc57d\\\ubcf4\uace0\uc11c\\PAUT"
     },
@@ -414,10 +410,10 @@
         "Remarks"
     ],
     "GAPJI_PROJECT": "2026\ub144 \uc911\uc559\uc9c0\uc0ac \uc5f4\uc218\uc1a1\uad00 \ube44\ud30c\uad34\uac80\uc0ac \ub2e8\uac00\uacc4\uc57d",
-    "GAPJI_ITEM": "HOT TAPPING",
-    "GAPJI_MATERIAL": "SPPS250",
-    "GAPJI_REPORT_NO": "SIS/GI-KDHC-JY-MT-003",
-    "GAPJI_EXAM_DATE": "2026-11-04~11-06",
+    "GAPJI_ITEM": "PIPE",
+    "GAPJI_MATERIAL": "SPPS380",
+    "GAPJI_REPORT_NO": "SIS/GI-KDHC-JY-PAUT-011",
+    "GAPJI_EXAM_DATE": "2026-11-05",
     "SITCO_PMI_COVER_PATH": "",
     "SITCO_PMI_COVER_X": 0.0,
     "SITCO_PMI_COVER_Y": 0.0,
@@ -1046,7 +1042,7 @@
     "MT_NAME_TYPE": "WType",
     "MT_COL_RES": "11",
     "MT_NAME_RES": "Result",
-    "MT_SASH_RATIO": 0.3646379853095488,
+    "MT_SASH_RATIO": 0.3018065887353879,
     "PAUT_EQUIP_STANDARD_REV": "CENTRAL_PAUT_20260910",
     "PMI_REPORT_NO": "",
     "PMI_EXAM_DATE": "2026-09-11",
@@ -1117,5 +1113,6 @@
     "PAUT_KS_COL_TCG": "0",
     "PAUT_KS_NAME_TCG": "TCG MAX(%)",
     "PAUT_AWS_COL_TCG": "0",
-    "PAUT_AWS_NAME_TCG": "TCG MAX(%)"
+    "PAUT_AWS_NAME_TCG": "TCG MAX(%)",
+    "PMI_LAYOUT_MODE": "STANDARD"
 }

@@ -1,5 +1,5 @@
 {
-    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe",
+    "python.defaultInterpreterPath": "C:\\Users\\-\\PMI\\.venv\\Scripts\\python.exe",
     "python.terminal.activateEnvironment": true,
     "python.analysis.exclude": [
         "**/node_modules",
@@ -15,6 +15,32 @@
         "review_embedded/**",
         "review_pages/**",
         "review_unpacked/**",
-        "temp_math_imgs/**"
-    ]
+        "temp_math_imgs/**",
+        "절차서/**",
+        "branch-switch-backup/**",
+        ".beamtool-dev/**",
+        ".central-billing-dev-*/**",
+        ".central-review-*/**",
+        ".central-validation/**",
+        ".integration-central-*/**",
+        ".integration-tools/**",
+        ".multi-site-profile/**",
+        ".test-venv/**",
+        ".uv-cache-test/**",
+        ".uv-python/**",
+        ".uv-task-cache/**",
+        ".work-sync/**"
+    ],
+    "files.watcherExclude": {
+        "**/.git/objects/**": true,
+        "**/.git/subtree-cache/**": true,
+        "**/.venv/**": true,
+        "**/.venv-broken-*/**": true,
+        "**/.uv-python/**": true,
+        "**/.uv-task-cache/**": true,
+        "**/build/**": true,
+        "**/dist/**": true,
+        "**/절차서/**": true,
+        "**/branch-switch-backup/**": true
+    }
 }
