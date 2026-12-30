@@ -653,6 +653,9 @@ def load_daily_usage_to_form_impl(self, record):
             self.ndt_report_pipe_var.set("")
 
         insp_type = self.clean_nan(record.get('검사구분', 'ORI')).upper()
+        for var in (self.ndt_ori_joint_var, self.ndt_ori_qty_var,
+                    self.ndt_rep_joint_var, self.ndt_rep_qty_var):
+            var.set("")
         if not insp_type: insp_type = 'ORI'
         if insp_type == 'REP':
             self.ndt_rep_joint_var.set(self.clean_nan(record.get('조인트수', '')))
@@ -663,7 +666,8 @@ def load_daily_usage_to_form_impl(self, record):
                 self.ndt_rep_qty_var.set(self.clean_nan(record.get('재검사매수', record.get('Usage', ''))))
         else:
             self.ndt_ori_joint_var.set(self.clean_nan(record.get('조인트수', '')))
-            self.ndt_ori_qty_var.set(self.clean_nan(record.get('원본매수', record.get('Usage', ''))))
+            qty = record.get('원본매수') if record.get('검사방법') == 'RT' else record.get('Usage')
+            self.ndt_ori_qty_var.set(self.clean_nan(qty) or self.clean_nan(record.get('Usage')))
 
         if '불량수' in record and pd.notna(record['불량수']):
             self.ndt_rej_joint_var.set(str(record['불량수']))

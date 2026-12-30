@@ -3503,6 +3503,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         # 8. 데이터프레임 업데이트
         if records_to_save:
+            from uuid import uuid4
+            for row in records_to_save:
+                if pd.isna(row.get('ClientRequestID')) or not str(row['ClientRequestID']).strip():
+                    row['ClientRequestID'] = str(uuid4())
             # Runtime imports or legacy workbooks can reintroduce headers that
             # differ only by whitespace.  Normalize once more at the mutation
             # boundary so pandas concat always receives a unique column index.
@@ -4115,7 +4119,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         snapshots = {name: getattr(self, name).copy(deep=True) for name in frame_names}
         saved = False
         try:
-            old_entry = self.daily_usage_df.loc[df_idx]
+            old_entry = self.daily_usage_df.loc[df_idx].copy()
             
             # Separate stock transactions cannot be linked by date/site alone.
             # Inventory deducts the edited DailyUsage row and excludes automatic mirrors.
@@ -4222,6 +4226,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 }
                 self._auto_reconcile_and_register_ndt(new_date, new_site, ndt_data, all_workers, new_data.get('회사코드', ''))
 
+            from site_apps.central.src.sync_google_sheet import mark_pc_edit
+            edited = self.daily_usage_df.loc[df_idx].to_dict()
+            mark_pc_edit(old_entry, edited)
+            if isinstance(edited.get('_PendingPcEdit'), str):
+                if '_PendingPcEdit' not in self.daily_usage_df:
+                    self.daily_usage_df['_PendingPcEdit'] = ''
+                self.daily_usage_df['_PendingPcEdit'] = self.daily_usage_df['_PendingPcEdit'].astype(object)
+                self.daily_usage_df.at[df_idx, '_PendingPcEdit'] = edited['_PendingPcEdit']
             # 4. Save & Refresh
             if self.save_data(require_primary=True):
                 saved = True

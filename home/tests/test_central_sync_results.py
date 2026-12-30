@@ -12,6 +12,45 @@ from site_apps.central.src import sync_google_sheet as sync
 
 
 class SyncResultTests(unittest.TestCase):
+    def test_date_precision_does_not_block_following_pc_edits(self):
+        cloud = [dict(Date="2026-12-29 00:00:00.000", EntryTime="2026-12-29 17:29:26",
+                      ClientRequestID=kind, 업체명="A") for kind in ("REP", "ORI")]
+        local = [dict(r, Date=pd.Timestamp("2026-12-29"),
+                      _PendingPcEdit='{"Date":"2026-12-29","업체명":"A"}') for r in cloud]
+        local[1]["업체명"] = "B"
+        with patch.object(sync, "push_record_to_web_app", return_value={"status":"success"}) as push, \
+             patch.object(sync, "fetch_records_from_web_app",
+                          return_value=([], [dict(cloud[1], 업체명="B")])):
+            self.assertEqual(sync._flush_pc_edits(local, cloud, "mock", set()), 2)
+            push.assert_called_once()
+            self.assertEqual(push.call_args.args[0]["ClientRequestID"], "ORI")
+            self.assertEqual(cloud[1]["업체명"], "B")
+            local[1].update(Date="2026-12-30", _PendingPcEdit='{"Date":"2026-12-29"}')
+            with self.assertRaisesRegex(RuntimeError, "Date"):
+                sync._flush_pc_edits(local, cloud, "mock", set())
+            self.assertTrue(local[1]["_PendingPcEdit"])
+
+    def test_pc_edit_retries_by_id_before_remote_pull(self):
+        cloud = [dict(EntryTime="2026-12-29 17:29:26", ClientRequestID=kind,
+                      검사구분=kind, Usage=q, 수량=q, 검사량=q)
+                 for kind, q in (("ORI", 26.8116), ("REP", 0.5))]
+        for i in (0, 1):
+            edited = dict(cloud[i], Usage=1.23)
+            sync.mark_pc_edit(cloud[i], edited)
+            remote = [dict(r) for r in cloud]
+            with patch.object(sync, "push_record_to_web_app", return_value={"status":"error"}):
+                with self.assertRaises(RuntimeError):
+                    sync._flush_pc_edits([edited], remote, "mock", set())
+            self.assertTrue(edited["_PendingPcEdit"])
+            confirmed = dict(cloud[i], Usage=1.23, 수량=1.23, 검사량=1.23)
+            with patch.object(sync, "push_record_to_web_app", return_value={"status":"success"}) as push, \
+                 patch.object(sync, "fetch_records_from_web_app", return_value=([], [confirmed])):
+                self.assertTrue(sync._flush_pc_edits([edited], remote, "mock", set()))
+                self.assertFalse(sync._flush_pc_edits([edited], remote, "mock", set()))
+                push.assert_called_once()
+                self.assertEqual(push.call_args.args[0], confirmed)
+                self.assertEqual(remote[1-i], cloud[1-i])
+
     def test_same_time_legacy_delete_preserves_corrected_quantity(self):
         stamp = "2026-12-30 19:55:05"
         old = dict(EntryTime=stamp, Usage=10.56, Note="PAD(L심) 10.56")

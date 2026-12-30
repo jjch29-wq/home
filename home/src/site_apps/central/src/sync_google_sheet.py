@@ -374,6 +374,8 @@ def clean_record_for_json(record: Dict[str, Any]) -> Dict[str, Any]:
     """DataFrame 레코드를 JSON 직렬화 안전한 딕셔너리로 변환"""
     cleaned = {}
     for k, v in record.items():
+        if k == "_PendingPcEdit":
+            continue
         if pd.isna(v) or v is None:
             cleaned[k] = ""
         elif isinstance(v, (datetime, pd.Timestamp)):
@@ -538,6 +540,83 @@ def record_for_cloud_update(local_record, cloud_record):
     update["ClientRequestID"] = cloud_client_id
     return update
 
+def mark_pc_edit(original, edited):
+    """Keep the edit intent in the same atomic workbook save as the row."""
+    if not _client_request_id(original):
+        return
+    if pd.notna(edited.get("Usage")):
+        edited["수량"] = edited["검사량"] = edited["Usage"]
+    pending = original.get("_PendingPcEdit")
+    before = json.loads(pending) if isinstance(pending, str) and pending else {}
+    old = clean_record_for_json(original)
+    for key, value in clean_record_for_json(edited).items():
+        if key in ("EntryTime", "입력시간", "ClientRequestHash", "ClientRequestID"):
+            continue
+        if value != old.get(key, ""):
+            before.setdefault(key, old.get(key, ""))
+    if before:
+        edited["_PendingPcEdit"] = json.dumps(before, ensure_ascii=False)
+
+
+def _flush_pc_edits(local_rows, cloud_rows, target_url, previous):
+    def comparable(key, value):
+        if pd.isna(value) or value == "":
+            return ""
+        if key == "Date":
+            try:
+                return pd.Timestamp(value).date().isoformat()
+            except (TypeError, ValueError):
+                return str(value).strip()
+        try:
+            return format(float(str(value).replace(",", "")), ".12g")
+        except ValueError:
+            return str(value).strip()
+
+    confirmed_count = 0
+    for row in local_rows:
+        pending = row.get("_PendingPcEdit")
+        if not isinstance(pending, str) or not pending:
+            continue
+        uid = _client_request_id(row)
+        matches = [r for r in cloud_rows if _client_request_id(r) == uid]
+        if not uid or sum(_client_request_id(r) == uid for r in local_rows) != 1:
+            raise ValueError("수정할 PC 작업 ID를 확인하세요.")
+        if not matches and "ID:" + uid not in previous:
+            continue  # New PC job, not yet uploaded.
+        if len(matches) != 1:
+            raise ValueError("모바일 원본이 삭제되었거나 작업 ID가 중복됩니다. PC 수정을 보존했습니다.")
+        remote = matches[0]
+        update = dict(remote)
+        fields = json.loads(pending)
+        for key, initial in fields.items():
+            if key not in remote or key not in row:
+                continue
+            current = comparable(key, remote[key])
+            desired = comparable(key, row[key])
+            if current == desired:
+                continue
+            if current != comparable(key, initial) and key in ("Date", "Usage", "Note", "검사구분"):
+                raise ValueError(f"모바일에서도 {key} 값이 변경되어 수정을 보류했습니다.")
+            update[key] = row[key]
+        if update != remote:
+            result = push_record_to_web_app(update, action="update",
+                original_entry_time=remote["EntryTime"], web_app_url=target_url)
+            if result.get("status") != "success":
+                raise RuntimeError(result.get("message") or "모바일 수정 전송 실패")
+            confirmed = [r for r in fetch_records_from_web_app(target_url)[1]
+                         if _client_request_id(r) == uid]
+            if len(confirmed) != 1:
+                raise RuntimeError(f"모바일 수정 확인 실패: 해당 작업 ID가 {len(confirmed)}건입니다.")
+            mismatches = [k for k in fields if k in update and k in row
+                          and comparable(k, confirmed[0].get(k)) != comparable(k, update[k])]
+            if mismatches:
+                raise RuntimeError(f"모바일 수정 확인 실패 ({remote['EntryTime']}): {', '.join(mismatches)}")
+            remote.update(confirmed[0])
+        row["_PendingPcEdit"] = ""
+        confirmed_count += 1
+    return confirmed_count
+
+
 def two_way_reconcile_with_web_app(
     inventory_path: Optional[Path] = None,
     web_app_url: Optional[str] = None
@@ -578,6 +657,8 @@ def two_way_reconcile_with_web_app(
         if any(key.startswith("ID:") for key in previous_cloud_times) and "ClientRequestID" not in headers:
             raise ValueError("모바일 응답에 작업 ID 열이 없어 기존 기록을 보호하기 위해 동기화를 중단했습니다.")
 
+        edits_applied = _flush_pc_edits(local_rows, cloud_rows, target_url, previous_cloud_times)
+
         def get_keys(r):
             entry_time = _normalized_entry_time(r.get('EntryTime'))
             time_key = f"TIME:{entry_time}" if entry_time else None
@@ -590,7 +671,7 @@ def two_way_reconcile_with_web_app(
             # must never be treated as edits merely because seconds coincide.
             def identity(row):
                 return tuple('' if pd.isna(row.get(k)) else str(row.get(k, '')).strip()
-                             for k in ('Site', 'User', '검사방법')) + (str(row.get('Date', '')).split()[0],)
+                             for k in ('Site', 'User', '검사방법', '검사구분')) + (str(row.get('Date', '')).split()[0],)
             return identity(left) == identity(right)
 
         def matching_record(record, candidates):
@@ -682,8 +763,8 @@ def two_way_reconcile_with_web_app(
 
         # A. 구글 시트의 변경사항 -> PC 엑셀로 동기화 (신규 추가: Pull / 수정 갱신: Pull-Update)
         to_pull = []
-        excel_modified = False
-        updated_count = 0
+        excel_modified = bool(edits_applied)
+        updated_count = edits_applied
 
         def _norm_val(val):
             if pd.isna(val) or val is None:
@@ -776,7 +857,13 @@ def two_way_reconcile_with_web_app(
                     to_push_saves.append(r)
                 continue
 
-            if tk not in cloud_keys:
+            if _client_request_id(r) and ck in cloud_keys and not any(
+                    _client_request_id(peer) == _client_request_id(r) for peer in cloud_groups.get(tk, [])):
+                # An existing ID must never be inserted again under a different timestamp.
+                sync_conflicts += 1
+                continue
+            if tk not in cloud_keys or (_client_request_id(r) and ck not in cloud_keys
+                    and all(_client_request_id(peer) for peer in cloud_groups.get(tk, []))):
                 to_push_saves.append(r)
             else:
                 # 존재하는 행: 주요 필드 수정 여부 비교

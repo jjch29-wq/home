@@ -91,6 +91,23 @@ class DailyRecordSaveTests(unittest.TestCase):
             save_prepared(self.app, self.plan, 'edit')
         self.app.save_data.assert_not_called()
 
+    def test_paut_edit_preserves_other_inspection_and_id(self):
+        for index in (0, 1):
+            self.app.daily_usage_df = pd.DataFrame([
+                dict(Date='2026-12-29', Site='A', EntryTime='2026-12-29 17:29:26',
+                     검사방법='PAUT', 검사구분=kind, Usage=q, ClientRequestID=kind)
+                for kind, q in [('ORI', 26.8116), ('REP', 0.5)]])
+            remember_source(self.app, index)
+            row = self.app.daily_usage_df.iloc[index].to_dict()
+            row['Usage'] = 1.23
+            with patch('site_apps.central.src.views.daily_record_save.choose_job', return_value=('edit', 0)):
+                save_prepared(self.app, {'records_to_save':[row]}, 'edit')
+            result = self.app.daily_usage_df
+            self.assertEqual(result.Usage.tolist(), [0.5 if index == 0 else 26.8116, 1.23])
+            self.assertEqual(result.ClientRequestID.tolist(), result['검사구분'].tolist())
+            self.assertEqual(result.iloc[-1]['수량'], 1.23)
+            self.assertIn('Usage', result.iloc[-1]['_PendingPcEdit'])
+
     def test_drops_all_sibling_records_sharing_same_entry_time(self):
         # Suppose a prior save split into 2 rows sharing the same EntryTime
         self.app.daily_usage_df = pd.DataFrame([

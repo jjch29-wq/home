@@ -149,15 +149,22 @@ def save_prepared(app, plan, action='review'):
             # Preserve original cloud EntryTime and ClientRequestID so cloud background sync does not duplicate it
             orig_entry_time = snapshot.get('EntryTime')
             orig_client_id = _value(snapshot.get('ClientRequestID'))
-            for rec in records:
+            kind = _value(snapshot.get('검사구분'))
+            if kind in ('ORI', 'REP') and any(_value(r.get('검사구분')) != kind for r in records):
+                raise ValueError('본검사와 재검사는 각각 해당 기록을 선택해 수정하세요.')
+            for pos, rec in enumerate(records):
                 if _value(orig_entry_time):
                     rec['EntryTime'] = orig_entry_time
-                if orig_client_id:
+                if orig_client_id and pos == 0:
                     rec['ClientRequestID'] = orig_client_id
+                    from ..sync_google_sheet import mark_pc_edit
+                    mark_pc_edit(snapshot, rec)
+                elif pos:
+                    rec.pop('ClientRequestID', None)
 
             # Drop the replaced row and any sibling rows sharing the exact same EntryTime group
             replace_targets = [replace]
-            if orig_entry_time is not None and not pd.isna(orig_entry_time) and str(orig_entry_time).strip() and 'EntryTime' in app.daily_usage_df:
+            if not kind and not orig_client_id and _value(orig_entry_time) and 'EntryTime' in app.daily_usage_df:
                 matched_same_entry = app.daily_usage_df[
                     (app.daily_usage_df.get('Date') == snapshot.get('Date')) &
                     (app.daily_usage_df['EntryTime'] == orig_entry_time)
