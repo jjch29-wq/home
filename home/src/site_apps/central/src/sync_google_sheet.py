@@ -222,7 +222,7 @@ def _sync_content_key(row):
             return ''
     quantity = next((row.get(k) for k in ('Usage', '검사량', '수량')
                      if number(row.get(k)) not in ('', '0', 'nan')), 0)
-    return repr((text('Date').split()[0], text('Site'), text('User'),
+    return repr((text('Date').partition(' ')[0], text('Site'), text('User'),
                  text('검사방법').upper(), number(quantity), text('관경(Inch)'),
                  text('장비명'), number(row.get('단가', 0))))
 
@@ -932,11 +932,20 @@ def _client_request_id(row):
     return ""
 
 
-def inventory_deletion_key(row):
+def _legacy_row_key(row):
+    return "ROW:" + _normalized_entry_time(row.get("EntryTime")) + "|" + _sync_content_key(row)
+
+
+def inventory_deletion_key(row, daily=None):
     client_id = _client_request_id(row)
     if client_id:
         return f"ID:{client_id}"
-    return _normalized_entry_time(row.get("EntryTime"))
+    stamp = _normalized_entry_time(row.get("EntryTime"))
+    if stamp and daily is not None:
+        same = daily[daily["EntryTime"].map(_normalized_entry_time) == stamp]
+        if len(same) > 1:
+            return _legacy_row_key(row)
+    return stamp
 
 
 def _deletion_keys(rows):
@@ -955,7 +964,8 @@ def _inventory_entry_times(inventory):
     daily = pd.read_excel(inventory, sheet_name="DailyUsage")
     if daily.empty and "EntryTime" not in daily:
         return set()
-    return set(_deletion_keys(daily.to_dict("records")))
+    rows = daily.to_dict("records")
+    return set(_deletion_keys(rows)) | {_legacy_row_key(r) for r in rows if not _client_request_id(r)}
 
 
 def _validate_pending_deletes_across_inventories(inventories):
@@ -967,6 +977,53 @@ def _validate_pending_deletes_across_inventories(inventories):
         for other in inventories:
             if other != inventory and deleted and deleted & _inventory_entry_times(other):
                 raise RuntimeError("다른 재고 사본에 삭제 대상 기록이 남아 있어 동기화를 보류했습니다.")
+
+
+def _resolve_legacy_delete(inventory, key, cloud, web_app_url):
+    # A timestamp alone cannot distinguish the deleted row from its replacement.
+    stamp = key[4:].split("|", 1)[0]
+    def group(rows):
+        return [r for r in rows if _normalized_entry_time(r.get("EntryTime")) == stamp]
+
+    local = group(pd.read_excel(inventory, sheet_name="DailyUsage").to_dict("records"))
+    remote = group(cloud)
+    if any(_client_request_id(r) for r in local + remote) or len(remote) > 1 or len(local) > 1:
+        raise RuntimeError(f"Ambiguous mobile records: {stamp}")
+    if local and _legacy_row_key(local[0]) == key:
+        raise RuntimeError(f"Deleted row still present: {stamp}")
+    if not remote:
+        if local:
+            raise RuntimeError(f"Cannot verify mobile replacement: {stamp}")
+        return
+    if local and _legacy_row_key(remote[0]) == _legacy_row_key(local[0]):
+        return  # Already applied, including retry after a lost response.
+    if _legacy_row_key(remote[0]) != key:
+        raise RuntimeError(f"Mobile record changed: {stamp}")
+    if not local:
+        result = push_delete_to_web_app(stamp, web_app_url=web_app_url)
+    else:
+        survivor = local[0]
+        for field in ("Date", "Site", "User", "검사방법", "검사품명", "업체명", "규격", "장비명"):
+            left, right = ("" if pd.isna(v) else str(v).strip()
+                           for v in (survivor.get(field), remote[0].get(field)))
+            if field == "Date":
+                left, right = left[:10], right[:10]
+            if left != right:
+                raise RuntimeError(f"Different jobs at {stamp}")
+        update = dict(remote[0])
+        for field in ("Usage", "Note", "검사량", "검사비", "환산물량", "재료비", "인건비", "제경비", "기술료", "수량"):
+            if field in survivor and pd.notna(survivor[field]):
+                update[field] = survivor[field]
+        if "PAD(" in str(survivor.get("Note")) and pd.notna(survivor.get("Usage")):
+            update["수량"] = survivor["Usage"]
+        if _legacy_row_key(update) != _legacy_row_key(survivor):
+            raise RuntimeError(f"Different job details at {stamp}")
+        result = push_record_to_web_app(update, action="update", original_entry_time=stamp, web_app_url=web_app_url)
+    if result.get("status") != "success":
+        raise RuntimeError(result.get("message") or "Mobile replacement failed")
+    actual = group(fetch_records_from_web_app(web_app_url)[1])
+    if list(map(_legacy_row_key, actual)) != list(map(_legacy_row_key, local)):
+        raise RuntimeError(f"Mobile replacement not confirmed: {stamp}")
 
 
 def _flush_pending_deletes(inventory, web_app_url):
@@ -981,7 +1038,9 @@ def _flush_pending_deletes(inventory, web_app_url):
         raise ValueError("모바일 응답에 작업 ID 열이 없어 삭제 요청을 보관했습니다.")
     cloud_times = Counter(_deletion_keys(cloud))
     for entry_time in sorted(pending):
-        if entry_time not in local_times and entry_time in cloud_times:
+        if entry_time.startswith("ROW:"):
+            _resolve_legacy_delete(inventory, entry_time, cloud, web_app_url)
+        elif entry_time not in local_times and entry_time in cloud_times:
             if cloud_times[entry_time] != 1:
                 raise RuntimeError(f"같은 입력 시각의 모바일 기록이 여러 건입니다: {entry_time}")
             if entry_time.startswith("ID:"):

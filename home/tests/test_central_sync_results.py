@@ -12,6 +12,35 @@ from site_apps.central.src import sync_google_sheet as sync
 
 
 class SyncResultTests(unittest.TestCase):
+    def test_same_time_legacy_delete_preserves_corrected_quantity(self):
+        stamp = "2026-12-30 19:55:05"
+        old = dict(EntryTime=stamp, Usage=10.56, Note="PAD(L심) 10.56")
+        keep = dict(old, Usage=9.95, Note="PAD(L심) 9.95", 수량=0)
+        daily = pd.DataFrame([old, keep])
+        key = sync.inventory_deletion_key(old, daily)
+        self.assertNotEqual(key, sync.inventory_deletion_key(keep, daily))
+        with tempfile.TemporaryDirectory() as directory:
+            inventory = Path(directory) / "stock.xlsx"
+            daily.iloc[1:].to_excel(inventory, sheet_name="DailyUsage", index=False)
+            queue = inventory.with_name(".mobile_pending_deletes.json")
+            sync._write_pending_deletes(queue, {key})
+            with (
+                patch.object(sync, "fetch_records_from_web_app", side_effect=[
+                    ([], [old, keep]), ([], [old]), ([], [keep]), ([], [keep])]),
+                patch.object(sync, "push_delete_to_web_app") as delete,
+                patch.object(sync, "push_record_to_web_app", return_value={"status":"success"}) as update,
+            ):
+                with self.assertRaises(RuntimeError):
+                    sync._flush_pending_deletes(inventory, "mock")
+                self.assertEqual(sync._load_pending_deletes(queue), {key})
+                sync._flush_pending_deletes(inventory, "mock")
+                self.assertFalse(sync._load_pending_deletes(queue))
+                sync._write_pending_deletes(queue, {key})
+                sync._flush_pending_deletes(inventory, "mock")
+                delete.assert_not_called()
+                update.assert_called_once()
+                self.assertEqual(update.call_args.args[0]["수량"], 9.95)
+
     def test_delete_post_sends_the_request_id_at_top_level(self):
         with (
             patch.object(sync, "load_sync_config", return_value={}),

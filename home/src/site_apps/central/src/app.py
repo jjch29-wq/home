@@ -2089,7 +2089,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         from site_apps.central.src.sync_google_sheet import inventory_deletion_key, queue_inventory_deletions
         cloud_deletes = []
         for idx in indices:
-            deletion_key = inventory_deletion_key(old_daily.loc[idx])
+            deletion_key = inventory_deletion_key(old_daily.loc[idx], old_daily)
             if deletion_key:
                 cloud_deletes.append(deletion_key)
         try:
@@ -4020,7 +4020,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         from site_apps.central.src.sync_google_sheet import inventory_deletion_key, queue_inventory_deletions
         cloud_deletes = []
         for idx in indices:
-            deletion_key = inventory_deletion_key(old_daily.loc[idx])
+            deletion_key = inventory_deletion_key(old_daily.loc[idx], old_daily)
             if deletion_key:
                 cloud_deletes.append(deletion_key)
         try:
