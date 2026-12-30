@@ -1,5 +1,6 @@
 import unittest
 
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.reports.report_extraction_mixin import ReportExtractionMixin
 from site_apps.central.src.reports.report_table_controller import ReportTableControllerMixin
 
@@ -81,7 +82,7 @@ class PMIComplianceLabelTests(unittest.TestCase):
         import tkinter as tk
         from tkinter import ttk
 
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         try:
             app = Harness()

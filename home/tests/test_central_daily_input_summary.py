@@ -6,6 +6,7 @@ from tkinter import ttk
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.views.daily_input_summary import build_input_summary, DailyInputSummary
 
 
@@ -57,7 +58,7 @@ class InputSummaryTests(unittest.TestCase):
         self.assertIn('작업자 일비 확인 필요', summary['money'])
 
     def test_widget_refresh_and_resizing_preserve_editor(self):
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         self.addCleanup(root.destroy)
         parent = ttk.Frame(root)

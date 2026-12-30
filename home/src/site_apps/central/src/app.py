@@ -1228,6 +1228,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         path_row = ttk.Frame(status)
         path_row.pack(fill='x')
         ttk.Label(path_row, text="재고 경로").pack(side='left', padx=(0, 8))
+        from site_apps.central.src.views.work_overview import open_overview
+        ttk.Button(path_row, text='업무 현황', style='Primary.TButton',
+                   command=lambda: open_overview(self)).pack(side='right', padx=(8, 0))
         ttk.Entry(path_row, textvariable=self._inventory_path_status, state='readonly').pack(side='left', fill='x', expand=True)
         ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
         handoff = ttk.Label(status, textvariable=self._handoff_status, justify='left')

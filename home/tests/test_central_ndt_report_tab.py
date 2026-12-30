@@ -9,6 +9,7 @@ from tkinter import ttk
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.views.ndt_report_tab import NDTReportTab
 from site_apps.central.src.reports.ndt_report_app import PMIReportApp
 
@@ -17,7 +18,7 @@ class TestCentralNDTReportTab(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
-            cls.root = tk.Tk()
+            cls.root = create_root()
             cls.root.withdraw()
             cls.has_tk = True
         except Exception:

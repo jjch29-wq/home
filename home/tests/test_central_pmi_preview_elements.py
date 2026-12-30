@@ -2,6 +2,7 @@ import tkinter as tk
 from tkinter import ttk
 import unittest
 
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.reports.report_table_controller import ReportTableControllerMixin
 from site_apps.central.src.reports.ndt_report_app import PMIReportApp
 
@@ -13,7 +14,7 @@ class PreviewHarness(ReportTableControllerMixin):
 
 class PMIPreviewElementTests(unittest.TestCase):
     def test_selected_element_replaces_fixed_preview_headings_and_row_key(self):
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         try:
             app = PreviewHarness()
@@ -43,7 +44,7 @@ class PMIPreviewElementTests(unittest.TestCase):
             root.destroy()
 
     def test_material_selection_replaces_primary_acceptance_criterion(self):
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         try:
             app = PMIReportApp.__new__(PMIReportApp)

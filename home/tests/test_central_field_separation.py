@@ -127,6 +127,23 @@ def build_form_app():
 
 
 class FieldSeparationTests(unittest.TestCase):
+    def test_chemical_rows_are_scoped_to_selected_job(self):
+        for request_id in ('job1', None):
+            with self.subTest(request_id=request_id):
+                app = build_form_app()
+                selected = dict(Date='2026-11-26', Site='A', EntryTime='09:00:00',
+                                ClientRequestID=request_id, 회사코드='FIRST', NDT_백색페인트=2)
+                app.daily_usage_df = pd.DataFrame([
+                    dict(selected, Site='B', 회사코드='OTHER_SITE'),
+                    selected,
+                    dict(selected, ClientRequestID='job2', 회사코드='OTHER_JOB'),
+                    dict(selected, 검사구분='REP', 회사코드='REPAIR'),
+                    dict(selected, 회사코드='SECOND', NDT_백색페인트=3),
+                ])
+                load_daily_usage_to_form_impl(app, selected)
+                self.assertEqual([(e['_company'].get(), float(e['백색페인트'].get()))
+                                  for e in app.ndt_company_entries], [('FIRST', 2), ('SECOND', 3)])
+
     def test_schema_and_batch_separate_client_from_chemical_manufacturer(self):
         synced = _sync_dataframe_schema_impl(SimpleNamespace(), pd.DataFrame([{'Site': '중앙'}]), 'DailyUsage')
         self.assertIn('발주처', synced.columns)

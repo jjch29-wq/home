@@ -1,5 +1,6 @@
 """Detached inventory uses the main view's current column schema."""
 import ast
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,9 +9,13 @@ from tkinter import ttk
 import unittest
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from site_apps.central.src.tk_startup import create_root
+
+
 class StockPopupTests(unittest.TestCase):
     def test_popup_preserves_columns_order_and_quantity_alignment(self):
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         self.addCleanup(root.destroy)
         source = Path(__file__).resolve().parents[1] / 'src/site_apps/central/src/app.py'
@@ -40,7 +45,7 @@ class StockPopupTests(unittest.TestCase):
         self.assertEqual(popup.column('재고수량','width'),123)
 
     def test_lazy_stock_tab_initializes_filters_and_widths_when_opened_after_startup(self):
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         self.addCleanup(root.destroy)
         source = Path(__file__).resolve().parents[1] / 'src/site_apps/central/src/app.py'

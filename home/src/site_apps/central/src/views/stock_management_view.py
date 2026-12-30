@@ -138,6 +138,9 @@ def setup_stock_tab_impl(self):
     # Reset Filters Button
     btn_reset = ttk.Button(filter_frame, text="♻️ 필터 초기화", command=self.reset_stock_filters)
     btn_reset.grid(row=1, column=8, padx=10, pady=2)
+    from site_apps.central.src.views.stock_review import open_stock_review
+    ttk.Button(filter_frame, text="입출고·재고 검증", command=lambda: open_stock_review(self)).grid(
+        row=1, column=9, padx=4, pady=2)
     
     # Treeview for Stock with Scrollbars
     tree_frame = ttk.Frame(self.tab_stock)
