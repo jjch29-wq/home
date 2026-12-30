@@ -1302,6 +1302,8 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._fill_repeated_header_document_numbers(ws, doc_num)
         self._fix_ndt_section_labels(ws)
         self._ensure_cover_cell_elements(ws, create_date)
+        if progress:
+            progress("표와 페이지 여백 정리 중…")
         self._move_mt_criteria_to_page6(ws)
         self._merge_pages7_and8(ws)
         # Each continuation already has a height-based boundary. Adding blank
@@ -1355,14 +1357,21 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._trim_trailing_blank_print_pages(ws)
         self._complete_ndt_quantity_totals(ws)
         self._annotate_ndt_overruns(ws)
-        self._layout_ndt_pages(ws, capacity_points=self.NDT_PAGE_HEIGHT)
+        if progress:
+            progress("비파괴검사 내역 페이지 나누는 중…")
+        ndt_capacity = self._ndt_page_capacity(ws)
+        self._layout_ndt_pages(ws, capacity_points=ndt_capacity)
         self._align_ndt_subsection_captions(ws)
         # Build photo pages only after every dynamic 3.0 row operation. Images
         # are drawing anchors rather than cells; creating them earlier makes
         # later row deletion/insertion detach them from their page headers.
         record_stage("표 작성 및 페이지 구성")
+        if progress:
+            progress("공정사진 배치 중…")
         self._populate_process_photo_pages(ws, process_photos, doc_num=doc_num)
         record_stage("공정사진 페이지 작성")
+        if progress:
+            progress("인쇄 영역과 페이지 번호 정리 중…")
         self._renumber_ndt_status_pages(ws)
         self._normalize_ndt_header_logos(ws)
         self._normalize_all_report_header_logos(
@@ -1386,7 +1395,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._ensure_valid_print_area(ws)
         self._fit_blank_photo_page_overflow(ws)
         self._fit_photo_page_gaps(ws)
-        self._align_ndt_bottoms(ws)
+        self._align_ndt_bottoms(ws, capacity_points=ndt_capacity)
         if progress is not None:
             progress("파일 저장 중…")
         record_stage("최종 페이지 정리")

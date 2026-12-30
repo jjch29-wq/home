@@ -14,6 +14,45 @@ from site_apps.central.src.services.monthly_report_manager import MonthlyReportM
 
 
 class ReportPaddingTest(unittest.TestCase):
+    def test_ndt_alignment_reclaims_only_trailing_blank_spacers_on_full_pages(self):
+        sheet = openpyxl.Workbook().active
+        for start in (1, 67):
+            sheet.cell(start, 6, '3.0 비파괴검사현황')
+            sheet.row_dimensions[start].height = 20
+            for row in range(start + 1, start + 59):
+                sheet.cell(row, 3, row)
+                sheet.row_dimensions[row].height = 16.5
+            sheet.cell(start + 59, 2, 'TOTAL')
+            sheet.row_dimensions[start + 59].height = 16.5
+            for row in range(start + 60, start + 66):
+                sheet.row_dimensions[row].height = 2
+            sheet.row_breaks.append(Break(id=start + 65))
+        MonthlyReportManager('unused.xlsx')._align_ndt_bottoms(sheet, 1005)
+        self.assertTrue(all(sheet.row_dimensions[r].hidden for r in range(61, 67)))
+        self.assertFalse(sheet.row_dimensions[60].hidden)
+        self.assertEqual(sheet.row_dimensions[60].height, 16.5)
+        self.assertAlmostEqual(sum(sheet.row_dimensions[r].height for r in range(1, 61)),
+                               1001.1, delta=0.375)
+        self.assertFalse(sheet.row_dimensions[132].hidden)
+        self.assertEqual(sheet.row_dimensions[68].height, 16.5)
+        self.assertEqual([b.id for b in sheet.row_breaks.brk], [66, 132])
+
+    def test_ndt_capacity_respects_a4_fit_and_preserves_margins(self):
+        manager = MonthlyReportManager('unused.xlsx')
+        sheet = openpyxl.Workbook().active
+        sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+        sheet.page_setup.orientation = 'portrait'
+        sheet.page_setup.fitToWidth = 1
+        sheet.print_area = 'B1:W983'
+        sheet.page_margins.top = sheet.page_margins.bottom = 0.35
+        with patch.object(manager, '_paut_print_scale', return_value=88.47):
+            self.assertEqual(manager._ndt_page_capacity(sheet), 1005)
+            self.assertEqual(sheet.page_margins.bottom, 0.35)
+            sheet.page_margins.bottom = 1.0
+            self.assertLess(manager._ndt_page_capacity(sheet), 1005)
+            sheet.print_area = 'B1:T983'
+            self.assertEqual(manager._ndt_page_capacity(sheet), manager.NDT_PAGE_HEIGHT)
+
     def test_ndt_bottom_alignment_skips_last_sheet_page_and_headers(self):
         sheet = openpyxl.Workbook().active
         for start in (1, 57, 113):
@@ -1086,7 +1125,12 @@ class ReportPaddingTest(unittest.TestCase):
         manager.table_markers = {'next': 61}
         manager._insert_rows_safely(sheet, 6, 4)
         manager.table_markers['next'] += 4
-        consumed = manager._consume_detail_page_whitespace(sheet, 14, 66)
+        sheet.merge_cells('F65:J65')
+        with patch.object(manager, '_delete_rows_safely',
+                          wraps=manager._delete_rows_safely) as delete:
+            consumed = manager._consume_detail_page_whitespace(sheet, 14, 66)
+        delete.assert_called_once_with(sheet, 61, 4)
+        self.assertIn('F61:J61', sheet.merged_cells)
         self.assertEqual(consumed, 66)
         self.assertEqual(sheet.cell(14, 2).value, 'TOTAL')
         self.assertEqual(sheet.cell(61, 6).value, 'NEXT HEADER')
@@ -1265,7 +1309,11 @@ class ReportPaddingTest(unittest.TestCase):
                 return orig_populate_photos(ws_arg, [], *a, **kw)
             with patch.object(manager, '_populate_safety_training_log'), patch.object(manager, '_populate_process_photo_pages', side_effect=spy_populate_photos):
                 manager.generate_report(str(history_path), '2026-10', str(output_path), doc_num='03', progress=stages.append)
-            self.assertEqual(stages, ['작업일보 집계 중…', '엑셀 작성 중…', '파일 저장 중…'])
+            self.assertEqual(stages, [
+                '작업일보 집계 중…', '엑셀 작성 중…', '표와 페이지 여백 정리 중…',
+                '비파괴검사 내역 페이지 나누는 중…', '공정사진 배치 중…',
+                '인쇄 영역과 페이지 번호 정리 중…', '파일 저장 중…',
+            ])
             self.assertEqual(len(captured_photos), 1)
             self.assertEqual(captured_photos[0]['section'], 'Sec.15-3')
             self.assertEqual(captured_photos[0]['location'], 'Sec.15-3')
