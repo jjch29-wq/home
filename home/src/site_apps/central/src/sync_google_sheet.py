@@ -222,7 +222,7 @@ def _sync_content_key(row):
             return ''
     quantity = next((row.get(k) for k in ('Usage', '검사량', '수량')
                      if number(row.get(k)) not in ('', '0', 'nan')), 0)
-    return repr((text('Date').split()[0], text('Site'), text('User'),
+    return repr((text('Date').partition(' ')[0], text('Site'), text('User'),
                  text('검사방법').upper(), number(quantity), text('관경(Inch)'),
                  text('장비명'), number(row.get('단가', 0))))
 
@@ -374,6 +374,8 @@ def clean_record_for_json(record: Dict[str, Any]) -> Dict[str, Any]:
     """DataFrame 레코드를 JSON 직렬화 안전한 딕셔너리로 변환"""
     cleaned = {}
     for k, v in record.items():
+        if k == "_PendingPcEdit":
+            continue
         if pd.isna(v) or v is None:
             cleaned[k] = ""
         elif isinstance(v, (datetime, pd.Timestamp)):
@@ -538,6 +540,83 @@ def record_for_cloud_update(local_record, cloud_record):
     update["ClientRequestID"] = cloud_client_id
     return update
 
+def mark_pc_edit(original, edited):
+    """Keep the edit intent in the same atomic workbook save as the row."""
+    if not _client_request_id(original):
+        return
+    if pd.notna(edited.get("Usage")):
+        edited["수량"] = edited["검사량"] = edited["Usage"]
+    pending = original.get("_PendingPcEdit")
+    before = json.loads(pending) if isinstance(pending, str) and pending else {}
+    old = clean_record_for_json(original)
+    for key, value in clean_record_for_json(edited).items():
+        if key in ("EntryTime", "입력시간", "ClientRequestHash", "ClientRequestID"):
+            continue
+        if value != old.get(key, ""):
+            before.setdefault(key, old.get(key, ""))
+    if before:
+        edited["_PendingPcEdit"] = json.dumps(before, ensure_ascii=False)
+
+
+def _flush_pc_edits(local_rows, cloud_rows, target_url, previous):
+    def comparable(key, value):
+        if pd.isna(value) or value == "":
+            return ""
+        if key == "Date":
+            try:
+                return pd.Timestamp(value).date().isoformat()
+            except (TypeError, ValueError):
+                return str(value).strip()
+        try:
+            return format(float(str(value).replace(",", "")), ".12g")
+        except ValueError:
+            return str(value).strip()
+
+    confirmed_count = 0
+    for row in local_rows:
+        pending = row.get("_PendingPcEdit")
+        if not isinstance(pending, str) or not pending:
+            continue
+        uid = _client_request_id(row)
+        matches = [r for r in cloud_rows if _client_request_id(r) == uid]
+        if not uid or sum(_client_request_id(r) == uid for r in local_rows) != 1:
+            raise ValueError("수정할 PC 작업 ID를 확인하세요.")
+        if not matches and "ID:" + uid not in previous:
+            continue  # New PC job, not yet uploaded.
+        if len(matches) != 1:
+            raise ValueError("모바일 원본이 삭제되었거나 작업 ID가 중복됩니다. PC 수정을 보존했습니다.")
+        remote = matches[0]
+        update = dict(remote)
+        fields = json.loads(pending)
+        for key, initial in fields.items():
+            if key not in remote or key not in row:
+                continue
+            current = comparable(key, remote[key])
+            desired = comparable(key, row[key])
+            if current == desired:
+                continue
+            if current != comparable(key, initial) and key in ("Date", "Usage", "Note", "검사구분"):
+                raise ValueError(f"모바일에서도 {key} 값이 변경되어 수정을 보류했습니다.")
+            update[key] = row[key]
+        if update != remote:
+            result = push_record_to_web_app(update, action="update",
+                original_entry_time=remote["EntryTime"], web_app_url=target_url)
+            if result.get("status") != "success":
+                raise RuntimeError(result.get("message") or "모바일 수정 전송 실패")
+            confirmed = [r for r in fetch_records_from_web_app(target_url)[1]
+                         if _client_request_id(r) == uid]
+            if len(confirmed) != 1:
+                raise RuntimeError(f"모바일 수정 확인 실패: 해당 작업 ID가 {len(confirmed)}건입니다.")
+            mismatches = [k for k in fields if k in update and k in row
+                          and comparable(k, confirmed[0].get(k)) != comparable(k, update[k])]
+            if mismatches:
+                raise RuntimeError(f"모바일 수정 확인 실패 ({remote['EntryTime']}): {', '.join(mismatches)}")
+            remote.update(confirmed[0])
+        row["_PendingPcEdit"] = ""
+        confirmed_count += 1
+    return confirmed_count
+
+
 def two_way_reconcile_with_web_app(
     inventory_path: Optional[Path] = None,
     web_app_url: Optional[str] = None
@@ -578,6 +657,8 @@ def two_way_reconcile_with_web_app(
         if any(key.startswith("ID:") for key in previous_cloud_times) and "ClientRequestID" not in headers:
             raise ValueError("모바일 응답에 작업 ID 열이 없어 기존 기록을 보호하기 위해 동기화를 중단했습니다.")
 
+        edits_applied = _flush_pc_edits(local_rows, cloud_rows, target_url, previous_cloud_times)
+
         def get_keys(r):
             entry_time = _normalized_entry_time(r.get('EntryTime'))
             time_key = f"TIME:{entry_time}" if entry_time else None
@@ -590,7 +671,7 @@ def two_way_reconcile_with_web_app(
             # must never be treated as edits merely because seconds coincide.
             def identity(row):
                 return tuple('' if pd.isna(row.get(k)) else str(row.get(k, '')).strip()
-                             for k in ('Site', 'User', '검사방법')) + (str(row.get('Date', '')).split()[0],)
+                             for k in ('Site', 'User', '검사방법', '검사구분')) + (str(row.get('Date', '')).split()[0],)
             return identity(left) == identity(right)
 
         def matching_record(record, candidates):
@@ -682,8 +763,8 @@ def two_way_reconcile_with_web_app(
 
         # A. 구글 시트의 변경사항 -> PC 엑셀로 동기화 (신규 추가: Pull / 수정 갱신: Pull-Update)
         to_pull = []
-        excel_modified = False
-        updated_count = 0
+        excel_modified = bool(edits_applied)
+        updated_count = edits_applied
 
         def _norm_val(val):
             if pd.isna(val) or val is None:
@@ -776,7 +857,13 @@ def two_way_reconcile_with_web_app(
                     to_push_saves.append(r)
                 continue
 
-            if tk not in cloud_keys:
+            if _client_request_id(r) and ck in cloud_keys and not any(
+                    _client_request_id(peer) == _client_request_id(r) for peer in cloud_groups.get(tk, [])):
+                # An existing ID must never be inserted again under a different timestamp.
+                sync_conflicts += 1
+                continue
+            if tk not in cloud_keys or (_client_request_id(r) and ck not in cloud_keys
+                    and all(_client_request_id(peer) for peer in cloud_groups.get(tk, []))):
                 to_push_saves.append(r)
             else:
                 # 존재하는 행: 주요 필드 수정 여부 비교
@@ -932,11 +1019,20 @@ def _client_request_id(row):
     return ""
 
 
-def inventory_deletion_key(row):
+def _legacy_row_key(row):
+    return "ROW:" + _normalized_entry_time(row.get("EntryTime")) + "|" + _sync_content_key(row)
+
+
+def inventory_deletion_key(row, daily=None):
     client_id = _client_request_id(row)
     if client_id:
         return f"ID:{client_id}"
-    return _normalized_entry_time(row.get("EntryTime"))
+    stamp = _normalized_entry_time(row.get("EntryTime"))
+    if stamp and daily is not None:
+        same = daily[daily["EntryTime"].map(_normalized_entry_time) == stamp]
+        if len(same) > 1:
+            return _legacy_row_key(row)
+    return stamp
 
 
 def _deletion_keys(rows):
@@ -955,7 +1051,8 @@ def _inventory_entry_times(inventory):
     daily = pd.read_excel(inventory, sheet_name="DailyUsage")
     if daily.empty and "EntryTime" not in daily:
         return set()
-    return set(_deletion_keys(daily.to_dict("records")))
+    rows = daily.to_dict("records")
+    return set(_deletion_keys(rows)) | {_legacy_row_key(r) for r in rows if not _client_request_id(r)}
 
 
 def _validate_pending_deletes_across_inventories(inventories):
@@ -967,6 +1064,53 @@ def _validate_pending_deletes_across_inventories(inventories):
         for other in inventories:
             if other != inventory and deleted and deleted & _inventory_entry_times(other):
                 raise RuntimeError("다른 재고 사본에 삭제 대상 기록이 남아 있어 동기화를 보류했습니다.")
+
+
+def _resolve_legacy_delete(inventory, key, cloud, web_app_url):
+    # A timestamp alone cannot distinguish the deleted row from its replacement.
+    stamp = key[4:].split("|", 1)[0]
+    def group(rows):
+        return [r for r in rows if _normalized_entry_time(r.get("EntryTime")) == stamp]
+
+    local = group(pd.read_excel(inventory, sheet_name="DailyUsage").to_dict("records"))
+    remote = group(cloud)
+    if any(_client_request_id(r) for r in local + remote) or len(remote) > 1 or len(local) > 1:
+        raise RuntimeError(f"Ambiguous mobile records: {stamp}")
+    if local and _legacy_row_key(local[0]) == key:
+        raise RuntimeError(f"Deleted row still present: {stamp}")
+    if not remote:
+        if local:
+            raise RuntimeError(f"Cannot verify mobile replacement: {stamp}")
+        return
+    if local and _legacy_row_key(remote[0]) == _legacy_row_key(local[0]):
+        return  # Already applied, including retry after a lost response.
+    if _legacy_row_key(remote[0]) != key:
+        raise RuntimeError(f"Mobile record changed: {stamp}")
+    if not local:
+        result = push_delete_to_web_app(stamp, web_app_url=web_app_url)
+    else:
+        survivor = local[0]
+        for field in ("Date", "Site", "User", "검사방법", "검사품명", "업체명", "규격", "장비명"):
+            left, right = ("" if pd.isna(v) else str(v).strip()
+                           for v in (survivor.get(field), remote[0].get(field)))
+            if field == "Date":
+                left, right = left[:10], right[:10]
+            if left != right:
+                raise RuntimeError(f"Different jobs at {stamp}")
+        update = dict(remote[0])
+        for field in ("Usage", "Note", "검사량", "검사비", "환산물량", "재료비", "인건비", "제경비", "기술료", "수량"):
+            if field in survivor and pd.notna(survivor[field]):
+                update[field] = survivor[field]
+        if "PAD(" in str(survivor.get("Note")) and pd.notna(survivor.get("Usage")):
+            update["수량"] = survivor["Usage"]
+        if _legacy_row_key(update) != _legacy_row_key(survivor):
+            raise RuntimeError(f"Different job details at {stamp}")
+        result = push_record_to_web_app(update, action="update", original_entry_time=stamp, web_app_url=web_app_url)
+    if result.get("status") != "success":
+        raise RuntimeError(result.get("message") or "Mobile replacement failed")
+    actual = group(fetch_records_from_web_app(web_app_url)[1])
+    if list(map(_legacy_row_key, actual)) != list(map(_legacy_row_key, local)):
+        raise RuntimeError(f"Mobile replacement not confirmed: {stamp}")
 
 
 def _flush_pending_deletes(inventory, web_app_url):
@@ -981,7 +1125,9 @@ def _flush_pending_deletes(inventory, web_app_url):
         raise ValueError("모바일 응답에 작업 ID 열이 없어 삭제 요청을 보관했습니다.")
     cloud_times = Counter(_deletion_keys(cloud))
     for entry_time in sorted(pending):
-        if entry_time not in local_times and entry_time in cloud_times:
+        if entry_time.startswith("ROW:"):
+            _resolve_legacy_delete(inventory, entry_time, cloud, web_app_url)
+        elif entry_time not in local_times and entry_time in cloud_times:
             if cloud_times[entry_time] != 1:
                 raise RuntimeError(f"같은 입력 시각의 모바일 기록이 여러 건입니다: {entry_time}")
             if entry_time.startswith("ID:"):

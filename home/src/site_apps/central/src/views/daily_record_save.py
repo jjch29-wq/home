@@ -35,6 +35,11 @@ def job_rows(frame, record):
     rows = frame.loc[(frame['Date'] == record['Date'])
                      & (frame['Site'] == record['Site'])
                      & (frame['EntryTime'] == record['EntryTime'])]
+    # Typed inspections are edited individually, even at identical timestamps.
+    if _value(record.get('검사구분')):
+        return rows.iloc[:0]
+    if '검사구분' in rows:
+        rows = rows.loc[rows['검사구분'].map(_value) == '']
     request_id = _value(record.get('ClientRequestID'))
     if 'ClientRequestID' not in rows:
         return rows.iloc[:0] if request_id else rows
@@ -243,7 +248,8 @@ def save_prepared(app, plan, action='review'):
             replace, snapshot = indices[pos], snapshots[pos]
             if replace not in app.daily_usage_df.index or not app.daily_usage_df.loc[replace].equals(snapshot):
                 raise ValueError('비교 중 원본이 변경되었습니다. 다시 조회해주세요.')
-            if not replacement(app.daily_usage_df, replace, snapshot).equals(groups[pos]):
+            selected_rows = groups[pos]
+            if not replacement(app.daily_usage_df, replace, snapshot).equals(selected_rows):
                 raise ValueError('비교 중 함께 저장된 기록이 변경되었습니다. 다시 조회해주세요.')
         elif mode != 'add':
             return 0
@@ -255,13 +261,20 @@ def save_prepared(app, plan, action='review'):
             # Preserve original cloud EntryTime and ClientRequestID so cloud background sync does not duplicate it
             orig_entry_time = snapshot.get('EntryTime')
             orig_client_id = _value(snapshot.get('ClientRequestID'))
-            for rec in records:
+            kind = _value(snapshot.get('검사구분'))
+            if kind in ('ORI', 'REP') and any(_value(r.get('검사구분')) != kind for r in records):
+                raise ValueError('본검사와 재검사는 각각 해당 기록을 선택해 수정하세요.')
+            for pos, rec in enumerate(records):
                 if _value(orig_entry_time):
                     rec['EntryTime'] = orig_entry_time
-                if orig_client_id:
+                if orig_client_id and pos == 0:
                     rec['ClientRequestID'] = orig_client_id
+                    from ..sync_google_sheet import mark_pc_edit
+                    mark_pc_edit(snapshot, rec)
+                elif pos:
+                    rec.pop('ClientRequestID', None)
 
-            app.daily_usage_df = app.daily_usage_df.drop(groups[pos].index)
+            app.daily_usage_df = app.daily_usage_df.drop(selected_rows.index)
         count = app._commit_usage_plan(plan, auto_save=False)
         if not count or not app.save_data(require_primary=True):
             raise RuntimeError('원본 파일에 저장하지 못했습니다. 입력 내용은 유지됩니다.')
