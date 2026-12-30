@@ -751,6 +751,9 @@ class DailyWorkLogTab(ttk.Frame):
 
         btn_ref_data = ttk.Button(mid_box, text="⚙️ 기준자료 관리", command=self.open_reference_data_dialog, style="Secondary.TButton")
         btn_ref_data.grid(row=1, column=1, padx=2, pady=(2, 0), sticky="ew")
+        from site_apps.central.src.views.inspection_review import open_review
+        ttk.Button(mid_box, text="검사 실적 검증", command=lambda: open_review(self)).grid(
+            row=2, column=0, columnspan=2, padx=2, pady=2, sticky="ew")
 
         # 3. 중앙 우측: 비파괴검사결과서 편집 도구 (2단 배치)
         right_box = ttk.LabelFrame(top_frame, text="✏️ 비파괴검사결과서 편집", padding=(6, 3))
@@ -3071,7 +3074,8 @@ class DailyWorkLogTab(ttk.Frame):
             traceback.print_exc()
             messagebox.showerror("오류", f"NDT 누계 대장 생성 중 오류가 발생했습니다:\n{str(e)}")
 
-    def export_monthly_report(self):
+    def export_monthly_report(self, month=None):
+        from site_apps.central.src.services.monthly_template import last_template, remember_template, remember_monthly_output
         # 1. 설정 다이얼로그
         top = tk.Toplevel(self)
         top.title("월간진도보고서 엑셀 출력")
@@ -3089,11 +3093,11 @@ class DailyWorkLogTab(ttk.Frame):
         
         now = datetime.now()
         ttk.Label(f_date, text="누적 종료 연도:").pack(side=tk.LEFT, padx=5)
-        year_var = tk.StringVar(value="2027")
+        year_var = tk.StringVar(value=month[:4] if month else now.strftime("%Y"))
         ttk.Spinbox(f_date, from_=2020, to=2030, textvariable=year_var, width=6).pack(side=tk.LEFT)
         
         ttk.Label(f_date, text="종료 월:").pack(side=tk.LEFT, padx=5)
-        month_var = tk.StringVar(value="08")
+        month_var = tk.StringVar(value=month[5:] if month else now.strftime("%m"))
         ttk.Spinbox(f_date, from_=1, to=12, textvariable=month_var, width=4, format="%02.0f").pack(side=tk.LEFT)
 
         # 집계 범위 선택
@@ -3126,15 +3130,14 @@ class DailyWorkLogTab(ttk.Frame):
         f_tmpl.pack(pady=10, fill=tk.X, padx=10)
         ttk.Label(f_tmpl, text="템플릿:").pack(side=tk.LEFT)
         
-        tmpl_var = tk.StringVar(value=os.path.join(
-            os.path.expanduser("~"), "Desktop", "템플릿_최종완성본_V70.xlsx"
-        ))
-        ttk.Entry(f_tmpl, textvariable=tmpl_var, width=35).pack(side=tk.LEFT, padx=5)
+        tmpl_var = tk.StringVar(value=last_template())
+        ttk.Entry(f_tmpl, textvariable=tmpl_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
         
         def browse_tmpl():
-            path = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx")], title="템플릿 선택")
+            path = filedialog.askopenfilename(parent=top, initialdir=os.path.dirname(tmpl_var.get()) or None,
+                                              filetypes=[("Excel", "*.xlsx")], title="월간진도보고서 양식 선택")
             if path: tmpl_var.set(path)
-        ttk.Button(f_tmpl, text="...", width=3, command=browse_tmpl).pack(side=tk.LEFT)
+        ttk.Button(f_tmpl, text="양식 선택", command=browse_tmpl).pack(side=tk.LEFT)
 
         # 월별 발주자 보고자료 선택 (선택하지 않으면 16페이지는 빈 표 유지)
         f_owner = ttk.Frame(top)
@@ -3179,15 +3182,15 @@ class DailyWorkLogTab(ttk.Frame):
             if getattr(self, "monthly_report_active_stage", None):
                 return
             ym = f"{year_var.get()}-{month_var.get().zfill(2)}"
-            tmpl_path = tmpl_var.get()
+            tmpl_path = tmpl_var.get().strip().strip('"')
             owner_report_path = owner_report_var.get().strip()
             scope = scope_var.get()
             doc_num = doc_var.get().strip()
             create_date = create_date_var.get().strip()
             history_path = self.history_path
             
-            if not os.path.exists(tmpl_path):
-                messagebox.showerror("오류", f"템플릿 파일을 찾을 수 없습니다.\n{tmpl_path}")
+            if not os.path.isfile(tmpl_path) or not tmpl_path.lower().endswith('.xlsx'):
+                messagebox.showerror("양식 확인", "‘양식 선택’에서 월간진도보고서 양식(.xlsx)을 선택해 주세요.", parent=top)
                 return
             if owner_report_path and not os.path.exists(owner_report_path):
                 messagebox.showerror(
@@ -3236,6 +3239,12 @@ class DailyWorkLogTab(ttk.Frame):
                         messagebox.showerror("오류", f"생성 중 오류 발생:\n{value}", parent=top)
                     elif value:
                         generation_status.set("저장 완료")
+                        try:
+                            remember_template(tmpl_path)
+                            if scope == 'month':
+                                remember_monthly_output(ym, value)
+                        except (OSError, ValueError) as error:
+                            messagebox.showwarning("보고서 경로", f"보고서는 저장했지만 경로를 기억하지 못했습니다.\n{error}", parent=top)
                         messagebox.showinfo("성공", f"월간진도보고서가 생성되었습니다.\n{value}", parent=top)
                         try:
                             os.startfile(value)

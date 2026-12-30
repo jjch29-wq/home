@@ -13,7 +13,7 @@ from site_apps.central.src.runtime_config import resolve_runtime_config
 from site_apps.central.src.services.pnl_dashboard_service import build_pnl_report
 
 
-def load_dashboard_sources(app):
+def load_dashboard_sources(app, *, strict=False):
     history = {}
     history_path = None
     try:
@@ -21,6 +21,8 @@ def load_dashboard_sources(app):
         if history_path and Path(history_path).exists():
             history = json.loads(Path(history_path).read_text(encoding="utf-8"))
     except Exception:
+        if strict:
+            raise
         history = {}
 
     default_cfg_path = Path(__file__).resolve().parent.parent / "config.json"
@@ -30,6 +32,8 @@ def load_dashboard_sources(app):
         try:
             billing_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         except Exception:
+            if strict:
+                raise
             billing_cfg = {}
     if not billing_cfg:
         try:
@@ -95,6 +99,8 @@ class PnLDashboardTab(ttk.Frame):
         ttk.Button(
             ctrl, text="🔄 새로고침", command=self.refresh_dashboard, style="Primary.TButton"
         ).pack(side="left", padx=(0, 10))
+        from site_apps.central.src.views.pnl_review import open_pnl_review
+        ttk.Button(ctrl, text="손익·예산 분석", command=lambda: open_pnl_review(self)).pack(side="left", padx=(0, 8))
 
         ttk.Checkbutton(
             ctrl,

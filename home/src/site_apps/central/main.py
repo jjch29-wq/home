@@ -175,10 +175,10 @@ class CentralMaterialManager(MaterialManager):
             print(f"[중앙지사 모바일] UI 갱신 실패: {ex}")
 
 def main():
-    import tkinter as tk
     from tkinter import messagebox
+    from site_apps.central.src.tk_startup import create_root
 
-    root = tk.Tk()
+    root = create_root()
     lease = None
     if not is_development():
         try:

@@ -1611,6 +1611,36 @@ class MonthlyReportPaginationMixin:
                     while '(계속) (계속)' in cell.value:
                         cell.value = cell.value.replace('(계속) (계속)', '(계속)')
 
+    def _align_ndt_bottoms(self, ws):
+        """Match full 3.0 pages to the reference table, leaving the last free."""
+        ends = sorted({int(b.id) for b in ws.row_breaks.brk} | {ws.max_row})
+        pages = [
+            (prev + 1, end) for prev, end in zip([0] + ends, ends)
+            if any('3.0비파괴검사현황' in ''.join(str(ws.cell(r, 6).value).split())
+                   for r in range(prev + 1, min(end, prev + 10) + 1))
+        ]
+        default = ws.sheet_format.defaultRowHeight or 15
+        # Excel's 96 dpi row grid has 0.75 pt steps. Reserve rounding room.
+        for start, end in pages[:-1]:
+            # The first page's quantity grid loses more height to rounding.
+            target = self.NDT_PAGE_HEIGHT - (1.5 if start == pages[0][0] else 3)
+            total = 0
+            records = []
+            for row in range(start, end + 1):
+                dim = ws.row_dimensions[row]
+                if dim.hidden:
+                    continue
+                total += dim.height or default
+                if dim.height == 16.5 and str(ws.cell(row, 3).value).isdigit():
+                    records.append(row)
+            n = len(records)
+            if not n or abs(target - total) <= 1.25:
+                continue
+            steps = max(-2*n, min(6*n, round((target - total) / 0.75)))
+            for i, row in enumerate(records):
+                units = round((i+1)*steps/n) - round(i*steps/n)
+                ws.row_dimensions[row].height += units * 0.75
+
     def _paginate_reflowed_ndt(self, ws, capacity_points=None):
         """Paginate the continuous 3.0 body and repeat only needed headers."""
         from openpyxl.worksheet.pagebreak import Break
@@ -1679,6 +1709,15 @@ class MonthlyReportPaginationMixin:
                 )
 
                 split = overflow
+                # Carry the last two records with a stranded total/subtotal.
+                label = str(ws.cell(overflow, 2).value or '').strip().upper()
+                if label == 'TOTAL' or '소계' in label:
+                    records = [r for r in range(header + 2, overflow)
+                               if str(ws.cell(r, 3).value).isdigit()]
+                    if records:
+                        split = records[max(0, len(records) - 2)]
+                        if len(records) <= 3:
+                            split = header
                 heading_group = None
                 for candidate in headers:
                     caption = candidate - 1
@@ -1695,7 +1734,16 @@ class MonthlyReportPaginationMixin:
                     first_record = candidate + 2
                     while first_record < page_end and not text(first_record).strip():
                         first_record += 1
-                    if group_start <= overflow <= first_record:
+                    # Don't strand a single record before a continuation.
+                    # For a one-record table keep its TOTAL with it as well.
+                    next_row = first_record + 1
+                    while next_row < page_end and not text(next_row).strip():
+                        next_row += 1
+                    keep_through = first_record
+                    if next_row <= page_end and next_row < next(
+                            (h - 1 for h in headers if h > candidate), page_end + 1):
+                        keep_through = next_row
+                    if group_start <= split <= keep_through:
                         heading_group = (candidate, group_start, caption)
                         header, split = candidate, group_start
                         break
@@ -2774,6 +2822,69 @@ class MonthlyReportPaginationMixin:
                     for row in range(overflow, end + 1):
                         ws.row_dimensions[row].hidden = True
             start = end + 1
+
+    def _fit_photo_page_gaps(self, ws):
+        """Keep the last caption on its photo page without resizing picture frames."""
+        import math
+        bounds = re.fullmatch(r'\$?B\$?1:\$?W\$?(\d+)', str(ws.print_area).split('!')[-1])
+        if not bounds:
+            return
+        last = int(bounds[1])
+        breaks = sorted({0, last} | {int(b.id) for b in ws.row_breaks.brk if 0 < int(b.id) < last})
+        margins = ws.page_margins
+        printable = 11.69 - sum(float(v or 0) for v in (margins.top, margins.bottom, margins.footer))
+        # Allow for Excel rounding each row to device pixels at fit-to-width.
+        limit = min(928.0, printable * 7200 / self._report_height_scale(ws) - 8.0)
+        default = float(ws.sheet_format.defaultRowHeight or 15)
+
+        def height(row):
+            dim = ws.row_dimensions[row]
+            return 0 if dim.hidden else float(dim.height if dim.height is not None else default)
+
+        for previous, end in zip(breaks, breaks[1:]):
+            start = previous + 1
+            header = range(start, min(start + 12, end + 1))
+            if not any('7.0사진대지' in ''.join(str(ws.cell(r, 6).value or '').split()) for r in header):
+                continue
+            title = next((r for r in header if ''.join(str(ws.cell(r, 2).value or '').split()) == '1.사진대지'), None)
+            if title is None:
+                continue
+            excess = sum(height(r) for r in range(start, end + 1)) - limit
+            if excess <= 0:
+                continue
+            # Only compress the top margin, title padding and blank separator
+            # rows. Blank cells within a two-cell image still occupy paper.
+            protected = set()
+            for image in ws._images:
+                anchor = image.anchor
+                marker = getattr(anchor, '_from', None)
+                if marker is None or not start <= marker.row + 1 <= end:
+                    continue
+                bottom = getattr(anchor, 'to', None)
+                if bottom is not None:
+                    protected.update(range(marker.row + 1, bottom.row + 2))
+                else:
+                    remaining = (marker.rowOff + anchor.ext.cy) / 12700
+                    for row in range(marker.row + 1, end + 1):
+                        protected.add(row)
+                        remaining -= height(row)
+                        if remaining <= 0:
+                            break
+            space = {}
+            for row in (start, *range(title, end + 1)):
+                if row in protected or height(row) <= 5:
+                    continue
+                if row != title and any(ws.cell(row, col).value is not None for col in range(2, 24)):
+                    continue
+                floor = 22 if row == title else 10 if row == start else 5
+                if height(row) > floor:
+                    space[row] = height(row) - floor
+            available = sum(space.values())
+            if not available:
+                continue
+            fraction = min(1.0, excess / available)
+            for row, room in space.items():
+                ws.row_dimensions[row].height = math.floor((height(row) - room * fraction) * 4) / 4
 
     def _blank_photo_overflow_start(self, ws, start, end, scale):
         title = ''.join(

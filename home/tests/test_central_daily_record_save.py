@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import unittest
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from site_apps.central.src.views.daily_record_save import remember_source, save_prepared
+from site_apps.central.src.views.daily_record_save import comparison_details, remember_source, save_prepared
 
 
 class DailyRecordSaveTests(unittest.TestCase):
@@ -22,6 +22,44 @@ class DailyRecordSaveTests(unittest.TestCase):
             return len(plan['records_to_save'])
         self.app._commit_usage_plan = commit
         remember_source(self.app, 0)
+
+    def test_comparison_includes_all_companies_and_removed_materials(self):
+        previous = [dict(Usage=10, 회사코드='A', NDT_침투제=2, OT='1,000'),
+                    dict(Usage=0, 회사코드='B', NDT_침투제=1.25)]
+        current = [dict(Usage=12, 회사코드='A', NDT_침투제=3, OT=1000)]
+        rows = list(comparison_details(previous, current))
+        self.assertIn(('수량', '10', '12', '+2'), rows)
+        self.assertIn(('A · 침투제', '2', '3', '+1'), rows)
+        self.assertIn(('B · 침투제', '1.25', '0', '-1.25'), rows)
+        self.assertIn(('OT 합계(원)', '1,000', '1,000', '동일'), rows)
+
+    def test_comparison_does_not_subtract_different_units(self):
+        rows = list(comparison_details([dict(Usage=2, Unit='m')], [dict(Usage=3, Unit='mm')]))
+        self.assertIn(('수량', '2', '3', '단위 변경'), rows)
+
+    def test_cancel_keeps_edit_header_until_success(self):
+        self.app.daily_edit_header = Mock()
+        remember_source(self.app, 0)
+        header = self.app.daily_edit_header.configure
+        self.assertIn('수정 중  ·  2026-10-23  ·  A', header.call_args.kwargs['text'])
+        with patch('site_apps.central.src.views.daily_record_save.choose_job',
+                   side_effect=[None, ('edit', 0)]):
+            self.assertEqual(save_prepared(self.app, self.plan), 0)
+            self.assertEqual(header.call_count, 1)
+            self.assertEqual(save_prepared(self.app, self.plan), 1)
+        header.assert_called_with(text='공통 정보')
+
+    def test_concurrent_change_to_sibling_prevents_overwrite(self):
+        self.app.daily_usage_df['EntryTime'] = '09:00'
+        remember_source(self.app, 0)
+        def change_sibling(*args, **kwargs):
+            self.app.daily_usage_df.loc[1, 'Usage'] = 30
+            return 'edit', 0
+        with patch('site_apps.central.src.views.daily_record_save.choose_job', side_effect=change_sibling):
+            with self.assertRaisesRegex(ValueError, '함께 저장된 기록'):
+                save_prepared(self.app, self.plan)
+        self.assertEqual(self.app.daily_usage_df.Usage.tolist(), [10, 30])
+        self.app.save_data.assert_not_called()
 
     def test_quantity_change_overwrites_only_loaded_record(self):
         with patch('site_apps.central.src.views.daily_record_save.choose_job',return_value=('edit', 0)):
@@ -107,6 +145,25 @@ class DailyRecordSaveTests(unittest.TestCase):
             self.assertEqual(result.ClientRequestID.tolist(), result['검사구분'].tolist())
             self.assertEqual(result.iloc[-1]['수량'], 1.23)
             self.assertIn('Usage', result.iloc[-1]['_PendingPcEdit'])
+
+    def test_edit_preserves_other_sites_and_request_ids_at_same_time(self):
+        row = dict(Date='2026-10-23', Site='A', EntryTime='09:00:00', ClientRequestID='job1', Usage=10)
+        self.app.daily_usage_df = pd.DataFrame([
+            row, dict(row, Usage=5), dict(row, Site='B', Usage=20),
+            dict(row, ClientRequestID='job2', Usage=30), dict(row, ClientRequestID=None, Usage=40)])
+        remember_source(self.app, 0)
+        with patch('site_apps.central.src.views.daily_record_save.choose_job', return_value=('edit', 0)):
+            self.assertEqual(save_prepared(self.app, self.plan), 1)
+        self.assertEqual(list(self.app.daily_usage_df['Usage']), [20, 30, 40, 15])
+
+    def test_edit_second_candidate_preserves_typed_rows_at_same_time(self):
+        row = dict(Date='2026-10-23', Site='A', EntryTime='09:00', Usage=10)
+        self.app.daily_usage_df = pd.DataFrame([
+            dict(row, 검사구분='ORI'), dict(row, Usage=20), dict(row, 검사구분='REP', Usage=5)])
+        remember_source(self.app, 1)
+        with patch('site_apps.central.src.views.daily_record_save.choose_job', return_value=('edit', 0)):
+            save_prepared(self.app, self.plan)
+        self.assertEqual(self.app.daily_usage_df.Usage.tolist(), [10, 5, 15])
 
     def test_drops_all_sibling_records_sharing_same_entry_time(self):
         # Suppose a prior save split into 2 rows sharing the same EntryTime

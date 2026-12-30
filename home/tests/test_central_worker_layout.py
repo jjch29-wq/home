@@ -9,12 +9,13 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.views.components import WorkerDataGroup
 
 
 class WorkerLayoutTests(unittest.TestCase):
     def test_layout_builds_and_resizes_without_losing_worker_values(self):
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         self.addCleanup(root.destroy)
         page = ttk.Frame(root)

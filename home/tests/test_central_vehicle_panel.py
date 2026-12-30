@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.views.vehicle_panel import VehiclePanel
 from site_apps.central.src.inspection_batch import InspectionBatch
 from test_central_inspection_batch import Field, fixture
@@ -18,7 +19,7 @@ from test_central_inspection_batch import Field, fixture
 class VehiclePanelTests(unittest.TestCase):
     def setUp(self):
         try:
-            self.root = tk.Tk()
+            self.root = create_root()
         except tk.TclError as exc:
             self.skipTest(f'Tk runtime unavailable: {exc}')
         self.root.withdraw()

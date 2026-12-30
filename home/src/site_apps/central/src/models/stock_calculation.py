@@ -26,7 +26,13 @@ def chemical_key(name):
     return None
 
 
-def build_stock_lookups(self):
+def auto_transaction_item(item, model):
+    names = (str(item).upper(), str(model).upper())
+    return any(key in name for name in names for key in
+               ('CARESTREAM', 'PT', 'MT', 'NDT', '침투제', '세척제', '현상제', '자분', '페인트'))
+
+
+def build_stock_lookups(self, *, usage_trace=None):
     ndt_name_lookup = ChemicalUsage()
     # [OPTIMIZATION] Pre-calculate stock lookup to avoid O(N*M) performance hit
     stock_in_lookup = {}
@@ -124,6 +130,15 @@ def build_stock_lookups(self):
             ~valid_name_consumables['NormID'].isin(known_ids) &
             valid_name_consumables['NormName'].map(name_counts).eq(1)]
         daily_name_lookup = unassigned.groupby('NormName')['TotalUsage'].sum().to_dict()
+        if usage_trace is not None:
+            name_ids = {self.clean_nan(m.get('품목명', '')): self.normalize_id(m.get('MaterialID'))
+                        for m in mat_records}
+            for row in temp_consumable.to_dict('records'):
+                target = row['NormID']
+                if target not in known_ids:
+                    name = row['NormName']
+                    target = name_ids.get(name) if name in daily_name_lookup else None
+                usage_trace.append((target, row, row['TotalUsage'], None))
         logger.debug("Daily Consumable Lookup built: %s", daily_name_lookup)
         
         # [NEW] Pre-calculate NDT chemical totals by name (Enhanced with fuzzy matching and JSON parsing)
@@ -177,8 +192,12 @@ def build_stock_lookups(self):
                         target = self.normalize_id(candidates[0].get('MaterialID'))
                         if target:
                             ndt_name_lookup.by_material[target] = ndt_name_lookup.by_material.get(target, 0) + value
+                            if usage_trace is not None:
+                                usage_trace.append((target, row, value, key))
                             continue
                     ndt_name_lookup.unassigned.append((key, value))
+                    if usage_trace is not None:
+                        usage_trace.append((None, row, value, key))
 
         # Filter out zero values for cleaner lookup
         for k in list(ndt_name_lookup):

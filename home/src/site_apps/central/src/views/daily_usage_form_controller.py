@@ -786,18 +786,11 @@ def load_daily_usage_to_form_impl(self, record):
             while len(self.ndt_company_entries) > 1:
                 self.remove_last_ndt_company()
             ndt_names = ["형광자분", "흑색자분", "백색페인트", "침투제", "세척제", "현상제", "형광침투제"]
-            sibling_records = [record]
-            rec_entry_time = record.get('EntryTime')
-            if (rec_entry_time is not None and not pd.isna(rec_entry_time)
-                    and str(rec_entry_time).strip() and hasattr(self, 'daily_usage_df')
-                    and not self.daily_usage_df.empty and 'EntryTime' in self.daily_usage_df.columns):
-                matched_siblings = self.daily_usage_df[
-                    (self.daily_usage_df.get('Date') == record.get('Date')) &
-                    (self.daily_usage_df['EntryTime'] == rec_entry_time) &
-                    (self.daily_usage_df.get('검사구분', '') != 'REP')
-                ]
-                if len(matched_siblings) > 1:
-                    sibling_records = [row for _, row in matched_siblings.iterrows()]
+            from site_apps.central.src.views.daily_record_save import job_rows
+            siblings = job_rows(getattr(self, 'daily_usage_df', None), record)
+            if '검사구분' in siblings:
+                siblings = siblings.loc[siblings['검사구분'].fillna('') != 'REP']
+            sibling_records = [row for _, row in siblings.iterrows()] if len(siblings) > 1 else [record]
 
             for idx_co, co_rec in enumerate(sibling_records):
                 if idx_co >= len(self.ndt_company_entries):
@@ -850,7 +843,8 @@ def load_daily_usage_to_form_impl(self, record):
 def clear_daily_usage_form_all_impl(self, keep_date=False, keep_workers=False):
     """현장별 일일 사용량 입력 폼의 모든 필드를 초기화합니다."""
     # 1. 콤보박스 선택 해제
-    self._daily_edit_source = None
+    from site_apps.central.src.views.daily_record_save import clear_source
+    clear_source(self)
     self._daily_material_selection = None
     for cb in [self.cb_daily_company, self.cb_daily_site, 
                self.cb_daily_test_method, self.cb_daily_unit]:
@@ -1649,18 +1643,8 @@ def _create_manual_stock_transaction_impl(self, date_val, mat_id, trans_type, qt
         row = mat_info.iloc[0]
         item_name = str(row.get('품목명', '')).strip()
         model_name = str(row.get('모델명', '')).strip()
-        item_name_up = item_name.upper()
-        model_name_up = model_name.upper()
-
-        # 1. Check for Carestream (Partial Match, Case Insensitive)
-        is_carestream = "CARESTREAM" in item_name_up or "CARESTREAM" in model_name_up
-
-        # 2. Check for NDT Chemicals (More inclusive partial match for PT/MT/NDT)
-        ndt_keywords = ["PT", "MT", "NDT", "침투제", "세척제", "현상제", "자분", "페인트"]
-        is_ndt_chem = any(kw in item_name_up or kw in model_name_up for kw in ndt_keywords)
-
-        # [CRITICAL] If not a whitelist item, exit NOW
-        if not (is_carestream or is_ndt_chem):
+        from site_apps.central.src.models.stock_calculation import auto_transaction_item
+        if not auto_transaction_item(item_name, model_name):
             return
 
     except Exception as e:

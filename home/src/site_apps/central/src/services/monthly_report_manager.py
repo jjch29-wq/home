@@ -1,4 +1,6 @@
 import openpyxl
+from zipfile import BadZipFile
+from site_apps.central.src.services.monthly_template import validate_layout
 from openpyxl.styles import Alignment, Border, Side, Font, PatternFill
 from openpyxl.cell.cell import Cell, MergedCell
 import os
@@ -25,9 +27,9 @@ from site_apps.central.src.services.monthly_report_sections_mixin import Monthly
 
 class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMixin):
     # Worksheet row-height points, including the common document header.
-    # The cumulative continuation pages need headroom for Excel's print fit.
-    NDT_PAGE_HEIGHT = 990.0
-    CUMULATIVE_NDT_PAGE_HEIGHT = 1005.0
+    # Excel fit-to-width split the November V70 sheet after 958.25 pt.
+    # Leave a body row of clearance for both monthly and cumulative output.
+    NDT_PAGE_HEIGHT = 940.0
     WELDER_NAMES = dict(DEFAULT_WELDER_NAMES)
     # 갱신 재발급으로 만료된 구 용접사 번호: 과거 이력/보고서 성명 조회용으로 WELDER_NAMES에는 유지하되
     # 신규 작업일보 드롭다운 선택 목록에서는 제외한다.
@@ -316,7 +318,11 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         if progress is not None:
             progress("엑셀 작성 중…")
         record_stage("이력 읽기 및 집계")
-        wb = openpyxl.load_workbook(self.template_path)
+        try:
+            wb = openpyxl.load_workbook(self.template_path)
+        except (BadZipFile, openpyxl.utils.exceptions.InvalidFileException, KeyError) as exc:
+            raise ValueError('양식을 열 수 없습니다. 암호가 없는 정상적인 .xlsx 파일을 선택해 주세요.') from exc
+        validate_layout(wb.active, self.table_markers)
         record_stage("양식 열기")
 
         # 엑셀 열 때 '명명된 범위' 복구 창이 뜨는 것을 방지하기 위해 불필요한 이름 정의 삭제
@@ -1349,7 +1355,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._trim_trailing_blank_print_pages(ws)
         self._complete_ndt_quantity_totals(ws)
         self._annotate_ndt_overruns(ws)
-        self._layout_ndt_pages(ws, capacity_points=self.CUMULATIVE_NDT_PAGE_HEIGHT)
+        self._layout_ndt_pages(ws, capacity_points=self.NDT_PAGE_HEIGHT)
         self._align_ndt_subsection_captions(ws)
         # Build photo pages only after every dynamic 3.0 row operation. Images
         # are drawing anchors rather than cells; creating them earlier makes
@@ -1379,6 +1385,8 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._center_enlarge_report_logos(ws)
         self._ensure_valid_print_area(ws)
         self._fit_blank_photo_page_overflow(ws)
+        self._fit_photo_page_gaps(ws)
+        self._align_ndt_bottoms(ws)
         if progress is not None:
             progress("파일 저장 중…")
         record_stage("최종 페이지 정리")

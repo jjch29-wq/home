@@ -14,6 +14,75 @@ from site_apps.central.src.services.monthly_report_manager import MonthlyReportM
 
 
 class ReportPaddingTest(unittest.TestCase):
+    def test_ndt_bottom_alignment_skips_last_sheet_page_and_headers(self):
+        sheet = openpyxl.Workbook().active
+        for start in (1, 57, 113):
+            sheet.cell(start, 6, '3.0 비파괴검사현황')
+            sheet.row_dimensions[start].height = 20
+            for row in range(start + 1, start + 56):
+                sheet.cell(row, 3, row)
+                sheet.row_dimensions[row].height = 16.5
+            sheet.row_breaks.append(Break(id=start + 55))
+        MonthlyReportManager('unused.xlsx')._align_ndt_bottoms(sheet)
+        for start in (1, 57):
+            self.assertEqual(sheet.row_dimensions[start].height, 20)
+            total = sum(sheet.row_dimensions[i].height for i in range(start, start + 56))
+            self.assertTrue(936.5 <= total <= 940)
+        self.assertTrue(all(sheet.row_dimensions[i].height == 16.5 for i in range(114, 169)))
+
+    def test_ndt_total_carries_last_two_records_and_subtotal(self):
+        sheet = openpyxl.Workbook().active
+        for row in range(1, 101):
+            sheet.row_dimensions[row].height = 10
+        sheet['F1'] = '월간 용역 진도 보고서'
+        sheet['F5'] = '3.0 비파괴검사현황'
+        sheet['C9'] = '1.2.1 PAUT'
+        sheet['F10'] = 'Line No.'
+        for row in range(12, 94):
+            sheet.cell(row, 3, row - 11)
+        sheet['B94'] = '소계'
+        sheet['B95'] = 'TOTAL'
+        sheet['F96'] = '월간 용역 진도 보고서'
+        sheet['F100'] = '4.0 용접결함,불량률 현황'
+        sheet.row_breaks.append(Break(id=95))
+        MonthlyReportManager('unused.xlsx')._paginate_reflowed_ndt(sheet)
+        self.assertEqual(sheet.row_breaks.brk[0].id, 91)
+        total = next(c.row for c in sheet['B'] if c.value == 'TOTAL')
+        self.assertEqual([sheet.cell(total-i, 3).value for i in (3, 2)], [81, 82])
+        self.assertEqual(sheet.cell(total-1, 2).value, '소계')
+
+    def test_november_detail_heading_moves_even_if_one_record_would_fit(self):
+        for capacity in (MonthlyReportManager.NDT_PAGE_HEIGHT, 1005):
+            with self.subTest(capacity=capacity):
+                manager = MonthlyReportManager('unused.xlsx')
+                sheet = openpyxl.Workbook().active
+                sheet.row_breaks.append(Break(id=368))
+                sheet['F369'] = '월간 용역 진도 보고서'
+                sheet['F373'] = '3.0 비파괴검사현황'
+                sheet['F434'] = 'Line No.'
+                sheet['B438'] = 'TOTAL'
+                for row in range(369, 444):
+                    sheet.row_dimensions[row].height = 903.1 / 75
+                sheet['B444'] = '2.0 비파괴검사세부현황'
+                sheet['C445'] = '2.1 비파괴검사 세부현황(PAUT)'
+                sheet['F446'] = 'Line No.'
+                sheet.merge_cells('F446:I447')
+                sheet['Q447'] = "ORI'"
+                for row in range(444, 452):
+                    sheet.row_dimensions[row].height = 22.15 if row in (446, 447) else 16.5
+                for row in range(448, 451):
+                    sheet.cell(row, 12, f'S0{row-447}')
+                sheet['B451'] = 'TOTAL'
+                sheet['F452'] = '월간 용역 진도 보고서'
+                sheet['F456'] = '4.0 용접결함,불량률 현황'
+                sheet.row_breaks.append(Break(id=451))
+                manager._paginate_reflowed_ndt(sheet, capacity_points=capacity)
+                self.assertEqual([b.id for b in sheet.row_breaks.brk], [368, 443, 458])
+                self.assertEqual(sheet['B451'].value, '2.0 비파괴검사세부현황')
+                self.assertEqual(sheet['F453'].value, 'Line No.')
+                self.assertEqual([sheet.cell(r, 12).value for r in (455,456,457)], ['S01','S02','S03'])
+                self.assertEqual(sheet['B458'].value, 'TOTAL')
+
     def test_rebuild_removes_stranded_duplicate_caption_but_keeps_complete_table(self):
         manager = MonthlyReportManager('unused.xlsx')
         sheet = openpyxl.Workbook().active
@@ -44,7 +113,7 @@ class ReportPaddingTest(unittest.TestCase):
         sheet['F111'] = '월간 용역 진도 보고서'
         sheet['F115'] = '4.0 용접결함,불량률 현황'
         sheet.row_breaks.append(Break(id=110))
-        manager._paginate_reflowed_ndt(sheet)
+        manager._paginate_reflowed_ndt(sheet, capacity_points=990)
         self.assertEqual(min(b.id for b in sheet.row_breaks.brk), 99)
         self.assertEqual(sum(sheet.cell(r, 3).value == '1.2.1 PAUT'
                              for r in range(1, sheet.max_row + 1)), 1)
@@ -76,7 +145,7 @@ class ReportPaddingTest(unittest.TestCase):
         sheet['F125'] = '4.0 용접결함,불량률 현황'
         sheet.row_breaks.append(Break(id=120))
 
-        manager._paginate_reflowed_ndt(sheet)
+        manager._paginate_reflowed_ndt(sheet, capacity_points=990)
 
         self.assertEqual(min(b.id for b in sheet.row_breaks.brk), 96)
         self.assertNotEqual(sheet['B97'].value, '1.2 SECTION별 검사현황')
@@ -144,7 +213,7 @@ class ReportPaddingTest(unittest.TestCase):
         sheet['F225'] = '4.0 용접결함,불량률 현황'
         sheet.row_breaks.append(Break(id=220))
         manager._paginate_reflowed_ndt(sheet)
-        self.assertEqual(manager.NDT_PAGE_HEIGHT, 990)
+        self.assertEqual(manager.NDT_PAGE_HEIGHT, 940)
         found = [sheet.cell(row, 2).value for row in range(1, sheet.max_row + 1)
                  if sheet.cell(row, 2).value in originals]
         self.assertEqual(found, originals)
@@ -156,9 +225,9 @@ class ReportPaddingTest(unittest.TestCase):
         for start, end in zip([1] + [r + 1 for r in breaks], breaks):
             height = sum(sheet.row_dimensions[r].height or 15
                          for r in range(start, end + 1))
-            self.assertLessEqual(height, 990)
+            self.assertLessEqual(height, manager.NDT_PAGE_HEIGHT)
             if end != breaks[-1]:
-                self.assertGreaterEqual(height, 980)
+                self.assertGreaterEqual(height, manager.NDT_PAGE_HEIGHT - 10)
 
     def test_whole_detail_table_moves_with_parent_without_orphan_title(self):
         sheet = openpyxl.Workbook().active
@@ -664,6 +733,50 @@ class ReportPaddingTest(unittest.TestCase):
         self.assertAlmostEqual(result.cell(4, 22).value, 2 / 117)
         self.assertIn('D2:P2', {str(m) for m in result.merged_cells.ranges})
 
+    def test_photo_grid_keeps_all_six_photos_and_last_caption_inside_page(self):
+        from types import SimpleNamespace
+        manager = MonthlyReportManager('unused.xlsx')
+        sheet = openpyxl.Workbook().active
+        sheet.sheet_format.defaultRowHeight = 13.5
+        sheet.page_margins.top = sheet.page_margins.bottom = .35
+        sheet.page_margins.footer = .512
+        sheet.print_area = 'B1:W147'
+        sheet.row_breaks.append(Break(id=76))
+        for start in (1, 77):
+            sheet.cell(start+5, 6, '7.0 사진대지')
+            sheet.cell(start+8, 2, '1. 사진대지')
+            sheet.cell(start+10, 3, '검사 공정')
+            for i, h in enumerate([20] + [14.25]*4 + [9.5]*3 + [39.5, 8.5, 13.5 if start == 1 else 16.5]):
+                sheet.row_dimensions[start+i].height = h
+            for offset in (12, 33, 54):
+                top = start + offset
+                caption = top + 16
+                for r in range(top, caption):
+                    sheet.row_dimensions[r].height = 14.04
+                sheet.row_dimensions[caption].height = 30
+                for col in (3, 12):
+                    sheet.cell(caption, col, '현장 사진 설명')
+                    anchor = SimpleNamespace(_from=SimpleNamespace(row=top-1, col=col-1),
+                                             to=SimpleNamespace(row=caption-1))
+                    sheet._images.append(SimpleNamespace(anchor=anchor))
+                for r in range(caption+2, min(caption+5, 148)):
+                    sheet.row_dimensions[r].hidden = True
+        for r in range(72, 77):
+            sheet.row_dimensions[r].hidden = True
+        with patch.object(manager, '_report_height_scale', return_value=80.508):
+            manager._fit_photo_page_gaps(sheet)
+            for start in (1, 77):
+                self.assertIsNone(manager._first_print_overflow_row(sheet, start, 71, 80.508))
+                for offset in (12, 33, 54):
+                    top = start + offset
+                    self.assertTrue(all(sheet.row_dimensions[r].height == 14.04 for r in range(top, top+16)))
+                    self.assertEqual(sheet.row_dimensions[top+16].height, 30)
+                    self.assertEqual(sheet.cell(top+16, 12).value, '현장 사진 설명')
+            heights = [r.height for r in sheet.row_dimensions.values()]
+            manager._fit_photo_page_gaps(sheet)
+            self.assertEqual(heights, [r.height for r in sheet.row_dimensions.values()])
+        self.assertEqual([b.id for b in sheet.row_breaks.brk], [76])
+
     def test_photo_frame_tail_fits_without_resizing_photos_or_caption(self):
         from types import SimpleNamespace
         manager = MonthlyReportManager('unused.xlsx')
@@ -1106,9 +1219,8 @@ class ReportPaddingTest(unittest.TestCase):
     def test_qty_table_includes_all_paut_specs_and_uses_final_cumulative_defects(self):
         import json
         import tempfile
-        template_path = Path('tmp/template_current.xlsx')
-        if not template_path.exists():
-            self.skipTest('template_current.xlsx not available')
+        # The tracked example has the V70 table layout. Use it only as test input.
+        template_path = Path(__file__).resolve().parents[2] / 'Test_MonthlyReport_2026-08.xlsx'
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             history_path = folder / 'history.json'
@@ -1158,6 +1270,10 @@ class ReportPaddingTest(unittest.TestCase):
             self.assertEqual(captured_photos[0]['section'], 'Sec.15-3')
             self.assertEqual(captured_photos[0]['location'], 'Sec.15-3')
             self.assertEqual(captured_photos[0]['line_no'], 'L1')
+            from site_apps.central.src.services.inspection_review import read_monthly_file
+            actual = read_monthly_file(output_path)
+            self.assertAlmostEqual(actual['PAUT'], 8.9369 + 6.7208 + 15.1218 + 2.1546)
+            self.assertEqual(actual['RT'], 239)
             ws = openpyxl.load_workbook(output_path).active
             rows_by_spec = {}
             for r in range(375, 425):

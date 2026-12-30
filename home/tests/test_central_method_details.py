@@ -7,12 +7,13 @@ from tkinter import ttk
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.views.daily_usage_view import refresh_method_details
 
 
 class MethodDetailsTests(unittest.TestCase):
     def test_programmatic_method_changes_show_panels_and_keep_values(self):
-        root = tk.Tk()
+        root = create_root()
         root.withdraw()
         self.addCleanup(root.destroy)
         value = tk.StringVar(root)

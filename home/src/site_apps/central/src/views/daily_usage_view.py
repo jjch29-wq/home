@@ -132,6 +132,7 @@ def setup_daily_usage_tab_impl(self):
     self.daily_save_bar = ttk.Frame(entry_frame, padding=(8, 6))
     self.daily_save_bar.pack(side='bottom', fill='x')
     common_frame = ttk.LabelFrame(entry_frame, text='공통 정보', padding=5)
+    self.daily_edit_header = common_frame
     common_frame.pack(fill='x', padx=5, pady=3)
     self.daily_work_split = tk.PanedWindow(entry_frame, orient=tk.VERTICAL,
                                          sashwidth=7, sashrelief='raised',
