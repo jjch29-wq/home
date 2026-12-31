@@ -71,6 +71,34 @@ class WorkOverviewTests(unittest.TestCase):
         path.unlink()
         self.assertEqual(collect_overview(data, '2026-12', sources)['report'][1], '파일 확인')
 
+    def test_overview_separates_failed_queries_and_filters_completed_items(self):
+        app = fixture()
+        app.root = create_root()
+        self.addCleanup(app.root.destroy)
+        app.root.withdraw()
+        result = {
+            'log': ('일보', '0일', [], 'log', False),
+            'inspection': ('검사', '2건', ['A', 'B'], 'inspection', True),
+            'stock': ('재고', '조회 실패', ['읽기 오류'], 'stock', True),
+        }
+        with patch('site_apps.central.src.views.work_overview.collect_overview', return_value=result):
+            body = open_overview(app).winfo_children()[0]
+            tree = next(w for w in body.winfo_children() if isinstance(w, ttk.Treeview))
+            end = time.monotonic() + 5
+            while not tree.get_children() and time.monotonic() < end:
+                app.root.update()
+                time.sleep(.01)
+            self.assertEqual(tree.get_children(), ('stock', 'inspection', 'log'))
+            self.assertEqual(tree.selection(), ('stock',))
+            toggle = next(w for f in body.winfo_children() for w in f.winfo_children()
+                          if isinstance(w, ttk.Checkbutton))
+            tree.selection_set('inspection')
+            toggle.invoke()
+            self.assertEqual(tree.get_children(), ('stock', 'inspection'))
+            self.assertEqual(tree.selection(), ('inspection',))
+            toggle.invoke()
+            self.assertIn('log', tree.get_children())
+
     def test_async_window_and_navigation_preserve_editor(self):
         app = fixture()
         app.root = create_root()

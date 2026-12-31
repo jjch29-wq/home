@@ -1,5 +1,6 @@
 """Inquiry edits and deletions preserve other stock records and roll back failures."""
 import ast
+import datetime
 import json
 import sys
 from pathlib import Path
@@ -11,6 +12,30 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "src"))
 
 SOURCE = Path(__file__).resolve().parents[1] / 'src/site_apps/central/src/app.py'
 TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
+
+
+class QueryToolbarTests(unittest.TestCase):
+    def test_month_shortcuts_cover_year_boundary_and_leap_day(self):
+        from site_apps.central.src.views.daily_usage_form_controller import _query_month
+        date = datetime.date
+        self.assertEqual(_query_month(date(2026, 1, 6), True), (date(2025, 12, 1), date(2025, 12, 31)))
+        self.assertEqual(_query_month(date(2024, 3, 1), True), (date(2024, 2, 1), date(2024, 2, 29)))
+        self.assertEqual(_query_month(date(2026, 6, 5), False), (date(2026, 6, 1), date(2026, 6, 5)))
+
+    def test_grid_reflows_without_recreating_fields(self):
+        from site_apps.central.src.views.daily_usage_form_controller import _fit_query_grid
+        parent = Mock()
+        items = [Mock() for _ in range(8)]
+        parent.winfo_children.return_value = items
+        for item in items:
+            item.winfo_reqwidth.return_value = 150
+        _fit_query_grid(parent, (8, 4, 3, 2))
+        resize = parent.bind.call_args.args[1]
+        for width, columns in [(1400, 8), (800, 4), (500, 3), (400, 2), (1400, 8)]:
+            resize(SimpleNamespace(width=width))
+            for index, item in enumerate(items):
+                info = item.grid.call_args.kwargs
+                self.assertEqual((info['row'], info['column']), divmod(index, columns))
 
 
 class QueryHistoryTests(unittest.TestCase):

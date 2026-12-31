@@ -7,7 +7,7 @@ from site_apps.central.src.reference_data import (
 )
 from site_apps.central.src.views.reference_data_dialog import ReferenceDataDialog
 from tkcalendar import DateEntry
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 from queue import Empty, Queue
 from threading import Thread
@@ -728,6 +728,12 @@ class DailyWorkLogTab(ttk.Frame):
         self.weather_entry = ttk.Entry(left_box, width=8)
         self.weather_entry.grid(row=0, column=3, padx=(0, 6), pady=2, sticky="w")
         
+        navigation = ttk.Frame(left_box)
+        navigation.grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        for label, offset in (("◀ 전날", -1), ("오늘", 0), ("다음 날 ▶", 1)):
+            ttk.Button(navigation, text=label, width=8,
+                       command=lambda days=offset: self._move_log_date(days)).pack(side="left", padx=(0, 4))
+
         btn_calc = ttk.Button(left_box, text="💾 자동 집계/저장", command=self.auto_calculate_and_save, style="Action.TButton")
         btn_calc.grid(row=0, column=4, padx=(0, 3), pady=2)
         
@@ -3481,6 +3487,14 @@ class DailyWorkLogTab(ttk.Frame):
             self.date_status_label.configure(
                 text='○ 저장되지 않은 날짜', fg='#777777'
             )
+
+    def _move_log_date(self, days):
+        target = self.date_entry.get_date() + timedelta(days=days) if days else datetime.now().date()
+        if target.isoformat() == getattr(self, '_loaded_log_date', None):
+            self.date_entry.set_date(target)
+            return
+        self.date_entry.set_date(target)
+        self.on_date_change()
 
     def _selected_date_key(self):
         """DateEntry 값을 작업일보 저장 키(YYYY-MM-DD)로 통일한다."""

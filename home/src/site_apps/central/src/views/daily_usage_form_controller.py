@@ -17,6 +17,32 @@ from site_apps.central.src.utils.helpers import NAN_PATTERN, DOT_ZERO_PATTERN, M
 from site_apps.central.src.views.components import *
 
 
+def _fit_query_grid(parent, choices):
+    """Keep each field and its label together at the current Tk font scale."""
+    items = parent.winfo_children()
+    columns = None
+
+    def arrange(event):
+        nonlocal columns
+        widths = [item.winfo_reqwidth() + 6 for item in items]
+        count = next((n for n in choices if sum(max(widths[j::n]) for j in range(n))
+                      <= event.width), 1)
+        if count == columns:
+            return
+        columns = count
+        for index, item in enumerate(items):
+            item.grid(row=index // count, column=index % count, padx=3, pady=2, sticky='ew')
+
+    parent.bind('<Configure>', arrange, add='+')
+    for index, item in enumerate(items):
+        item.grid(row=index // choices[-1], column=index % choices[-1], padx=3, pady=2, sticky='ew')
+
+
+def _query_month(today, previous):
+    end = today.replace(day=1) - datetime.timedelta(days=1) if previous else today
+    return end.replace(day=1), end
+
+
 def setup_daily_usage_query_tab_impl(self):
     """Setup the daily usage query tab"""
     display_frame = ttk.Frame(self.tab_daily_usage_query)
@@ -48,10 +74,20 @@ def setup_daily_usage_query_tab_impl(self):
     self.ent_daily_end_date.pack(side='left', padx=5)
     self.ent_daily_end_date.set_date(datetime.datetime.now())
 
-    # --- Row 2: Search Filters ---
-    filter_row = ttk.Frame(filter_frame)
-    filter_row.pack(fill='x', pady=2)
+    def select_month(previous):
+        start, end = _query_month(datetime.date.today(), previous)
+        self.ent_daily_start_date.set_date(start)
+        self.ent_daily_end_date.set_date(end)
+        self.update_daily_usage_view()
 
+    for label, previous in [('이번 달', False), ('지난달', True)]:
+        ttk.Button(date_row, text=label, width=8, command=lambda value=previous: select_month(value)).pack(
+            side='left', padx=3)
+
+    fields = ttk.Frame(filter_frame)
+    fields.pack(fill='x', pady=2)
+
+    filter_row = ttk.Frame(fields)
     ttk.Label(filter_row, text="업체명:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_company = ttk.Combobox(filter_row, width=12)
     self.cb_daily_filter_company.pack(side='left', padx=2)
@@ -60,7 +96,9 @@ def setup_daily_usage_query_tab_impl(self):
     def _on_filter_company_changed(event=None):
         comp = self.cb_daily_filter_company.get().strip()
         if not comp or comp == '전체':
-            sites = ['전체'] + sorted(self.sites)
+            self.refresh_inquiry_filters()
+            self.update_daily_usage_view()
+            return
         elif hasattr(self, 'daily_usage_df') and not self.daily_usage_df.empty:
             co_col = '업체명' if '업체명' in self.daily_usage_df.columns else ('Company' if 'Company' in self.daily_usage_df.columns else None)
             site_col = '현장' if '현장' in self.daily_usage_df.columns else ('Site' if 'Site' in self.daily_usage_df.columns else None)
@@ -78,10 +116,10 @@ def setup_daily_usage_query_tab_impl(self):
             self.cb_daily_filter_site.set('전체')
         self.update_daily_usage_view()
 
-    self.cb_daily_filter_company.bind("<<ComboboxSelected>>", _on_filter_company_changed)
     tk.Button(filter_row, text="⚙️", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
               command=lambda: self.open_list_management_dialog('companies', target_cb=self.cb_daily_filter_company)).pack(side='left', padx=(0, 5))
 
+    filter_row = ttk.Frame(fields)
     ttk.Label(filter_row, text="현장:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_site = ttk.Combobox(filter_row, width=12)
     self.cb_daily_filter_site.pack(side='left', padx=2)
@@ -89,6 +127,7 @@ def setup_daily_usage_query_tab_impl(self):
     tk.Button(filter_row, text="⚙️", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
               command=lambda: self.open_list_management_dialog('sites', target_cb=self.cb_daily_filter_site)).pack(side='left', padx=(0, 5))
 
+    filter_row = ttk.Frame(fields)
     ttk.Label(filter_row, text="자재명:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_material = ttk.Combobox(filter_row, width=15)
     self.cb_daily_filter_material.pack(side='left', padx=2)
@@ -96,6 +135,7 @@ def setup_daily_usage_query_tab_impl(self):
     tk.Button(filter_row, text="⚙️", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
               command=lambda: self.open_list_management_dialog('materials', target_cb=self.cb_daily_filter_material)).pack(side='left', padx=(0, 5))
 
+    filter_row = ttk.Frame(fields)
     ttk.Label(filter_row, text="장비명:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_equipment = ttk.Combobox(filter_row, width=15)
     self.cb_daily_filter_equipment.pack(side='left', padx=2)
@@ -103,63 +143,68 @@ def setup_daily_usage_query_tab_impl(self):
     tk.Button(filter_row, text="⚙️", font=('Malgun Gothic', 8), bd=0, bg=self.theme_bg, fg='blue', cursor='hand2',
               command=lambda: self.open_list_management_dialog('equipments', target_cb=self.cb_daily_filter_equipment)).pack(side='left', padx=(0, 5))
 
+    filter_row = ttk.Frame(fields)
     ttk.Label(filter_row, text="작업자:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_worker = ttk.Combobox(filter_row, width=10)
     self.cb_daily_filter_worker.pack(side='left', padx=2)
     self.cb_daily_filter_worker.set('전체')
 
+    filter_row = ttk.Frame(fields)
     ttk.Label(filter_row, text="분류:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_shift = ttk.Combobox(filter_row, width=8, state="readonly", values=["전체", "주간", "야간", "주야간", "휴일"])
     self.cb_daily_filter_shift.pack(side='left', padx=2)
     self.cb_daily_filter_shift.set('전체')
 
+    filter_row = ttk.Frame(fields)
     ttk.Label(filter_row, text="검사방법:").pack(side='left', padx=(5, 2))
     self.cb_daily_filter_method = ttk.Combobox(filter_row, width=8, state="readonly", values=["전체", "PAUT", "RT", "MT", "PT"])
     self.cb_daily_filter_method.pack(side='left', padx=2)
     self.cb_daily_filter_method.set('전체')
 
-    # --- Row 3: Action Buttons (1줄 통합 툴바) ---
+    filter_row = ttk.Frame(fields)
+    ttk.Label(filter_row, text="차량번호:").pack(side='left', padx=(5, 2))
+    self.cb_daily_filter_vehicle = ttk.Combobox(filter_row, width=12)
+    self.cb_daily_filter_vehicle.pack(side='left', padx=2)
+    self.cb_daily_filter_vehicle.set('전체')
+    _fit_query_grid(fields, (8, 4, 3, 2))
+
+    # Query, edit and export actions
     btn_row = ttk.Frame(filter_frame)
     btn_row.pack(fill='x', pady=(4, 2))
 
     # [그룹 1: 조회 제어]
-    btn_filter = ttk.Button(btn_row, text="🔍 조회", style='Primary.TButton', command=self.update_daily_usage_view)
-    btn_filter.pack(side='left', padx=(5, 3))
+    ttk.Button(btn_row, text="🔍 조회", style='Primary.TButton', command=self.update_daily_usage_view)
 
-    btn_filter_reset = ttk.Button(btn_row, text="♻️ 필터 초기화", style='Warning.TButton', command=self.reset_daily_usage_filters)
-    btn_filter_reset.pack(side='left', padx=3)
+    ttk.Button(btn_row, text="♻️ 필터 초기화", style='Warning.TButton', command=self.reset_daily_usage_filters)
 
-    btn_col_manage = ttk.Button(btn_row, text="⚙️ 컬럼 관리", style='Secondary.TButton', command=self.show_column_visibility_dialog)
-    btn_col_manage.pack(side='left', padx=(3, 8))
+    ttk.Button(btn_row, text="⚙️ 컬럼 관리", style='Secondary.TButton', command=self.show_column_visibility_dialog)
 
     # [그룹 2: 레코드 편집 및 저장]
     ttk.Button(btn_row, text="📥 입력폼에 불러오기", style='Primary.TButton',
-               command=lambda: self._on_daily_usage_select(None)).pack(side='left', padx=3)
-    btn_edit = ttk.Button(btn_row, text="✏️ 선택 수정", style='Info.TButton', command=self.open_edit_daily_usage_dialog)
-    btn_edit.pack(side='left', padx=3)
+               command=lambda: self._on_daily_usage_select(None))
+    ttk.Button(btn_row, text="✏️ 선택 수정", style='Info.TButton', command=self.open_edit_daily_usage_dialog)
 
-    btn_delete = ttk.Button(btn_row, text="🗑️ 선택 삭제", style='Danger.TButton', command=self.delete_daily_usage_entry)
-    btn_delete.pack(side='left', padx=3)
+    ttk.Button(btn_row, text="🗑️ 선택 삭제", style='Danger.TButton', command=self.delete_daily_usage_entry)
 
     self.btn_daily_save_list = ttk.Button(btn_row, text="💾 변경사항 저장", command=self.save_all_daily_usage_changes, style='Action.TButton')
-    self.btn_daily_save_list.pack(side='left', padx=(3, 8))
 
     # [그룹 3: 데이터 내보내기 및 백업]
-    btn_export = ttk.Button(btn_row, text="📊 엑셀 내보내기", style='Action.TButton', command=self.export_daily_usage_history)
-    btn_export.pack(side='left', padx=3)
+    ttk.Button(btn_row, text="📊 엑셀 내보내기", style='Action.TButton', command=self.export_daily_usage_history)
 
-    btn_export_all = ttk.Button(btn_row, text="📦 전체 백업", style='Secondary.TButton', command=self.export_all_daily_usage)
-    btn_export_all.pack(side='left', padx=3)
+    ttk.Button(btn_row, text="📦 전체 백업", style='Secondary.TButton', command=self.export_all_daily_usage)
+
+    _fit_query_grid(btn_row, (9, 5, 3, 2))
 
     # Bindings
     filter_widgets = [
         self.cb_daily_filter_site, self.cb_daily_filter_company, self.cb_daily_filter_material, 
         self.cb_daily_filter_equipment, self.cb_daily_filter_worker, 
-        self.cb_daily_filter_shift, self.cb_daily_filter_method
+        self.cb_daily_filter_shift, self.cb_daily_filter_method, self.cb_daily_filter_vehicle
     ]
     for widget in filter_widgets:
-        widget.bind("<Return>", lambda e: self.update_daily_usage_view())
-        widget.bind("<<ComboboxSelected>>", lambda e: self.update_daily_usage_view())
+        callback = _on_filter_company_changed if widget is self.cb_daily_filter_company else lambda e: self.update_daily_usage_view()
+        widget.bind("<Return>", callback)
+        widget.bind("<<ComboboxSelected>>", callback)
 
     for date_widget in [self.ent_daily_start_date, self.ent_daily_end_date]:
         date_widget.bind("<<DateEntrySelected>>", lambda e: self.update_daily_usage_view())
