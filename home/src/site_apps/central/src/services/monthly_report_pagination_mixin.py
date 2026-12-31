@@ -1647,7 +1647,7 @@ class MonthlyReportPaginationMixin:
         return usable / (13.56 / 16.5)
 
     def _align_ndt_bottoms(self, ws, capacity_points=None):
-        """Match full 3.0 pages to the reference table, leaving the last free."""
+        """Align full 3.0 pages and shrink an overflowing Excel 2013 final page."""
         ends = sorted({int(b.id) for b in ws.row_breaks.brk} | {ws.max_row})
         pages = [
             (prev + 1, end) for prev, end in zip([0] + ends, ends)
@@ -1657,11 +1657,14 @@ class MonthlyReportPaginationMixin:
         default = ws.sheet_format.defaultRowHeight or 15
         # Excel's 96 dpi row grid has 0.75 pt steps. Reserve rounding room.
         legacy = capacity_points and capacity_points > self.NDT_PAGE_HEIGHT and self._uses_excel_2013()
-        for start, end in pages[:-1]:
+        for start, end in pages:
+            last_page = start == pages[-1][0]
+            if last_page and not legacy:
+                break
             # The visible bottom is the last table border, not the page break.
             # Reclaim only the tiny trailing spacer rows from the NDT layout.
             spacer_height = 0.0
-            while capacity_points and capacity_points > self.NDT_PAGE_HEIGHT and end > start:
+            while not last_page and capacity_points and capacity_points > self.NDT_PAGE_HEIGHT and end > start:
                 dim = ws.row_dimensions[end]
                 if not dim.hidden and (dim.height or default) > 2:
                     break
@@ -1693,7 +1696,7 @@ class MonthlyReportPaginationMixin:
                 if dim.height == 16.5 and str(ws.cell(row, 3).value).isdigit():
                     records.append(row)
             n = len(records)
-            if not n or abs(target - total) <= 1.25:
+            if not n or abs(target - total) <= 1.25 or (last_page and total <= target):
                 continue
             max_steps = 9 if spacer_height else 6
             min_steps = -4 if legacy else -2

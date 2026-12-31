@@ -45,6 +45,13 @@ class ReportPaddingTest(unittest.TestCase):
         height = sum(sheet.row_dimensions[r].height // 0.75 * 0.75 for r in range(1, 51))
         gap = 297 - (0.35 + (height + 2) * (13.56 / 16.5) / 72) * 25.4
         self.assertAlmostEqual(gap, 15, delta=0.15)
+        self.assertEqual(sum(sheet.row_dimensions[r].height // 0.75 * 0.75
+                             for r in range(51, 101)), height)
+        sheet.row_dimensions[52].height = 15
+        for r in range(53, 101):
+            sheet.row_dimensions[r].height = 16.5
+        with patch.object(manager, '_uses_excel_2013', return_value=True):
+            manager._align_ndt_bottoms(sheet, 1005)
         self.assertEqual(sheet.row_dimensions[53].height, 16.5)
         self.assertEqual(sheet.page_margins.bottom, 0.35)
 
@@ -1059,6 +1066,34 @@ class ReportPaddingTest(unittest.TestCase):
             self.assertEqual(sheet.row_dimensions[r].height, 15)
         self.assertEqual(sheet.cell(22, 2).value, '검사 데이터')
         self.assertIn('B26:C26', {str(m) for m in sheet.merged_cells.ranges})
+
+    def test_cumulative_training_keeps_december_out_of_section_six(self):
+        import tempfile
+        manager = MonthlyReportManager('unused.xlsx')
+        ws = openpyxl.Workbook().active
+        ws['B1'] = '2.0 안전관리 교육 실시 현황'
+        for col, name in zip('BDHPRT', ('일자', '구분', '내용', '시간', '강사', '장소')):
+            ws[col+'3'] = name
+        for row in (3, 5, 7, 9):
+            for left, right in ((2, 3), (4, 7), (8, 15), (16, 17), (18, 19), (20, 23)):
+                ws.merge_cells(start_row=row, end_row=row+1, start_column=left, end_column=right)
+        ws.merge_cells('F13:O16')
+        ws['F13'] = '문서 머리글'
+        ws.row_breaks.append(Break(id=12))
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                manager, '_resolve_safety_training_dir', return_value=folder):
+            for month in range(8, 13):
+                book = openpyxl.Workbook()
+                book.active.title = '교육현황'
+                book.active.append(['일자'])
+                book.active.append([f'2026-{month:02}-04', 'MT', '안전교육', '1시간', '현장소장'])
+                book.save(Path(folder) / f'지역난방_안전관리교육_2026{month:02}.xlsx')
+            manager._populate_safety_training_log(ws, '2026-12', {}, report_scope='cumulative')
+        self.assertEqual(ws['B13'].value, '2026-12-04')
+        self.assertEqual(ws['H13'].value, '안전교육')
+        self.assertEqual(ws['F17'].value, '문서 머리글')
+        self.assertIn('F17:O20', ws.merged_cells)
+        self.assertEqual(ws.row_breaks.brk[0].id, 16)
 
     def test_safety_training_folder_follows_history_data_drive(self):
         manager = MonthlyReportManager('unused.xlsx')
