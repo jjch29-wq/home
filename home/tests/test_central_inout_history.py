@@ -26,6 +26,22 @@ class HistoryTabReuseTests(unittest.TestCase):
         self.app.cb_daily_filter_site.get.return_value = '전체'
         self.app.cb_trans_filter_site.get.return_value = '전체'
 
+    def test_startup_and_query_tab_share_render_until_filter_changes(self):
+        app = self.app
+        app.refresh_inquiry_filters = Mock()
+        app.update_daily_usage_view = Mock()
+        app.notebook = Mock()
+        app.notebook.tab.return_value = '현장 일일기록 조회 및 관리'
+        with patch.object(self.controller, '_history_tab_file_state', return_value=self.file_state), patch.object(
+                self.controller, '_schedule_tab_config_save'):
+            self.controller.refresh_daily_history_on_entry(app)
+            self.controller.on_tab_changed_impl(app)
+            app.update_daily_usage_view.assert_called_once_with()
+            app.cb_daily_filter_site.get.return_value = '현장 B'
+            self.controller.on_tab_changed_impl(app)
+            self.assertEqual(app.update_daily_usage_view.call_count, 2)
+            self.assertEqual(app.refresh_inquiry_filters.call_count, 2)
+
     def test_history_reuses_rows_only_while_data_and_filters_match(self):
         with patch.object(self.controller, '_history_tab_file_state', return_value=self.file_state):
             for tab, widget in (('daily', self.app.cb_daily_filter_site), ('inout', self.app.cb_trans_filter_site)):

@@ -5,6 +5,7 @@
 - 중복 저장을 방지하기 위해 EntryTime 및 (Date, User, 검사방법, 수량, 관경) 복합키를 검증합니다.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ import pandas as pd
 from .runtime_profile import is_development, disabled_sync_result
 from .runtime_config import resolve_runtime_config
 from .data_sync import get_external_data_root, get_business_data_dir
+from .services.work_handoff import save_origin
 
 logger = logging.getLogger("central_sync")
 
@@ -79,6 +81,18 @@ def _atomic_output(target: Path, copy_existing=False, expected_version=None):
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _inventory_output(target: Path, *, expected_version, copy_existing=False):
+    """Record only the workbook this sync actually committed."""
+    with _atomic_output(target, copy_existing=copy_existing,
+                        expected_version=expected_version) as temporary:
+        yield temporary
+        # Hash the closed workbook before replacement so a later writer's
+        # bytes cannot be attributed to this PC.
+        digest = hashlib.sha256(temporary.read_bytes()).hexdigest()
+    save_origin(target, digest)
 
 
 def _save_sync_state(inventory_path: Path, cloud_entry_times: set) -> None:
@@ -355,7 +369,7 @@ def sync_records_to_excel(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = backup_dir / f"Material_Inventory_pre_sync_{timestamp}.xlsx"
     shutil.copy2(target_path, backup_path)
-    with _atomic_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
+    with _inventory_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
         for sheet_name, df in all_sheets.items():
             df.to_excel(writer, sheet_name=sheet_name, index=False)
 
@@ -746,7 +760,7 @@ def two_way_reconcile_with_web_app(
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 shutil.copy2(target_path, backup_dir / f"Material_Inventory_pre_mobile_delete_{timestamp}.xlsx")
-                with _atomic_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
+                with _inventory_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
                     for sheet_name, frame in all_sheets.items():
                         frame.to_excel(writer, sheet_name=sheet_name, index=False)
                 applied["deleted_count"] = mobile_deleted_count
@@ -833,7 +847,7 @@ def two_way_reconcile_with_web_app(
             with pd.ExcelFile(target_path) as ef:
                 all_sheets = {sheet: ef.parse(sheet) for sheet in ef.sheet_names}
             all_sheets["DailyUsage"] = pd.DataFrame(local_rows)
-            with _atomic_output(target_path, copy_existing=True, expected_version=inventory_version) as temporary:
+            with _inventory_output(target_path, copy_existing=True, expected_version=inventory_version) as temporary:
                 with pd.ExcelWriter(temporary, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
                     all_sheets["DailyUsage"].to_excel(writer, sheet_name="DailyUsage", index=False)
             applied["updated_count"] = updated_count

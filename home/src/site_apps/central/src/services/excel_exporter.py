@@ -1077,6 +1077,186 @@ def export_central_daily_work_report_impl(self):
         messagebox.showerror("오류", f"엑셀 생성 중 오류가 발생했습니다: {str(e)}")
 
 
+def build_weekly_workbook(week_data, cumulative_data, project_name, s_date, e_date, next_plan):
+    """Build the same weekly form for single and batch exports."""
+    def get_personnel_count(data, use_report_default=False):
+        """작업일보의 검사원 인원을 안전하게 숫자로 변환한다."""
+        p_data = data.get('personnel_data', {})
+        count = 0
+        try:
+            inspector = str(p_data.get('검사원_인원', '0')).strip()
+            manager = str(p_data.get('검사원_현장대리인', '0')).strip()
+            count = (int(inspector) if inspector.isdigit() else 0) + (int(manager) if manager.isdigit() else 0)
+        except Exception:
+            count = 0
+        return count if count > 0 else (1 if use_report_default else 0)
+
+    cumulative_time = 0
+    cumulative_ndt_methods = {}
+    for data in cumulative_data.values():
+        cumulative_time += 8
+        for result in data.get('ndt_results', []):
+            method = str(result.get("검사방법", "")).strip().upper()
+            if method:
+                cumulative_ndt_methods[method] = cumulative_ndt_methods.get(method, 0) + 1
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "주간업무보고"
+
+    title_font = Font(name='맑은 고딕', size=16, bold=True)
+    head_font = Font(name='맑은 고딕', size=11, bold=True, color='FFFFFF')
+    norm_font = Font(name='맑은 고딕', size=10)
+    head_fill = PatternFill(start_color='4F81BD', end_color='4F81BD', fill_type='solid')
+    center_align = Alignment(horizontal='center', vertical='center')
+    thin_border = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
+
+    ws.merge_cells('A1:G1')
+    ws['A1'] = f"주간 업무보고서 ({s_date} ~ {e_date})"
+    ws['A1'].font = title_font
+    ws['A1'].alignment = center_align
+
+    ws.merge_cells('A2:G2')
+    ws['A2'] = f"공사명: {project_name}"
+    ws['A2'].font = Font(name='맑은 고딕', size=11, bold=True)
+    ws['A2'].alignment = center_align
+
+    headers = ['일자', '현장명', '작업내용', '투입인원', '작업시간', '검사실적', '비고']
+    for col_num, head in enumerate(headers, 1):
+        cell = ws.cell(row=3, column=col_num)
+        cell.value = head
+        cell.font = head_font
+        cell.fill = head_fill
+        cell.alignment = center_align
+        cell.border = thin_border
+
+    row_idx = 4
+    total_time = 0
+    total_ndt_methods = {}
+    center_align_wrap = Alignment(horizontal='center', vertical='center', wrap_text=True)
+
+    # Sort dates
+    sorted_dates = sorted(week_data.keys())
+
+    if not sorted_dates:
+        ws.cell(row=row_idx, column=1, value=f"{s_date} ~ {e_date}").alignment = center_align
+        ws.cell(row=row_idx, column=2, value="중앙지사 관내").alignment = center_align
+        ws.cell(row=row_idx, column=3, value="금주 신규 작업 없음").alignment = center_align
+        ws.cell(row=row_idx, column=4, value="-").alignment = center_align
+        ws.cell(row=row_idx, column=5, value="0 시간").alignment = center_align
+        ws.cell(row=row_idx, column=6, value="0 POINT").alignment = center_align
+        ws.cell(row=row_idx, column=7, value="누계 및 차주 계획 참조").alignment = center_align_wrap
+        for col_num in range(1, 8):
+            ws.cell(row=row_idx, column=col_num).border = thin_border
+            ws.cell(row=row_idx, column=col_num).font = norm_font
+        row_idx += 1
+
+    for date_val in sorted_dates:
+        data = week_data[date_val]
+
+        # NDT results
+        ndt_results = data.get('ndt_results', [])
+        daily_ndt_methods = {}
+        for r in ndt_results:
+            method = str(r.get("검사방법", "")).strip().upper()
+            if method:
+                daily_ndt_methods[method] = daily_ndt_methods.get(method, 0) + 1
+                total_ndt_methods[method] = total_ndt_methods.get(method, 0) + 1
+
+        daily_ndt_texts = [f"{m} {c} POINT" for m, c in daily_ndt_methods.items()]
+        ndt_text = "\n".join(daily_ndt_texts) if daily_ndt_texts else "0 POINT"
+
+        # 같은 날짜·현장에서 검사한 관경을 한 작업내용으로 묶어 표시한다.
+        pipe_sizes = {
+            str(r.get("관경", "")).strip()
+            for r in ndt_results
+            if str(r.get("관경", "")).strip()
+        }
+        sorted_pipe_sizes = sorted(
+            pipe_sizes,
+            key=lambda value: int(re.search(r'\d+', value).group())
+            if re.search(r'\d+', value) else 0,
+            reverse=True,
+        )
+        work_description = (
+            f"{', '.join(sorted_pipe_sizes)} 검사 진행"
+            if sorted_pipe_sizes else "검사 작업 진행"
+        )
+
+        # Personnel data
+        w_count = get_personnel_count(data, use_report_default=True)
+
+        total_time += 8
+
+        ws.cell(row=row_idx, column=1, value=str(date_val)).alignment = center_align
+        ws.cell(row=row_idx, column=2, value="중앙지사 관내").alignment = center_align
+        ws.cell(row=row_idx, column=3, value=work_description).alignment = center_align_wrap
+        ws.cell(row=row_idx, column=4, value=f"{w_count} 명").alignment = center_align
+        ws.cell(row=row_idx, column=5, value="8 시간").alignment = center_align
+        ws.cell(row=row_idx, column=6, value=ndt_text).alignment = center_align_wrap
+        ws.cell(row=row_idx, column=7, value="").alignment = center_align
+
+        for col_num in range(1, 8):
+            ws.cell(row=row_idx, column=col_num).border = thin_border
+            ws.cell(row=row_idx, column=col_num).font = norm_font
+
+        row_idx += 1
+
+    ws.column_dimensions['A'].width = 15
+    ws.column_dimensions['B'].width = 25
+    ws.column_dimensions['C'].width = 25
+    ws.column_dimensions['D'].width = 12
+    ws.column_dimensions['E'].width = 12
+    ws.column_dimensions['F'].width = 22
+    ws.column_dimensions['G'].width = 20
+
+    ws.merge_cells(f'A{row_idx}:C{row_idx}')
+    ws.cell(row=row_idx, column=1, value="주간 합계").alignment = center_align
+    ws.cell(row=row_idx, column=1).font = Font(name='맑은 고딕', size=11, bold=True)
+    for col_num in range(1, 4):
+        ws.cell(row=row_idx, column=col_num).border = thin_border
+
+    ws.cell(row=row_idx, column=4, value=f"-").alignment = center_align
+    ws.cell(row=row_idx, column=5, value=f"{total_time} 시간").alignment = center_align
+
+    total_ndt_texts = [f"{m} {c} POINT" for m, c in total_ndt_methods.items()]
+    total_ndt_text = "\n".join(total_ndt_texts) if total_ndt_texts else "0 POINT"
+    ws.cell(row=row_idx, column=6, value=total_ndt_text).alignment = center_align_wrap
+    ws.cell(row=row_idx, column=7, value="").alignment = center_align
+
+    for col_num in range(4, 8):
+        ws.cell(row=row_idx, column=col_num).border = thin_border
+        ws.cell(row=row_idx, column=col_num).font = Font(name='맑은 고딕', size=11, bold=True)
+
+    if not week_data:
+        row_idx += 2
+        cumulative_ndt_texts = [f"{m} {c} POINT" for m, c in sorted(cumulative_ndt_methods.items())]
+        cumulative_ndt_text = ", ".join(cumulative_ndt_texts) if cumulative_ndt_texts else "검사실적 없음"
+        ws.merge_cells(f'A{row_idx}:G{row_idx+2}')
+        cell = ws.cell(row=row_idx, column=1)
+        cell.value = (f"■ 작업 누계 (최초 작업일 ~ {e_date})\n"
+                      f"작업일보 {len(cumulative_data)}일 / 투입 {cumulative_time} 시간 / {cumulative_ndt_text}")
+        cell.font = Font(name='맑은 고딕', size=11)
+        cell.alignment = Alignment(horizontal='left', vertical='top', wrap_text=True)
+        for r in range(row_idx, row_idx+3):
+            for c in range(1, 8):
+                ws.cell(row=r, column=c).border = thin_border
+
+    row_idx += 4 if not week_data else 2
+    ws.merge_cells(f'A{row_idx}:G{row_idx+2}')
+    cell = ws.cell(row=row_idx, column=1)
+    cell.value = f"■ 다음 주 작업 예정 및 의견\n{next_plan or '미입력'}"
+    cell.font = Font(name='맑은 고딕', size=11)
+    cell.alignment = Alignment(horizontal='left', vertical='top', wrap_text=True)
+
+    # Draw borders for the merged cell block
+    for r in range(row_idx, row_idx+3):
+        for c in range(1, 8):
+            ws.cell(row=r, column=c).border = thin_border
+
+    return wb
+
+
 def export_weekly_report_impl(self):
     """주간 업무보고 엑셀(알아서 생성) 출력"""
     import pandas as pd
@@ -1164,181 +1344,7 @@ def export_weekly_report_impl(self):
             messagebox.showinfo("알림", f"{e_date}까지 저장된 작업일보 데이터가 없습니다.")
             return
 
-        def get_personnel_count(data, use_report_default=False):
-            """작업일보의 검사원 인원을 안전하게 숫자로 변환한다."""
-            p_data = data.get('personnel_data', {})
-            count = 0
-            try:
-                inspector = str(p_data.get('검사원_인원', '0')).strip()
-                manager = str(p_data.get('검사원_현장대리인', '0')).strip()
-                count = (int(inspector) if inspector.isdigit() else 0) + (int(manager) if manager.isdigit() else 0)
-            except Exception:
-                count = 0
-            return count if count > 0 else (1 if use_report_default else 0)
-
-        cumulative_time = 0
-        cumulative_ndt_methods = {}
-        for data in cumulative_data.values():
-            cumulative_time += 8
-            for result in data.get('ndt_results', []):
-                method = str(result.get("검사방법", "")).strip().upper()
-                if method:
-                    cumulative_ndt_methods[method] = cumulative_ndt_methods.get(method, 0) + 1
-
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "주간업무보고"
-
-        title_font = Font(name='맑은 고딕', size=16, bold=True)
-        head_font = Font(name='맑은 고딕', size=11, bold=True, color='FFFFFF')
-        norm_font = Font(name='맑은 고딕', size=10)
-        head_fill = PatternFill(start_color='4F81BD', end_color='4F81BD', fill_type='solid')
-        center_align = Alignment(horizontal='center', vertical='center')
-        thin_border = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
-
-        ws.merge_cells('A1:G1')
-        ws['A1'] = f"주간 업무보고서 ({s_date} ~ {e_date})"
-        ws['A1'].font = title_font
-        ws['A1'].alignment = center_align
-
-        ws.merge_cells('A2:G2')
-        ws['A2'] = f"공사명: {project_name}"
-        ws['A2'].font = Font(name='맑은 고딕', size=11, bold=True)
-        ws['A2'].alignment = center_align
-
-        headers = ['일자', '현장명', '작업내용', '투입인원', '작업시간', '검사실적', '비고']
-        for col_num, head in enumerate(headers, 1):
-            cell = ws.cell(row=3, column=col_num)
-            cell.value = head
-            cell.font = head_font
-            cell.fill = head_fill
-            cell.alignment = center_align
-            cell.border = thin_border
-
-        row_idx = 4
-        total_time = 0
-        total_ndt_methods = {}
-        center_align_wrap = Alignment(horizontal='center', vertical='center', wrap_text=True)
-
-        # Sort dates
-        sorted_dates = sorted(week_data.keys())
-
-        if not sorted_dates:
-            ws.cell(row=row_idx, column=1, value=f"{s_date} ~ {e_date}").alignment = center_align
-            ws.cell(row=row_idx, column=2, value="중앙지사 관내").alignment = center_align
-            ws.cell(row=row_idx, column=3, value="금주 신규 작업 없음").alignment = center_align
-            ws.cell(row=row_idx, column=4, value="-").alignment = center_align
-            ws.cell(row=row_idx, column=5, value="0 시간").alignment = center_align
-            ws.cell(row=row_idx, column=6, value="0 POINT").alignment = center_align
-            ws.cell(row=row_idx, column=7, value="누계 및 차주 계획 참조").alignment = center_align_wrap
-            for col_num in range(1, 8):
-                ws.cell(row=row_idx, column=col_num).border = thin_border
-                ws.cell(row=row_idx, column=col_num).font = norm_font
-            row_idx += 1
-
-        for date_val in sorted_dates:
-            data = week_data[date_val]
-
-            # NDT results
-            ndt_results = data.get('ndt_results', [])
-            daily_ndt_methods = {}
-            for r in ndt_results:
-                method = str(r.get("검사방법", "")).strip().upper()
-                if method:
-                    daily_ndt_methods[method] = daily_ndt_methods.get(method, 0) + 1
-                    total_ndt_methods[method] = total_ndt_methods.get(method, 0) + 1
-
-            daily_ndt_texts = [f"{m} {c} POINT" for m, c in daily_ndt_methods.items()]
-            ndt_text = "\n".join(daily_ndt_texts) if daily_ndt_texts else "0 POINT"
-
-            # 같은 날짜·현장에서 검사한 관경을 한 작업내용으로 묶어 표시한다.
-            pipe_sizes = {
-                str(r.get("관경", "")).strip()
-                for r in ndt_results
-                if str(r.get("관경", "")).strip()
-            }
-            sorted_pipe_sizes = sorted(
-                pipe_sizes,
-                key=lambda value: int(re.search(r'\d+', value).group())
-                if re.search(r'\d+', value) else 0,
-                reverse=True,
-            )
-            work_description = (
-                f"{', '.join(sorted_pipe_sizes)} 검사 진행"
-                if sorted_pipe_sizes else "검사 작업 진행"
-            )
-
-            # Personnel data
-            w_count = get_personnel_count(data, use_report_default=True)
-
-            total_time += 8
-
-            ws.cell(row=row_idx, column=1, value=str(date_val)).alignment = center_align
-            ws.cell(row=row_idx, column=2, value="중앙지사 관내").alignment = center_align
-            ws.cell(row=row_idx, column=3, value=work_description).alignment = center_align_wrap
-            ws.cell(row=row_idx, column=4, value=f"{w_count} 명").alignment = center_align
-            ws.cell(row=row_idx, column=5, value="8 시간").alignment = center_align
-            ws.cell(row=row_idx, column=6, value=ndt_text).alignment = center_align_wrap
-            ws.cell(row=row_idx, column=7, value="").alignment = center_align
-
-            for col_num in range(1, 8):
-                ws.cell(row=row_idx, column=col_num).border = thin_border
-                ws.cell(row=row_idx, column=col_num).font = norm_font
-
-            row_idx += 1
-
-        ws.column_dimensions['A'].width = 15
-        ws.column_dimensions['B'].width = 25
-        ws.column_dimensions['C'].width = 25
-        ws.column_dimensions['D'].width = 12
-        ws.column_dimensions['E'].width = 12
-        ws.column_dimensions['F'].width = 22
-        ws.column_dimensions['G'].width = 20
-
-        ws.merge_cells(f'A{row_idx}:C{row_idx}')
-        ws.cell(row=row_idx, column=1, value="주간 합계").alignment = center_align
-        ws.cell(row=row_idx, column=1).font = Font(name='맑은 고딕', size=11, bold=True)
-        for col_num in range(1, 4):
-            ws.cell(row=row_idx, column=col_num).border = thin_border
-
-        ws.cell(row=row_idx, column=4, value=f"-").alignment = center_align
-        ws.cell(row=row_idx, column=5, value=f"{total_time} 시간").alignment = center_align
-
-        total_ndt_texts = [f"{m} {c} POINT" for m, c in total_ndt_methods.items()]
-        total_ndt_text = "\n".join(total_ndt_texts) if total_ndt_texts else "0 POINT"
-        ws.cell(row=row_idx, column=6, value=total_ndt_text).alignment = center_align_wrap
-        ws.cell(row=row_idx, column=7, value="").alignment = center_align
-
-        for col_num in range(4, 8):
-            ws.cell(row=row_idx, column=col_num).border = thin_border
-            ws.cell(row=row_idx, column=col_num).font = Font(name='맑은 고딕', size=11, bold=True)
-
-        if not week_data:
-            row_idx += 2
-            cumulative_ndt_texts = [f"{m} {c} POINT" for m, c in sorted(cumulative_ndt_methods.items())]
-            cumulative_ndt_text = ", ".join(cumulative_ndt_texts) if cumulative_ndt_texts else "검사실적 없음"
-            ws.merge_cells(f'A{row_idx}:G{row_idx+2}')
-            cell = ws.cell(row=row_idx, column=1)
-            cell.value = (f"■ 작업 누계 (최초 작업일 ~ {e_date})\n"
-                          f"작업일보 {len(cumulative_data)}일 / 투입 {cumulative_time} 시간 / {cumulative_ndt_text}")
-            cell.font = Font(name='맑은 고딕', size=11)
-            cell.alignment = Alignment(horizontal='left', vertical='top', wrap_text=True)
-            for r in range(row_idx, row_idx+3):
-                for c in range(1, 8):
-                    ws.cell(row=r, column=c).border = thin_border
-
-        row_idx += 4 if not week_data else 2
-        ws.merge_cells(f'A{row_idx}:G{row_idx+2}')
-        cell = ws.cell(row=row_idx, column=1)
-        cell.value = f"■ 다음 주 작업 예정 및 의견\n{next_plan or '미입력'}"
-        cell.font = Font(name='맑은 고딕', size=11)
-        cell.alignment = Alignment(horizontal='left', vertical='top', wrap_text=True)
-
-        # Draw borders for the merged cell block
-        for r in range(row_idx, row_idx+3):
-            for c in range(1, 8):
-                ws.cell(row=r, column=c).border = thin_border
-
+        wb = build_weekly_workbook(week_data, cumulative_data, project_name, s_date, e_date, next_plan)
         out_name = f"주간업무보고_{s_date.replace('-','')}_{e_date.replace('-','')}.xlsx"
         out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), out_name)
 

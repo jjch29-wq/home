@@ -1,4 +1,6 @@
 import ast
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -12,6 +14,48 @@ from site_apps.central.src import sync_google_sheet as sync
 
 
 class SyncResultTests(unittest.TestCase):
+    def assert_origin_matches(self, path):
+        info = json.loads(path.with_suffix(".origin.json").read_text(encoding="utf-8"))
+        self.assertEqual(info["digest"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertTrue(info["pc"])
+        self.assertTrue(info["saved"])
+
+    def test_local_drive_sync_records_each_changed_workbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / name / "Material_Inventory.xlsx"
+                     for name in ("local", "drive")]
+            for index, path in enumerate(paths):
+                path.parent.mkdir()
+                row = dict(Date="2026-12-30", Site="A", User="worker", Usage=index + 1,
+                           EntryTime=f"2026-12-30 10:00:0{index}", 검사방법="MT",
+                           ClientRequestID=f"job-{index}")
+                pd.DataFrame([row]).to_excel(path, sheet_name="DailyUsage", index=False)
+            with patch.object(sync, "is_development", return_value=False), \
+                 patch.object(sync, "get_all_inventory_paths", return_value=paths):
+                result = sync.sync_local_and_drive_files()
+            self.assertEqual(result["added_count"], 2, result)
+            for path in paths:
+                self.assert_origin_matches(path)
+
+    def test_failed_inventory_replacement_keeps_previous_origin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stock.xlsx"
+            path.write_bytes(b"original")
+            origin = path.with_suffix(".origin.json")
+            origin.write_bytes(b"previous")
+            version = sync._inventory_version(path)
+            with patch.object(sync.os, "replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+                with sync._inventory_output(path, expected_version=version) as temp:
+                    temp.write_bytes(b"new")
+            self.assertEqual(path.read_bytes(), b"original")
+            self.assertEqual(origin.read_bytes(), b"previous")
+            with self.assertRaisesRegex(RuntimeError, "원본이 변경"):
+                with sync._inventory_output(path, expected_version=version) as temp:
+                    temp.write_bytes(b"new")
+                    path.write_bytes(b"another PC")
+            self.assertEqual(path.read_bytes(), b"another PC")
+            self.assertEqual(origin.read_bytes(), b"previous")
+
     def test_date_precision_does_not_block_following_pc_edits(self):
         cloud = [dict(Date="2026-12-29 00:00:00.000", EntryTime="2026-12-29 17:29:26",
                       ClientRequestID=kind, 업체명="A") for kind in ("REP", "ORI")]
@@ -114,6 +158,7 @@ class SyncResultTests(unittest.TestCase):
                 result = sync.two_way_reconcile_with_web_app(inventory, "https://mock.invalid")
                 self.assertEqual(result["status"], "success")
                 self.assertEqual(result["deleted_count"], 1)
+                self.assert_origin_matches(inventory)
             self.assertEqual(pd.read_excel(inventory)["ClientRequestID"].tolist(), ["second"])
 
     def test_identical_same_second_jobs_with_distinct_ids_survive_pull(self):
@@ -131,6 +176,7 @@ class SyncResultTests(unittest.TestCase):
                     result = sync.two_way_reconcile_with_web_app(inventory, "https://mock.invalid")
                     self.assertEqual(result["status"], "success")
                     self.assertEqual(result["added_count"], expected)
+                    self.assert_origin_matches(inventory)
             self.assertCountEqual(pd.read_excel(inventory)["ClientRequestID"], ["first", "second"])
 
     def test_pending_delete_targets_id_even_when_timestamp_is_shared(self):
@@ -283,9 +329,12 @@ class SyncResultTests(unittest.TestCase):
                      patch.object(sync,'save_sync_config'), \
                      patch.object(sync,'push_batch_to_web_app',return_value={'status':'success'}):
                     result=sync.two_way_reconcile_with_web_app(path,'https://mock.invalid')
-                    for _ in range(2):
-                        repeated=sync.two_way_reconcile_with_web_app(path,'https://mock.invalid')
-                        self.assertEqual(repeated['updated_count'],0)
+                    self.assert_origin_matches(path)
+                    with patch.object(sync, "save_origin") as record:
+                        for _ in range(2):
+                            repeated=sync.two_way_reconcile_with_web_app(path,'https://mock.invalid')
+                            self.assertEqual(repeated['updated_count'],0)
+                        record.assert_not_called()
                 self.assertEqual(result['updated_count'],1)
                 row=pd.read_excel(path).iloc[0]
                 for key in ('Usage','검사량','수량'):

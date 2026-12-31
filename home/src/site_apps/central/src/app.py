@@ -463,8 +463,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.style.configure(".", font=('Malgun Gothic', 11))
         self.style.configure("Treeview.Heading",
                              font=('Malgun Gothic', 10, 'bold'),
-                             background='#eef2f6',
-                             foreground='#263238',
+                             background='#E7EFF6',
+                             foreground='#203C55',
                              relief='raised',
                              padding=[6, 4])
         self.style.map("Treeview.Heading",
@@ -492,7 +492,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                                  borderwidth=1)
             self.style.map("TNotebook.Tab",
                            background=[("selected", "#ffffff"), ("active", "#f0f4f8")],
-                           foreground=[("selected", "#1565c0"), ("active", "#0d47a1")])
+                           foreground=[("selected", "#18568B"), ("active", "#0d47a1")])
 
             # 2. 그룹 상자 (LabelFrame) 제목 및 테두리 정돈
             self.style.configure("TLabelframe", background=self.theme_bg, bordercolor='#cfd8dc')
@@ -501,70 +501,27 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                                  foreground='#37474f',
                                  background=self.theme_bg)
 
-            # 3. 기본 버튼 공통 패딩
-            self.style.configure("TButton", font=('Malgun Gothic', 10), padding=[8, 3])
-
-            # 4. Primary 버튼 (산뜻한 소프트 스카이블루 - 작업 추가 등)
-            self.style.configure("Primary.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#e3f2fd',
-                                 foreground='#1565c0',
-                                 bordercolor='#90caf9',
-                                 padding=[12, 4])
-            self.style.map("Primary.TButton",
-                           background=[('active', '#bbdefb'), ('pressed', '#90caf9')],
-                           foreground=[('active', '#0d47a1')])
-
-            # 5. Action / Success 버튼 (산뜻한 에메랄드/그린 - 최종 저장용)
-            self.style.configure("Action.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#e8f5e9',
-                                 foreground='#2e7d32',
-                                 bordercolor='#a5d6a7',
-                                 padding=[14, 5])
-            self.style.map("Action.TButton",
-                           background=[('active', '#c8e6c9'), ('pressed', '#a5d6a7')],
-                           foreground=[('active', '#1b5e20')])
-
-            # 6. Warning 버튼 (따뜻한 피치/오렌지 - 자동산출, 비우기 등)
-            self.style.configure("Warning.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#fff3e0',
-                                 foreground='#e65100',
-                                 bordercolor='#ffcc80',
-                                 padding=[10, 4])
-            self.style.map("Warning.TButton",
-                           background=[('active', '#ffe0b2'), ('pressed', '#ffcc80')])
-
-            # 7. Info 버튼 (부드러운 라벤더/퍼플 - 수정, 조회 등)
-            self.style.configure("Info.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#ede7f6',
-                                 foreground='#4527a0',
-                                 bordercolor='#b39ddb',
-                                 padding=[10, 4])
-            self.style.map("Info.TButton",
-                           background=[('active', '#d1c4e9'), ('pressed', '#b39ddb')])
-
-            # 8. Danger 버튼 (부드러운 로즈/소프트레드 - 삭제용)
-            self.style.configure("Danger.TButton",
-                                 font=('Malgun Gothic', 10),
-                                 background='#ffebee',
-                                 foreground='#c62828',
-                                 bordercolor='#ef9a9a',
-                                 padding=[8, 3])
-            self.style.map("Danger.TButton",
-                           background=[('active', '#ffcdd2'), ('pressed', '#ef9a9a')])
-
-            # 9. Secondary 버튼 (단정한 슬레이트펄 - 보조 도구/안내용)
-            self.style.configure("Secondary.TButton",
-                                 font=('Malgun Gothic', 10),
-                                 background='#f5f7f8',
-                                 foreground='#37474f',
-                                 bordercolor='#cfd8dc',
-                                 padding=[8, 3])
-            self.style.map("Secondary.TButton",
-                           background=[('active', '#e4e7eb'), ('pressed', '#cfd8dc')])
+            # Use the same control height and state order across all business tabs.
+            self.style.configure("TButton", font=('Malgun Gothic', 10), padding=[8, 4])
+            palettes = {
+                # foreground, background, border, hover, pressed
+                "Primary":   ("#FFFFFF", "#18568B", "#154A77", "#134976", "#103B60"),
+                "Action":    ("#125744", "#E0F3ED", "#97C9BA", "#C9E9DF", "#B3DED1"),
+                "Info":      ("#164B75", "#E8F2FC", "#A6C6E3", "#D6E8F8", "#C4DDF4"),
+                "Warning":   ("#784000", "#FFF3DD", "#E4BD80", "#FFE8BE", "#F9D698"),
+                "Danger":    ("#972433", "#FFF1F2", "#E7B4BC", "#FFDFE3", "#FAC7CD"),
+                "Secondary": ("#33485C", "#F5F8FB", "#C3D0DC", "#E7EFF6", "#D6E3EF"),
+            }
+            for role, (ink, fill, border, hover, pressed) in palettes.items():
+                name = role + ".TButton"
+                weight = "normal" if role in ("Secondary", "Danger") else "bold"
+                self.style.configure(name, font=('Malgun Gothic', 10, weight),
+                                     background=fill, foreground=ink, bordercolor=border)
+                self.style.map(name, background=[("disabled", "#E9EEF3"), ("pressed", pressed),
+                                                 ("active", hover)],
+                               foreground=[("disabled", "#647484"), ("!disabled", ink)])
+            self.style.map("Treeview", background=[("selected", "#18568B")],
+                           foreground=[("selected", "#FFFFFF")])
         except Exception:
             pass
 
@@ -1229,7 +1186,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         path_row.pack(fill='x')
         ttk.Label(path_row, text="재고 경로").pack(side='left', padx=(0, 8))
         from site_apps.central.src.views.work_overview import open_overview
-        ttk.Button(path_row, text='업무 현황', style='Primary.TButton',
+        ttk.Button(path_row, text='업무 현황 · 월 마감', style='Primary.TButton',
                    command=lambda: open_overview(self)).pack(side='right', padx=(8, 0))
         ttk.Entry(path_row, textvariable=self._inventory_path_status, state='readonly').pack(side='left', fill='x', expand=True)
         ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
@@ -1327,9 +1284,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             self.notebook.select(self.tab_daily_usage)
         
         # Initial view update (Move here to ensure all tabs are ready before refresh)
-        self.refresh_inquiry_filters()
-        self.update_daily_usage_view()
-        
+        from site_apps.central.src.controllers.event_controller import refresh_daily_history_on_entry
+        refresh_daily_history_on_entry(self)
+
         # Bind tab events (Fixed order, disable drag reordering)
         self.notebook.bind("<<NotebookTabChanged>>", self.on_tab_changed)
         self.notebook.bind("<Button-3>", self.show_tab_context_menu)
@@ -2266,6 +2223,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         # Embed the NDT Calculator as a frame inside this tab
         self.ndt_calculator = NDTCalculatorTab(self.tab_ndt_billing, main_app=self)
         self.ndt_calculator.pack(fill='both', expand=True)
+        from site_apps.central.src.views.claim_balance import open_balance
+        ttk.Button(ctrl_frame, text='회차 비교 · 미청구 물량', style='Primary.TButton',
+                   command=lambda: open_balance(self.ndt_calculator)).pack(side='right', padx=6)
 
     def open_detached_ndt_billing_view(self):
         """기성 정산(NDT) 탭을 별도의 팝업창으로 엽니다."""
@@ -2284,7 +2244,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         
         self.detached_windows['ndt_billing'] = {'window': popup}
         
+        popup_bar = ttk.Frame(popup)
+        popup_bar.pack(fill='x', padx=8, pady=(6, 0))
         popup_calc = NDTCalculatorTab(popup, main_app=self)
+        from site_apps.central.src.views.claim_balance import open_balance
+        ttk.Button(
+            popup_bar,
+            text='회차 비교 · 미청구 물량',
+            style='Primary.TButton',
+            command=lambda: open_balance(popup_calc),
+        ).pack(side='right')
         popup_calc.pack(fill='both', expand=True, padx=5, pady=5)
 
     def setup_budget_tab(self):
@@ -3815,12 +3784,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # 1. Collect and Merge Site Info
             raw_sites = set()
             if not self.daily_usage_df.empty and 'Site' in self.daily_usage_df.columns:
-                raw_sites.update(self.daily_usage_df['Site'].dropna().astype(str).apply(self.normalize_site_name).tolist())
+                raw_sites.update(map(self.normalize_site_name, self.daily_usage_df['Site'].dropna().astype(str).unique()))
             if hasattr(self, 'sites'):
                 raw_sites.update(self.sites)
             # [NEW] budget_df에 저장된 현장명도 포함
+            budget_names = set()
             if hasattr(self, 'budget_df') and not self.budget_df.empty and 'Site' in self.budget_df.columns:
-                raw_sites.update(self.budget_df['Site'].dropna().astype(str).apply(self.normalize_site_name).tolist())
+                budget_names = set(map(self.normalize_site_name, self.budget_df['Site'].dropna().astype(str).unique()))
+                raw_sites.update(budget_names)
             unique_sites = sorted([s for s in raw_sites 
                                      if s and str(s).lower() != 'nan'
                                     and s not in getattr(self, 'hidden_sites', [])])  # [FIX] 숨긴 현장 제외
@@ -3837,12 +3808,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # [FIX] 공사실행예산서 상단 현장 콤보박스 → budget_df 현장만 표시
             # (삭제 후 목록에서 즉시 사라지게 하기 위해 daily_usage_df 현장은 제외)
             if hasattr(self, 'cb_budget_site'):
-                budget_sites = []
-                if hasattr(self, 'budget_df') and not self.budget_df.empty and 'Site' in self.budget_df.columns:
-                    budget_sites = sorted([
-                        s for s in self.budget_df['Site'].dropna().astype(str).apply(self.normalize_site_name).unique()
-                        if s and str(s).lower() != 'nan'
-                    ])
+                budget_sites = sorted(s for s in budget_names if s and str(s).lower() != 'nan')
                 self.budget_sites[:] = budget_sites  # [FIX] 자동완성 목록 동기화
                 current_val = self.cb_budget_site.get()
                 self.cb_budget_site['values'] = budget_sites
@@ -3853,6 +3819,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
             # 2. Collect Material Info (History Only)
             raw_materials = set()
+            unique_mat_ids = ()
             if not self.daily_usage_df.empty and 'MaterialID' in self.daily_usage_df.columns:
                 unique_mat_ids = self.daily_usage_df['MaterialID'].dropna().unique()
                 for mat_id in unique_mat_ids:
@@ -3871,13 +3838,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 if isinstance(self.cb_daily_material, ttk.Combobox):
                     self.cb_daily_material['values'] = unique_materials
             
-            if hasattr(self, 'cb_daily_filter_site'):
-                self.cb_daily_filter_site['values'] = ['전체'] + unique_sites
             if hasattr(self, 'cb_filter_material_monthly'):
                 monthly_mat_names = set()
                 equip_tokens = ('SCANNER', '스캐너', 'YOKE', '장비', 'CRAWLER', 'PAUT')
                 if not self.daily_usage_df.empty and 'MaterialID' in self.daily_usage_df.columns:
-                    for mat_id in self.daily_usage_df['MaterialID'].dropna().unique():
+                    for mat_id in unique_mat_ids:
                         m_only = self.get_material_name_only(mat_id)
                         if m_only and not m_only.startswith('(미등록)') and not any(tok in m_only.upper() for tok in equip_tokens):
                             monthly_mat_names.add(m_only)
@@ -3928,7 +3893,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # 5. Vehicle dropdown
             raw_vehicles = set()
             if not self.daily_usage_df.empty and '차량번호' in self.daily_usage_df.columns:
-                v_list = self.daily_usage_df['차량번호'].dropna().astype(str).str.strip().tolist()
+                v_list = self.daily_usage_df['차량번호'].dropna().astype(str).str.strip().unique()
                 for v in v_list:
                     cleaned = self.clean_nan(v)
                     if cleaned: raw_vehicles.add(cleaned)
@@ -3958,9 +3923,6 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             if hasattr(self, 'cb_daily_filter_company'):
                 self.cb_daily_filter_company['values'] = ['전체'] + unique_companies
                 if not self.cb_daily_filter_company.get(): self.cb_daily_filter_company.set('전체')
-            if hasattr(self, 'cb_daily_filter_vehicle'):
-                self.cb_daily_filter_vehicle['values'] = ['전체'] + unique_vehicles
-                if not self.cb_daily_filter_vehicle.get(): self.cb_daily_filter_vehicle.set('전체')
         except Exception as e:
             print(f"ERROR in refresh_inquiry_filters: {e}")
         if hasattr(self, 'cb_sales_filter_site'):
@@ -3992,7 +3954,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 if combo is not None and hasattr(combo, 'set'):
                     combo.set('전체')
             
-            # 3. Refresh View
+            # Restore the full site list after a company-specific search.
+            self.refresh_inquiry_filters()
             self.update_daily_usage_view()
             
         except Exception as e:

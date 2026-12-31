@@ -14,6 +14,87 @@ from site_apps.central.src.services.monthly_report_manager import MonthlyReportM
 
 
 class ReportPaddingTest(unittest.TestCase):
+    def test_monthly_paut_retest_uses_inspection_type_then_legacy_markers(self):
+        classify = MonthlyReportManager._is_paut_retest
+        for row, expected in [
+            ({'Joint No.': 'R26', '결과': '불합격'}, False),
+            ({'Joint No.': 'R26R', '결과': '합격'}, True),
+            ({'Joint No.': ' r26r2 '}, True),
+            ({'Joint No.': 'R26', '검사구분': 'REP'}, True),
+            ({'Joint No.': 'R26R', '검사구분': 'ORI'}, False),
+            ({'Joint No.': 'S01', '근무구분': '재검'}, True),
+            ({'Joint No.': 'S01', '규격': '재검'}, True),
+        ]:
+            with self.subTest(row=row):
+                self.assertEqual(classify(row), expected)
+
+    def test_excel_2013_fits_full_page_on_pixel_grid(self):
+        sheet = openpyxl.Workbook().active
+        sheet.page_margins.top = sheet.page_margins.bottom = 0.35
+        for start in (1, 51):
+            sheet.cell(start, 6, '3.0 비파괴검사현황')
+            sheet.row_dimensions[start].height = 20
+            sheet.row_dimensions[start+1].height = 190.15
+            for row in range(start + 2, start + 50):
+                sheet.cell(row, 3, row)
+                sheet.row_dimensions[row].height = 16.5
+            sheet.row_breaks.append(Break(id=start + 49))
+        manager = MonthlyReportManager('unused.xlsx')
+        with patch.object(manager, '_uses_excel_2013', return_value=True):
+            manager._align_ndt_bottoms(sheet, 1005)
+        height = sum(sheet.row_dimensions[r].height // 0.75 * 0.75 for r in range(1, 51))
+        gap = 297 - (0.35 + (height + 2) * (13.56 / 16.5) / 72) * 25.4
+        self.assertAlmostEqual(gap, 15, delta=0.15)
+        self.assertEqual(sum(sheet.row_dimensions[r].height // 0.75 * 0.75
+                             for r in range(51, 101)), height)
+        sheet.row_dimensions[52].height = 15
+        for r in range(53, 101):
+            sheet.row_dimensions[r].height = 16.5
+        with patch.object(manager, '_uses_excel_2013', return_value=True):
+            manager._align_ndt_bottoms(sheet, 1005)
+        self.assertEqual(sheet.row_dimensions[53].height, 16.5)
+        self.assertEqual(sheet.page_margins.bottom, 0.35)
+
+    @patch.object(MonthlyReportManager, '_uses_excel_2013', return_value=False)
+    def test_ndt_alignment_reclaims_only_trailing_blank_spacers_on_full_pages(self, _version):
+        sheet = openpyxl.Workbook().active
+        for start in (1, 67):
+            sheet.cell(start, 6, '3.0 비파괴검사현황')
+            sheet.row_dimensions[start].height = 20
+            for row in range(start + 1, start + 59):
+                sheet.cell(row, 3, row)
+                sheet.row_dimensions[row].height = 16.5
+            sheet.cell(start + 59, 2, 'TOTAL')
+            sheet.row_dimensions[start + 59].height = 16.5
+            for row in range(start + 60, start + 66):
+                sheet.row_dimensions[row].height = 2
+            sheet.row_breaks.append(Break(id=start + 65))
+        MonthlyReportManager('unused.xlsx')._align_ndt_bottoms(sheet, 1005)
+        self.assertTrue(all(sheet.row_dimensions[r].hidden for r in range(61, 67)))
+        self.assertFalse(sheet.row_dimensions[60].hidden)
+        self.assertEqual(sheet.row_dimensions[60].height, 16.5)
+        self.assertAlmostEqual(sum(sheet.row_dimensions[r].height for r in range(1, 61)),
+                               1001.1, delta=0.375)
+        self.assertFalse(sheet.row_dimensions[132].hidden)
+        self.assertEqual(sheet.row_dimensions[68].height, 16.5)
+        self.assertEqual([b.id for b in sheet.row_breaks.brk], [66, 132])
+
+    def test_ndt_capacity_respects_a4_fit_and_preserves_margins(self):
+        manager = MonthlyReportManager('unused.xlsx')
+        sheet = openpyxl.Workbook().active
+        sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+        sheet.page_setup.orientation = 'portrait'
+        sheet.page_setup.fitToWidth = 1
+        sheet.print_area = 'B1:W983'
+        sheet.page_margins.top = sheet.page_margins.bottom = 0.35
+        with patch.object(manager, '_paut_print_scale', return_value=88.47):
+            self.assertEqual(manager._ndt_page_capacity(sheet), 1005)
+            self.assertEqual(sheet.page_margins.bottom, 0.35)
+            sheet.page_margins.bottom = 1.0
+            self.assertLess(manager._ndt_page_capacity(sheet), 1005)
+            sheet.print_area = 'B1:T983'
+            self.assertEqual(manager._ndt_page_capacity(sheet), manager.NDT_PAGE_HEIGHT)
+
     def test_ndt_bottom_alignment_skips_last_sheet_page_and_headers(self):
         sheet = openpyxl.Workbook().active
         for start in (1, 57, 113):
@@ -680,6 +761,141 @@ class ReportPaddingTest(unittest.TestCase):
         ))
         self.assertEqual(sheet.cell(320, 6).border.top.style, 'medium')
 
+    def test_export_photo_frame_ends_inside_caption(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        from PIL import Image
+        from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
+        book = openpyxl.Workbook()
+        sheet = book.active
+        for row in range(13, 29):
+            sheet.row_dimensions[row].height = 14.04
+        sheet.row_dimensions[29].height = 30
+        buf = BytesIO()
+        Image.new('RGB', (8, 8)).save(buf, 'PNG')
+        photo = openpyxl.drawing.image.Image(buf)
+        photo.anchor = TwoCellAnchor(_from=AnchorMarker(col=2, row=12),
+                                     to=AnchorMarker(col=10, row=28))
+        sheet.add_image(photo)
+        manager = MonthlyReportManager('unused.xlsx')
+        manager._balance_photo_grid(sheet)
+        source, result = BytesIO(), BytesIO()
+        book.save(source)
+        manager._write_photo_frames(source, result, {(2, 12)})
+        with ZipFile(result) as archive:
+            root = ET.fromstring(archive.read('xl/drawings/drawing1.xml'))
+        frames = [a for a in root if a.find('{*}sp') is not None]
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0].findtext('{*}to/{*}row'), '28')
+        self.assertEqual(frames[1].findtext('{*}to/{*}row'), '28')
+        self.assertTrue(0 < int(frames[1].findtext('{*}to/{*}rowOff')) < 30 * 12700)
+
+    def test_photo_grid_spacing_keeps_captions_and_partial_page_tail(self):
+        from types import SimpleNamespace
+        from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
+        sheet = openpyxl.Workbook().active
+        for top in (13, 34):
+            for row in range(top, top + 16):
+                sheet.row_dimensions[row].height = 14.04
+            sheet.row_dimensions[top + 16].height = 30
+            for start, end in ((2, 10), (11, 20)):
+                sheet.add_image(SimpleNamespace(anchor=TwoCellAnchor(
+                    _from=AnchorMarker(col=start, row=top - 1),
+                    to=AnchorMarker(col=end, row=top + 15))))
+        MonthlyReportManager._balance_photo_grid(sheet)
+        self.assertEqual(sheet.row_dimensions[30].height, 22.5)
+        self.assertIsNone(sheet.row_dimensions[51].height)
+        for top in (13, 34):
+            self.assertEqual(sum(sheet.row_dimensions[r].height
+                                 for r in range(top, top + 16)), 234)
+            self.assertEqual(sheet.row_dimensions[top + 16].height, 30)
+        left, right = [im.anchor for im in sheet._images[:2]]
+        self.assertEqual(left.to.colOff - left._from.colOff + 15 * 9525,
+                         right.to.colOff - right._from.colOff)
+        for col in (3, 12):
+            self.assertEqual(sheet.cell(29, col).font.sz, 10)
+
+    def test_photo_expansion_preserves_cumulative_sec16_details_and_headers(self):
+        sheet = openpyxl.Workbook().active
+        for row in range(645, 667):
+            sheet.cell(row, 4, 'Sec.16-2')
+        sheet.cell(687, 6, '3.0 비파괴검사현황')
+        sheet.cell(692, 2, 'PAUT (Sec.16)')
+        for row, title in ((900, '7.0 사진대지'), (954, '6.0 사진대지')):
+            sheet.cell(row, 6, title)
+            sheet.cell(row + 5, 2, '1.1 위상배열초음파탐상검사(SEC.16)')
+        sheet.cell(1001, 2, 'end')
+        starts = MonthlyReportManager('unused.xlsx')._expand_photo_templates(sheet)
+        self.assertEqual(starts, [896, 971])
+        self.assertEqual(sheet.cell(687, 6).value, '3.0 비파괴검사현황')
+        self.assertEqual(sheet.cell(975, 6).value, '6.0 사진대지')
+        self.assertEqual(sheet.cell(1043, 2).value, 'end')
+
+    def test_quantity_table_keeps_prior_month_out_of_cumulative_month_work(self):
+        manager = MonthlyReportManager('unused.xlsx')
+        history = {
+            '2026-08-07': {'qty_data': {'MT': {'금일작업': 10, '총누계': 10}}},
+            '2026-11-25': {'qty_data': {
+                'MT': {'금일작업': 48.7382, '총누계': 58.7382},
+                'RT': {'금일작업': 287, '총누계': 287}}},
+            '2026-12-15': {'qty_data': {
+                'MT': {'전일누계': 58.7382, '금일작업': 50, '총누계': 108.7382}}},
+            '2026-12-30': {'qty_data': {
+                'MT': {'전일누계': 108.7382, '금일작업': 5.1472, '총누계': 113.8854}}},
+        }
+        dates = sorted(history)
+        summary = manager._monthly_quantities(history, dates, '2026-12')
+        self.assertEqual(summary['MT']['전월누계'], 58.7382)
+        self.assertAlmostEqual(summary['MT']['금월작업'], 55.1472)
+        self.assertEqual(summary['MT']['총누계'], 113.8854)
+        self.assertEqual(summary['RT']['전월누계'], 287)
+        self.assertEqual(summary['RT']['금월작업'], 0)
+        empty = manager._monthly_quantities(history, dates, '2027-01')
+        self.assertEqual(empty['MT']['전월누계'], 113.8854)
+        self.assertEqual(empty['MT']['금월작업'], 0)
+
+    def test_row_moves_keep_intact_merges_and_resize_only_crossings(self):
+        from openpyxl.styles import Border, Side
+        from unittest.mock import patch
+        manager = MonthlyReportManager('unused.xlsx')
+        sheet = openpyxl.Workbook().active
+        sheet['G10'] = '검사 합계'
+        sheet['G10'].border = Border(right=Side(style='thin'))
+        for area in ('B1:C2', 'D4:F7', 'G10:H10'):
+            sheet.merge_cells(area)
+        with patch.object(sheet, 'merge_cells', wraps=sheet.merge_cells) as merge:
+            manager._insert_rows_safely(sheet, 6, 3)
+            self.assertEqual(merge.call_count, 1)
+            self.assertEqual(sheet['G13'].value, '검사 합계')
+            self.assertEqual(sheet['H13'].border.right.style, 'thin')
+            self.assertIn('D4:F10', sheet.merged_cells)
+            manager._delete_rows_safely(sheet, 6, 3)
+            self.assertEqual(merge.call_count, 2)
+        self.assertEqual({str(m) for m in sheet.merged_cells.ranges}, {'B1:C2', 'D4:F7', 'G10:H10'})
+        sheet.unmerge_cells('G10:H10')
+        self.assertEqual(sheet['G10'].value, '검사 합계')
+        manager._delete_rows_safely(sheet, 3, 3)
+        self.assertIn('D3:F4', sheet.merged_cells)
+        sheet['D3'] = '새 기준'
+        self.assertEqual(sheet['D3'].value, '새 기준')
+
+    def test_ndt_summary_and_detail_order(self):
+        groups = [
+            ('A', 'Sec.2', 'L2', '', '', '야간'),
+            ('A', 'Sec.2', 'L10', '', '', '주간'),
+            ('A', 'Sec.2-2', 'L1', '', '', '주간'),
+            ('A', 'Sec.2-10', 'L1', '', '', '주간'),
+            ('A', 'Sec.08', 'L1', '', '', '주간'),
+            ('A', 'Sec.10', 'L1', '', '', '주간'),
+            ('B', 'Sec.01', 'L1', '', '', '주간'),
+        ]
+        order = MonthlyReportManager._ndt_order
+        self.assertEqual(sorted(reversed(groups), key=order), groups)
+        details = [(group, joint) for group in groups
+                   for joint in ('S2', 'S10', 'R2', 'R10')]
+        self.assertEqual(sorted(reversed(details), key=lambda row: order(*row)), details)
+
     def test_monthly_paut_subtotal_includes_250a_night_shift(self):
         source = Path(
             'home/src/site_apps/central/src/services/monthly_report_manager.py'
@@ -986,6 +1202,73 @@ class ReportPaddingTest(unittest.TestCase):
         self.assertEqual(sheet.cell(22, 2).value, '검사 데이터')
         self.assertIn('B26:C26', {str(m) for m in sheet.merged_cells.ranges})
 
+    def test_cumulative_training_keeps_december_out_of_section_six(self):
+        import tempfile
+        manager = MonthlyReportManager('unused.xlsx')
+        ws = openpyxl.Workbook().active
+        ws['B1'] = '2.0 안전관리 교육 실시 현황'
+        for col, name in zip('BDHPRT', ('일자', '구분', '내용', '시간', '강사', '장소')):
+            ws[col+'3'] = name
+        for row in (3, 5, 7, 9):
+            for left, right in ((2, 3), (4, 7), (8, 15), (16, 17), (18, 19), (20, 23)):
+                ws.merge_cells(start_row=row, end_row=row+1, start_column=left, end_column=right)
+        ws.merge_cells('F13:O16')
+        ws['F13'] = '문서 머리글'
+        ws.row_breaks.append(Break(id=12))
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                manager, '_resolve_safety_training_dir', return_value=folder):
+            for month in range(8, 13):
+                book = openpyxl.Workbook()
+                book.active.title = '교육현황'
+                book.active.append(['일자'])
+                book.active.append([f'2026-{month:02}-04', 'MT', '안전교육', '1시간', '현장소장'])
+                book.save(Path(folder) / f'지역난방_안전관리교육_2026{month:02}.xlsx')
+            manager._populate_safety_training_log(ws, '2026-12', {}, report_scope='cumulative')
+        self.assertEqual(ws['B13'].value, '2026-12-04')
+        self.assertEqual(ws['H13'].value, '안전교육')
+        self.assertEqual(ws['F17'].value, '문서 머리글')
+        self.assertIn('F17:O20', ws.merged_cells)
+        self.assertEqual(ws.row_breaks.brk[0].id, 16)
+
+    def test_training_continuations_keep_section_and_merged_headings(self):
+        import tempfile
+        manager = MonthlyReportManager('unused.xlsx')
+        ws = openpyxl.Workbook().active
+        ws.merge_cells('F1:O4')
+        ws['F1'] = '=F41'
+        ws['P1'] = '=P41'
+        ws.merge_cells('F5:O6')
+        ws['F5'] = '5.0 안전관리활동 및 교육현황'
+        ws['B38'] = '2.0 안전관리 교육 실시 현황'
+        for col, name in zip('BDHPRT', ('일자', '구분', '내용', '시간', '강사', '장소')):
+            ws[col+'40'] = name
+        for row in (40, 42, 44, 46):
+            for left, right in ((2, 3), (4, 7), (8, 15), (16, 17), (18, 19), (20, 23)):
+                ws.merge_cells(start_row=row, end_row=row+1, start_column=left, end_column=right)
+        ws['F50'] = '다음 장'
+        ws.row_breaks.append(Break(id=49))
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                manager, '_resolve_safety_training_dir', return_value=folder):
+            book = openpyxl.Workbook()
+            book.active.title = '교육현황'
+            book.active.append(['일자'])
+            for i in range(1, 21):
+                book.active.append([f'2026-12-{i:02}', 'MT', f'교육{i}', '1시간', '강사'])
+            book.save(Path(folder) / '지역난방_안전관리교육_202612.xlsx')
+            manager._populate_safety_training_log(ws, '2026-12', {})
+        manager._fix_report_section_header_labels(ws)
+        self.assertEqual([c.value for c in ws['H'] if str(c.value).startswith('교육')],
+                         [f'교육{i}' for i in range(1, 21)])
+        starts = [c.row for c in ws['F'] if c.value == '=F41']
+        self.assertEqual(len(starts), 3)
+        for number, start in enumerate(starts, 1):
+            self.assertIn(f'F{start}:O{start+3}', ws.merged_cells)
+            self.assertIn(f'{number}of3', ws.cell(start+4, 16).value.replace(' ', ''))
+            if number > 1:
+                self.assertIn(f'H{start+9}:O{start+10}', ws.merged_cells)
+                self.assertIn('(계속)', ws.cell(start+7, 2).value)
+        self.assertEqual(ws.cell(max(b.id for b in ws.row_breaks.brk)+1, 6).value, '다음 장')
+
     def test_safety_training_folder_follows_history_data_drive(self):
         manager = MonthlyReportManager('unused.xlsx')
         manager._history_path = (
@@ -1086,7 +1369,12 @@ class ReportPaddingTest(unittest.TestCase):
         manager.table_markers = {'next': 61}
         manager._insert_rows_safely(sheet, 6, 4)
         manager.table_markers['next'] += 4
-        consumed = manager._consume_detail_page_whitespace(sheet, 14, 66)
+        sheet.merge_cells('F65:J65')
+        with patch.object(manager, '_delete_rows_safely',
+                          wraps=manager._delete_rows_safely) as delete:
+            consumed = manager._consume_detail_page_whitespace(sheet, 14, 66)
+        delete.assert_called_once_with(sheet, 61, 4)
+        self.assertIn('F61:J61', sheet.merged_cells)
         self.assertEqual(consumed, 66)
         self.assertEqual(sheet.cell(14, 2).value, 'TOTAL')
         self.assertEqual(sheet.cell(61, 6).value, 'NEXT HEADER')
@@ -1227,7 +1515,7 @@ class ReportPaddingTest(unittest.TestCase):
             history = {
                 '2026-10-19': {
                     'qty_data': {
-                        'PAUT_300A이상-야간': {'예상량': '624', '전일누계': '0', '금일작업': '8.9369', '총누계': '8.9369', '공정률': '1.4', '불량': '', '불량률': ''},
+                        'PAUT_300A이상-야간': {'예상량': '624', '전일누계': '1.5000', '금일작업': '7.4369', '총누계': '8.9369', '공정률': '1.4', '불량': '', '불량률': ''},
                         'PAUT_250A': {'예상량': '4', '전일누계': '0', '금일작업': '0', '총누계': '0', '공정률': '', '불량': '', '불량률': ''},
                         'PAUT_250A-야간': {'예상량': '1', '전일누계': '0', '금일작업': '3.3604', '총누계': '3.3604', '공정률': '336.0', '불량': '', '불량률': ''},
                         'PAUT_100A이하': {'예상량': '1', '전일누계': '0', '금일작업': '2.1546', '총누계': '2.1546', '공정률': '215.5', '불량': '', '불량률': ''},
@@ -1265,14 +1553,18 @@ class ReportPaddingTest(unittest.TestCase):
                 return orig_populate_photos(ws_arg, [], *a, **kw)
             with patch.object(manager, '_populate_safety_training_log'), patch.object(manager, '_populate_process_photo_pages', side_effect=spy_populate_photos):
                 manager.generate_report(str(history_path), '2026-10', str(output_path), doc_num='03', progress=stages.append)
-            self.assertEqual(stages, ['작업일보 집계 중…', '엑셀 작성 중…', '파일 저장 중…'])
+            self.assertEqual(stages, [
+                '작업일보 집계 중…', '엑셀 작성 중…', '표와 페이지 여백 정리 중…',
+                '비파괴검사 내역 페이지 나누는 중…', '공정사진 배치 중…',
+                '인쇄 영역과 페이지 번호 정리 중…', '파일 저장 중…',
+            ])
             self.assertEqual(len(captured_photos), 1)
             self.assertEqual(captured_photos[0]['section'], 'Sec.15-3')
             self.assertEqual(captured_photos[0]['location'], 'Sec.15-3')
             self.assertEqual(captured_photos[0]['line_no'], 'L1')
             from site_apps.central.src.services.inspection_review import read_monthly_file
             actual = read_monthly_file(output_path)
-            self.assertAlmostEqual(actual['PAUT'], 8.9369 + 6.7208 + 15.1218 + 2.1546)
+            self.assertAlmostEqual(actual['PAUT'], 7.4369 + 6.7208 + 15.1218 + 2.1546)
             self.assertEqual(actual['RT'], 239)
             ws = openpyxl.load_workbook(output_path).active
             rows_by_spec = {}
@@ -1282,6 +1574,14 @@ class ReportPaddingTest(unittest.TestCase):
                     rows_by_spec[spec] = r
             self.assertIn('250A-야간', rows_by_spec)
             self.assertIn('100A이하', rows_by_spec)
+            paut_sub = rows_by_spec['100A이하-야간'] + 1
+            self.assertEqual(ws.cell(paut_sub, 9).value, 1.5)
+            self.assertAlmostEqual(ws.cell(paut_sub, 13).value, 1.5 + actual['PAUT'])
+            for row in range(rows_by_spec['300A이상'], paut_sub + 10):
+                self.assertEqual(ws.cell(row, 7).number_format, '0')
+            for col in (9, 11, 13, 17):
+                self.assertEqual(ws.cell(paut_sub, col).number_format, '0.0000')
+                self.assertEqual(ws.cell(rows_by_spec['150A~100A-야간'], col).number_format, '0')
             self.assertAlmostEqual(float(ws.cell(rows_by_spec['250A-야간'], 11).value), 15.1218)
             self.assertAlmostEqual(float(ws.cell(rows_by_spec['100A이하'], 11).value), 2.1546)
             self.assertEqual(ws.cell(rows_by_spec['150A~100A-야간'], 17).value, 2)
