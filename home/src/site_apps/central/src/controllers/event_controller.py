@@ -529,6 +529,9 @@ def on_tab_changed_impl(self, event=None):
 
 def on_closing_impl(self):
     """Handle window closing event"""
+    if getattr(self, 'batch_export_active', False):
+        messagebox.showinfo('보고서 일괄 출력', '일괄 출력이 끝난 뒤 앱을 종료해 주세요.', parent=self.root)
+        return
     work_log = getattr(self, "tab_daily_work_log", None)
     stage = getattr(work_log, "monthly_report_active_stage", None)
     if stage:

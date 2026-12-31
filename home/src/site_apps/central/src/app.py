@@ -1186,7 +1186,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         path_row.pack(fill='x')
         ttk.Label(path_row, text="재고 경로").pack(side='left', padx=(0, 8))
         from site_apps.central.src.views.work_overview import open_overview
-        ttk.Button(path_row, text='업무 현황', style='Primary.TButton',
+        ttk.Button(path_row, text='업무 현황 · 월 마감', style='Primary.TButton',
                    command=lambda: open_overview(self)).pack(side='right', padx=(8, 0))
         ttk.Entry(path_row, textvariable=self._inventory_path_status, state='readonly').pack(side='left', fill='x', expand=True)
         ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
@@ -2223,6 +2223,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         # Embed the NDT Calculator as a frame inside this tab
         self.ndt_calculator = NDTCalculatorTab(self.tab_ndt_billing, main_app=self)
         self.ndt_calculator.pack(fill='both', expand=True)
+        from site_apps.central.src.views.claim_balance import open_balance
+        ttk.Button(ctrl_frame, text='회차 비교 · 미청구 물량', style='Primary.TButton',
+                   command=lambda: open_balance(self.ndt_calculator)).pack(side='right', padx=6)
 
     def open_detached_ndt_billing_view(self):
         """기성 정산(NDT) 탭을 별도의 팝업창으로 엽니다."""
@@ -2241,7 +2244,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         
         self.detached_windows['ndt_billing'] = {'window': popup}
         
+        popup_bar = ttk.Frame(popup)
+        popup_bar.pack(fill='x', padx=8, pady=(6, 0))
         popup_calc = NDTCalculatorTab(popup, main_app=self)
+        from site_apps.central.src.views.claim_balance import open_balance
+        ttk.Button(
+            popup_bar,
+            text='회차 비교 · 미청구 물량',
+            style='Primary.TButton',
+            command=lambda: open_balance(popup_calc),
+        ).pack(side='right')
         popup_calc.pack(fill='both', expand=True, padx=5, pady=5)
 
     def setup_budget_tab(self):

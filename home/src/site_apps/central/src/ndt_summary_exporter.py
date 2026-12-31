@@ -59,8 +59,16 @@ class NDTSummaryExporter:
             ws = wb.create_sheet(title=method)
             self._write_sheet(ws, method, rows)
             
+        for sheet in wb.worksheets:
+            sheet.page_setup.orientation = sheet.ORIENTATION_LANDSCAPE
+            sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
+            sheet.sheet_properties.pageSetUpPr.fitToPage = True
+            sheet.page_setup.fitToWidth = 1
+            sheet.page_setup.fitToHeight = 0
+            sheet.print_title_rows = '1:2'
+            sheet.print_options.horizontalCentered = True
         wb.save(output_path)
-        
+
     def _write_summary_sheet(self, ws, grouped_data):
         headers = ['업체', '구간(Sec.No)', '라인번호', '관경', '검사방법', '검사 횟수(Joint 카운트)', '물량 누계']
         col_widths = {'A': 15, 'B': 15, 'C': 38, 'D': 12, 'E': 12, 'F': 22, 'G': 25}

@@ -1,4 +1,5 @@
-﻿"""Write complete outputs before replacing the file chosen by the user."""
+"""Write complete outputs before replacing the file chosen by the user."""
+from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
@@ -23,19 +24,23 @@ def error_detail(error, stage, path):
     return f'{stage} 단계에서 중단되었습니다.\n{hint}\n\n저장 위치  {path}\n오류 내용  {error}'
 
 
+def _convert_pdf_powershell(source, output):
+    helper = Path(__file__).resolve().parents[1] / 'export_pdf_helper.ps1'
+    result = subprocess.run(
+        ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+         '-File', str(helper), '-xlsxPath', str(source), '-pdfPath', str(output)],
+        capture_output=True, encoding='utf-8', errors='replace',
+        creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode:
+        raise RuntimeError(result.stderr or result.stdout or 'Excel PDF 변환에 실패했습니다.')
+
+
 def convert_pdf(source, output):
     try:
         import pythoncom
         import win32com.client
     except ImportError:
-        helper = Path(__file__).resolve().parents[1] / 'export_pdf_helper.ps1'
-        result = subprocess.run(
-            ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-             '-File', str(helper), '-xlsxPath', str(source), '-pdfPath', str(output)],
-            capture_output=True, encoding='utf-8', errors='replace',
-            creationflags=subprocess.CREATE_NO_WINDOW)
-        if result.returncode:
-            raise RuntimeError(result.stderr or result.stdout or 'Excel PDF 변환에 실패했습니다.')
+        _convert_pdf_powershell(source, output)
         return
 
     pythoncom.CoInitialize()
@@ -54,6 +59,52 @@ def convert_pdf(source, output):
             excel.Quit()
             del excel
     finally:
+        pythoncom.CoUninitialize()
+
+
+@contextmanager
+def pdf_session():
+    """Reuse one background Excel COM instance across a batch of PDF conversions."""
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        yield _convert_pdf_powershell
+        return
+
+    pythoncom.CoInitialize()
+    excel = None
+
+    def close_excel():
+        nonlocal excel
+        if excel is not None:
+            try:
+                excel.Quit()
+            except Exception:
+                pass
+            excel = None
+
+    def convert(source, output):
+        nonlocal excel
+        if excel is None:
+            excel = win32com.client.DispatchEx('Excel.Application')
+            excel.Visible = False
+            excel.DisplayAlerts = False
+        try:
+            book = excel.Workbooks.Open(str(source), UpdateLinks=0, ReadOnly=True)
+            try:
+                book.ExportAsFixedFormat(0, str(output))
+            finally:
+                book.Close(False)
+                del book
+        except Exception:
+            close_excel()
+            raise
+
+    try:
+        yield convert
+    finally:
+        close_excel()
         pythoncom.CoUninitialize()
 
 

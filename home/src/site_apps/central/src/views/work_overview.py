@@ -22,7 +22,7 @@ def open_overview(app):
         old.lift()
         return old
     win = app._work_overview = tk.Toplevel(app.root)
-    win.title('중앙지사 · 업무 현황')
+    win.title('중앙지사 · 업무 현황 및 월 마감 점검')
     win.transient(app.root)
     win.geometry(f'{min(1050, win.winfo_screenwidth()-50)}x{min(640, win.winfo_screenheight()-90)}')
     win.minsize(760, 480)
@@ -37,6 +37,12 @@ def open_overview(app):
     entry.pack(side='left', padx=6)
     status = tk.StringVar(win)
     ttk.Label(bar, textvariable=status, foreground='#164E74').pack(side='right')
+    close_bar = ttk.Frame(body)
+    close_bar.pack(fill='x', pady=(8, 0))
+    close_status = tk.StringVar(win)
+    ttk.Label(close_bar, textvariable=close_status, font=('맑은 고딕', 10, 'bold'),
+              foreground='#203C55').pack(side='left')
+    closing_only = tk.BooleanVar(win)
     summary = ttk.Frame(body)
     summary.pack(fill='x', pady=(12, 6))
     counts = []
@@ -55,7 +61,8 @@ def open_overview(app):
     tools = ttk.Frame(body)
     tools.pack(fill='x', pady=(0, 8))
     only_attention = tk.BooleanVar(win)
-    ttk.Label(tools, text='일보·실적·손익은 조회 월, 재고는 현재, 입출고는 전체 이력 기준입니다.',
+    scope_note = tk.StringVar(win)
+    ttk.Label(tools, textvariable=scope_note,
               font=('맑은 고딕', 9), foreground='#42576A').pack(side='left')
     bottom = ttk.Frame(body)
     bottom.pack(side='bottom', fill='x', pady=(12, 0))
@@ -84,7 +91,7 @@ def open_overview(app):
     sections = {}
     loaded = ''
     labels = {'inspection': '검사 실적 검증', 'report': '월간보고서 생성', 'log': '작업/감독일보',
-              'pnl': '손익·예산 분석', 'stock': '입출고·재고 검증', 'billing': '기성 정산'}
+              'pnl': '손익·예산 분석', 'stock': '입출고·재고 검증', 'billing': '회차 비교·미청구 물량'}
 
     def describe(event=None):
         details.configure(state='normal')
@@ -96,6 +103,10 @@ def open_overview(app):
             scope = {'stock': '현재 재고와 향후 30일 예상', 'ledger': '전체 입출고 이력'}.get(selected[0], loaded)
             state = ('조회 실패', '확인 필요', '이상 없음')[_priority(sections[selected[0]])]
             details.insert('end', f'{scope}  ·  {state}\n', 'note')
+            if selected[0] == 'photos':
+                details.insert('end', '검사일·검사방법별 사진 등록 여부와 등록 파일의 위치를 확인합니다.\n', 'note')
+            elif selected[0] == 'limit':
+                details.insert('end', '조회 월 말까지 총누계를 규격별 계약 예상량과 비교합니다.\n', 'note')
             for line in lines:
                 details.insert('end', f'•  {line}\n', 'item')
             if not lines:
@@ -110,7 +121,17 @@ def open_overview(app):
     def render():
         selected = listing.selection()
         listing.delete(*listing.get_children())
-        for key in sorted(sections, key=lambda k: _priority(sections[k])):
+        monthly = [key for key in sections if key not in ('stock', 'ledger')]
+        keys = monthly if closing_only.get() else list(sections)
+        if loaded and sections:
+            ranks = [_priority(sections[key]) for key in keys]
+            for rank, count in enumerate(counts):
+                count.set(f'{ranks.count(rank)}개')
+            pending = sum(sections[key][-1] for key in monthly)
+            close_status.set(f'{loaded} 월 마감 점검   ·   {len(monthly)}개 항목 중 {pending}개 확인 필요 (조회 실패 포함)')
+        scope_note.set('조회 월 기준입니다. 현재 재고와 전체 입출고 이력은 제외합니다.' if closing_only.get()
+                       else '일보·실적·손익은 조회 월, 재고는 현재, 입출고는 전체 이력 기준입니다.')
+        for key in sorted(keys, key=lambda k: _priority(sections[k])):
             item = sections[key]
             rank = _priority(item)
             if only_attention.get() and rank == 2:
@@ -127,10 +148,14 @@ def open_overview(app):
     ttk.Checkbutton(tools, text='확인 필요·실패만 보기', variable=only_attention,
                     command=render).pack(side='right')
 
+    ttk.Checkbutton(close_bar, text='월 마감 항목만 보기', variable=closing_only,
+                    command=render).pack(side='right')
+
     def navigate(event=None):
         if not listing.selection():
             return
-        target = sections[listing.selection()[0]][3]
+        key = listing.selection()[0]
+        target = sections[key][3]
         title = {'stock':'현재 재고 현황', 'pnl':'📊 손익 대시보드',
                  'billing':'기성 정산 (NDT)'}.get(target, '작업/감독일보')
         page = next((tid for tid in app.notebook.tabs() if app.notebook.tab(tid, 'text') == title), None)
@@ -140,7 +165,33 @@ def open_overview(app):
         app.notebook.select(page)
         app.notebook.update_idletasks()
         try:
-            if target == 'stock':
+            page_widget = app.notebook.nametowidget(page)
+            page_widget.event_generate('<Map>')
+            app.notebook.update_idletasks()
+        except tk.TclError:
+            pass
+        try:
+            if target == 'billing' and not hasattr(app, 'ndt_calculator'):
+                app.setup_ndt_billing_tab()
+            elif target == 'stock' and not hasattr(app, 'stock_tree'):
+                app._initialize_stock_tab()
+            elif target == 'pnl' and not hasattr(app, 'tab_pnl_dashboard'):
+                app._initialize_pnl_dashboard_tab(app.notebook.nametowidget(page))
+            elif target not in ('billing', 'stock', 'pnl') and not hasattr(app, 'tab_daily_work_log'):
+                app.setup_daily_work_log_tab(app.notebook.nametowidget(page))
+
+            if key == 'photos' and sections[key][2] and sections[key][1] != '조회 실패':
+                editor = app.tab_daily_work_log
+                day = sections[key][2][0][:10]
+                if editor._loaded_log_date != day:
+                    editor.date_entry.set_date(date.fromisoformat(day))
+                    editor.on_date_change()
+                    if editor._loaded_log_date != day:
+                        return
+            elif target == 'billing':
+                from site_apps.central.src.views.claim_balance import open_balance
+                open_balance(app.ndt_calculator, loaded)
+            elif target == 'stock':
                 from site_apps.central.src.views.stock_review import open_stock_review
                 open_stock_review(app)
             elif target == 'pnl':
@@ -166,6 +217,7 @@ def open_overview(app):
             return
         results = Queue()
         sections.clear()
+        close_status.set('')
         for count in counts:
             count.set('—')
         listing.delete(*listing.get_children())
@@ -197,10 +249,7 @@ def open_overview(app):
             loaded = target
             sections.clear()
             sections.update(result)
-            ranks = [_priority(item) for item in sections.values()]
-            for rank, count in enumerate(counts):
-                count.set(f'{ranks.count(rank)}개')
-            status.set(f'{loaded}  ·  전체 {len(sections)}개 항목  ·  {datetime.now():%H:%M} 조회')
+            status.set(f'{datetime.now():%H:%M} 조회')
             render()
 
         try:
@@ -211,11 +260,17 @@ def open_overview(app):
 
     button = ttk.Button(bar, text='새로고침', style='Primary.TButton', command=refresh)
     button.pack(side='left')
+    def batch():
+        from site_apps.central.src.views.batch_reports import open_batch
+        open_batch(app, win, month.get().strip())
+
+    ttk.Button(bar, text='일괄 출력', style='Action.TButton', command=batch).pack(side='left', padx=5)
     action = ttk.Button(bottom, text='관련 화면 열기', style='Primary.TButton', command=navigate)
     action.pack(side='right')
     listing.bind('<<TreeviewSelect>>', describe)
     listing.bind('<Double-1>', navigate)
     listing.bind('<Return>', navigate)
     entry.bind('<Return>', refresh)
+    render()
     refresh()
     return win

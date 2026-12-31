@@ -35,7 +35,7 @@ except ImportError:
 
 
 class SectionLineBillingDialog(tk.Toplevel):
-    def __init__(self, parent=None, history=None, config=None):
+    def __init__(self, parent=None, history=None, config=None, *, batch_month=None):
         super().__init__(parent)
         self.title("구간 / 라인별 기성청구 내역서 및 미리보기")
         self.geometry("1240x820")
@@ -57,9 +57,18 @@ class SectionLineBillingDialog(tk.Toplevel):
         self.line_vars = {}    # line -> BooleanVar
         self.line_sec_map = {} # line -> sec
         
+        self.batch_month = batch_month
+        self.batch_result = None
         self._setup_ui()
         self._init_filter_options()
-        self.after(20, self._make_window_independent)
+        if batch_month:
+            self.month_var.set(batch_month)
+            self.cb_month.configure(state='disabled')
+            self._on_primary_filter_changed()
+            self.transient(parent)
+            self.grab_set()
+        else:
+            self.after(20, self._make_window_independent)
 
     def _make_window_independent(self):
         """Windows에서 독립적인 작업표시줄 아이콘을 부여하여 최소화(-) 버튼이 정상 작동하도록 지원"""
@@ -156,7 +165,8 @@ class SectionLineBillingDialog(tk.Toplevel):
         self.chk_exclude_re.pack(side=tk.LEFT, padx=(6, 0))
         
         btn_refresh = ttk.Button(row1, text="🔄 데이터 새로고침", command=self.refresh_data, width=17)
-        btn_refresh.pack(side=tk.RIGHT, padx=(0, 2))
+        if not self.batch_month:
+            btn_refresh.pack(side=tk.RIGHT, padx=(0, 2))
         
         # Row 2: 좌우 2단 분할 영역 (1. 구간 목록 | 2. 라인 목록)
         selector_frame = ttk.Frame(filter_frame)
@@ -252,11 +262,15 @@ class SectionLineBillingDialog(tk.Toplevel):
         btn_close = ttk.Button(btn_frame, text="닫  기", command=self.destroy, width=12)
         btn_close.pack(side=tk.LEFT)
         
-        btn_pdf = ttk.Button(btn_frame, text="📄 PDF 바로 발행", command=self.export_pdf, width=18)
-        btn_pdf.pack(side=tk.RIGHT, padx=(6, 0))
+        if self.batch_month:
+            ttk.Button(btn_frame, text='선택한 내역으로 일괄 출력', style='Primary.TButton',
+                       command=self._accept_batch).pack(side=tk.RIGHT)
+        else:
+            btn_pdf = ttk.Button(btn_frame, text="📄 PDF 바로 발행", command=self.export_pdf, width=18)
+            btn_pdf.pack(side=tk.RIGHT, padx=(6, 0))
         
-        btn_excel = ttk.Button(btn_frame, text="📋 정식 기성청구 엑셀 양식 저장", command=self.export_excel, width=30)
-        btn_excel.pack(side=tk.RIGHT, padx=(6, 0))
+            btn_excel = ttk.Button(btn_frame, text="📋 정식 기성청구 엑셀 양식 저장", command=self.export_excel, width=30)
+            btn_excel.pack(side=tk.RIGHT, padx=(6, 0))
         
         # Summary Info Bar
         summary_frame = ttk.Frame(bottom_area)
@@ -824,6 +838,17 @@ class SectionLineBillingDialog(tk.Toplevel):
         self.totals_lbl_var.set(
             f"금회 공급가액: {data['cur_supply']:,} 원  |  부가가치세: {data['cur_vat']:,} 원  |  합계금액(VAT포함): {data['cur_total']:,} 원"
         )
+
+    def _accept_batch(self):
+        if not self.get_selected_lines() or self.month_var.get() != self.batch_month:
+            messagebox.showwarning('기성청구', '조회 월의 청구 대상 라인을 선택해 주세요.', parent=self)
+            return
+        result = self._output_data()
+        if not result[0]['line_records']:
+            messagebox.showwarning('기성청구', '선택한 조건에 해당하는 내역이 없습니다.', parent=self)
+            return
+        self.batch_result = result
+        self.destroy()
 
     def _output_data(self):
         return (self.calculate_billing_data(), self.round_var.get(),

@@ -79,6 +79,47 @@ def report_cross_checks(data, history, month, scope):
     return issues
 
 
+def month_quantities(history, month, expected):
+    """Use the same carry-in, RT corrections and limits as the monthly workbook."""
+    import re
+    from site_apps.central.src.rt_quantities import corrected_rt_history
+    from site_apps.central.src.services.monthly_report_manager import MonthlyReportManager
+    from site_apps.central.src.services.report_checks import report_findings
+
+    dates = sorted(day for day in history if re.fullmatch(r'\d{4}-\d{2}-\d{2}', day)
+                   and day[:7] <= month)
+    corrected = corrected_rt_history({day: history[day] for day in dates})
+    manager = MonthlyReportManager(None)
+    summary = manager._monthly_quantities(corrected, dates, month)
+    return report_findings(corrected, dates, month, 'month', summary, expected,
+                           manager._is_paut_retest, history)
+
+
+def photo_findings(history, month, comparisons, history_path):
+    """Flag absent registrations once per inspection day/method, plus broken file references."""
+    from site_apps.central.src.data_sync import resolve_process_photo_path
+    from site_apps.central.src.services.inspection_review import METHODS
+
+    required = {(row.day, row.method) for row in comparisons if any(row.values)}
+    registered = set()
+    issues = []
+    for day in sorted(history):
+        if not day.startswith(month + '-'):
+            continue
+        for index, photo in enumerate(history[day].get('process_photos', []), 1):
+            method = str(photo.get('process') or '').upper().strip()
+            if method not in METHODS:
+                issues.append(f'{day} · 사진 {index} · 검사방법 확인')
+                continue
+            registered.add((day, method))
+            path = str(photo.get('file_path') or '')
+            if not resolve_process_photo_path(history_path, path):
+                joint = photo.get('joint_no') or f'사진 {index}'
+                issues.append(f'{day} · {method} · {joint} · 사진 파일 없음 ({path or "경로 없음"})')
+    issues.extend(f'{day} · {method} · 사진 미등록' for day, method in sorted(required - registered))
+    return sorted(issues)
+
+
 def collect_overview(data, month, sources):
     sections = {}
 
@@ -101,6 +142,9 @@ def collect_overview(data, month, sources):
         add('log', '작업/감독일보 미저장', '일', sorted(days - saved, reverse=True), 'log')
     except Exception as exc:
         failed('log', '작업/감독일보', exc, 'log')
+        failed('quantity', '전월·금월 누계 및 상세', exc, 'inspection')
+        failed('limit', '계약 예상량 초과', exc, 'pnl')
+        failed('photos', '공정사진 확인', exc, 'log')
         failed('inspection', '검사 실적', exc, 'inspection')
         failed('claims', '일보·기성 수량 대조', exc, 'billing')
         failed('cost', '기성·원가', exc, 'pnl')
@@ -110,11 +154,31 @@ def collect_overview(data, month, sources):
         except Exception as exc:
             failed('claims', '일보·기성 수량 대조', exc, 'billing')
         try:
+            from site_apps.central.src.data_sync import get_history_path
+            from site_apps.central.src.reference_data import reference_data_path
+            if saved:
+                limits = expected if reference_data_path(get_history_path()).exists() else {}
+                issues, overruns = month_quantities(history, month, limits)
+                add('quantity', '전월·금월 누계 및 상세', '건', issues, 'inspection')
+                add('limit', '계약 예상량 초과', '규격', overruns, 'pnl')
+            else:
+                for key, title in [('quantity', '전월·금월 누계 및 상세'), ('limit', '계약 예상량 초과')]:
+                    sections[key] = (title, '자료 없음', ['조회 월에 저장된 작업일보가 없습니다.'], 'log', True)
+        except Exception as exc:
+            failed('quantity', '전월·금월 누계 및 상세', exc, 'inspection')
+            failed('limit', '계약 예상량 초과', exc, 'pnl')
+        try:
             checks = compare_month(daily, history, month)
             add('inspection', '검사 실적 확인', '건',
                 (f'{r.day}  ·  {r.method}  ·  {r.status}' for r in checks if r.status != '일치'), 'inspection')
         except Exception as exc:
             failed('inspection', '검사 실적', exc, 'inspection')
+            failed('photos', '공정사진 확인', exc, 'log')
+        else:
+            try:
+                add('photos', '공정사진 확인', '건', photo_findings(history, month, checks, get_history_path()), 'log')
+            except Exception as exc:
+                failed('photos', '공정사진 확인', exc, 'log')
         try:
             report = build_pnl_report(history=history, daily_usage_df=daily, materials_df=materials,
                                       budget_df=budgets, settings_df=settings, vehicles=vehicles,

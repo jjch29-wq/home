@@ -8,6 +8,11 @@ from site_apps.central.src.services.inspection_review import REPORT_KEYS
 
 
 def check_report(history, dates, month, scope, summary, expected, is_retest, saved=None):
+    issues, overruns = report_findings(history, dates, month, scope, summary, expected, is_retest, saved)
+    return issues + overruns
+
+
+def report_findings(history, dates, month, scope, summary, expected, is_retest, saved=None):
     """Use corrected quantities, with prior days as carry-in context only."""
     issues = []
     if dates and dates[-1][:7] != month:
@@ -111,4 +116,4 @@ def check_report(history, dates, month, scope, summary, expected, is_retest, sav
             if 0 < limit < round(closing, 4):
                 overruns.append(f'{key} · 예상량 초과  {closing:g} / {limit:g}')
         compare(f'{method}  상세 합계 / 물량표', totals[method], reported)
-    return issues + overruns
+    return issues, overruns

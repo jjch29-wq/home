@@ -31,7 +31,10 @@ from site_apps.central.src.services.section_line_helper import (
 
 # Import the exporter
 try:
-    from site_apps.central.src.daily_work_log_exporter import DailyWorkLogExporter
+    from site_apps.central.src.daily_work_log_exporter import (
+        DailyWorkLogExporter,
+        _has_printed_ndt_content,
+    )
 except ImportError:
     pass # Will be handled if run standalone
 
@@ -3040,11 +3043,11 @@ class DailyWorkLogTab(ttk.Frame):
         for p_key, ent in self.personnel_entries.items():
             data['personnel_data'][p_key] = ent.get()
 
-        # NDT - only gather rows that have at least one non-empty value
+        # NDT - only gather rows that have actual printed inspection content
         for row_entries in self.ndt_grid_entries:
             row_dict = {col: ent.get() for col, ent in row_entries.items()}
             row_dict['용접사'] = self._normalize_welder_id(row_dict.get('용접사'))
-            if any(val.strip() for val in row_dict.values()):
+            if _has_printed_ndt_content(row_dict):
                 data['ndt_results'].append(row_dict)
 
         export_with_progress(self, '작업·감독일보 엑셀', file_path,
@@ -3558,7 +3561,16 @@ class DailyWorkLogTab(ttk.Frame):
                     if col == '용접사':
                         val = self._normalize_welder_id(val)
                     row_dict[col] = str(val) if val else ""
-            row_dict.update(getattr(row_entries.get('구간정보'), '_rt_retake_meta', {}))
+            if not _has_printed_ndt_content(row_dict):
+                for col, ent in row_entries.items():
+                    if row_dict.get(col) and hasattr(ent, 'set'):
+                        ent.set("")
+                    row_dict[col] = ""
+                sec_proxy = row_entries.get('구간정보')
+                if hasattr(sec_proxy, '_rt_retake_meta'):
+                    sec_proxy._rt_retake_meta = {}
+            else:
+                row_dict.update(getattr(row_entries.get('구간정보'), '_rt_retake_meta', {}))
             data['ndt_results'].append(row_dict)
             
         from copy import deepcopy

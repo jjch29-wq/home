@@ -1,4 +1,5 @@
 """회차별 청구 내역. 일보의 행 순서와 단가 변경은 작업 식별에 사용하지 않는다."""
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 import re
@@ -31,8 +32,30 @@ def claim_snapshot(rows):
     return items
 
 
-def compare_claims(history, config, month, cumulative=False):
-    """Reconcile actual quantities, keeping completed rounds apart from drafts."""
+@dataclass(frozen=True)
+class Balance:
+    key: tuple
+    logged: Decimal
+    previous: Decimal
+    draft: Decimal
+    rounds: tuple
+    flags: tuple
+
+    @property
+    def total(self):
+        return self.previous + self.draft
+
+    @property
+    def remaining(self):
+        return self.logged - self.total
+
+    @property
+    def unit(self):
+        return '매' if self.key[5] == 'rt' else 'm'
+
+
+def claim_balances(history, config, month, cumulative=False):
+    """Compare the same inspection identity across saved logs, prior rounds and the draft."""
     from site_apps.central.src.services.billing_work_log_import import group_work_log_quantities
     first = date.fromisoformat(month + '-01')
     start = '' if cumulative else first.isoformat()
@@ -71,7 +94,7 @@ def compare_claims(history, config, month, cumulative=False):
     for record in config.get('BILLING_RECORDS', []):
         add(claim_key(record), record['qty'], 2)
 
-    issues = []
+    balances = []
     for key, values in sorted(quantities.items()):
         logged, closed, draft = (v.quantize(Decimal('0.0001')) for v in values)
         flags = []
@@ -87,12 +110,18 @@ def compare_claims(history, config, month, cumulative=False):
             flags.append('회차 간 중복 확인')
         if len(locations[key]) > 1:
             flags.append('계약 위치 구분 확인')
-        if flags:
-            label = ' '.join(part for part in key if part)
-            numbers = ', '.join(f'{n}회' for n in sorted(rounds[key]))
-            unit = '매' if key[5] == 'rt' else 'm'
-            issues.append(f"{label} · {', '.join(flags)} · 일보 {logged} / "
-                          f"청구 완료 {closed} {numbers} / 작성 중 {draft} ({unit})")
+        balances.append(Balance(key, logged, closed, draft, tuple(sorted(rounds[key], key=int)), tuple(flags)))
+    return balances
+
+
+def compare_claims(history, config, month, cumulative=False):
+    issues = []
+    for row in claim_balances(history, config, month, cumulative):
+        if row.flags:
+            label = ' '.join(part for part in row.key if part)
+            numbers = ', '.join(f'{n}회' for n in row.rounds)
+            issues.append(f"{label} · {', '.join(row.flags)} · 일보 {row.logged} / "
+                          f"청구 완료 {row.previous} {numbers} / 작성 중 {row.draft} ({row.unit})")
     return issues
 
 
