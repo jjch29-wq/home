@@ -20,9 +20,21 @@ class WorkLogSafetyTests(unittest.TestCase):
         self.messages=Mock()
         self.dialog=Mock()
         self.ns={'json':json,'uuid':uuid,'deepcopy':deepcopy,'messagebox':self.messages,'filedialog':self.dialog}
-        for name in ('load_history','on_date_change','export_excel','save_history','delete_current_date_data'):
+        for name in ('load_history','on_date_change','export_excel','save_history','delete_current_date_data',
+                     '_refresh_saved_date_markers'):
             fn=next(n for n in ast.walk(TREE) if isinstance(n,ast.FunctionDef) and n.name==name)
             exec(compile(ast.Module(body=[fn],type_ignores=[]),str(SOURCE),'exec'),self.ns)
+
+    def test_closed_calendar_skips_marker_rebuild(self):
+        summary = Mock()
+        app = SimpleNamespace(date_entry=Mock(), calendar_work_summary=summary,
+                              _ensure_calendar_work_summary=Mock(return_value=summary))
+        app.date_entry._top_cal.winfo_ismapped.side_effect = [False, True]
+        self.ns['_refresh_saved_date_markers'](app, {})
+        summary.refresh.assert_not_called()
+        history = {'2026-12-01': {}}
+        self.ns['_refresh_saved_date_markers'](app, history)
+        summary.refresh.assert_called_once_with(history=history)
 
     def test_corrupt_json_is_not_treated_as_empty(self):
         with patch('builtins.open',mock_open(read_data='{broken')):
@@ -49,14 +61,15 @@ class WorkLogSafetyTests(unittest.TestCase):
             version = path.stat().st_mtime
             app = SimpleNamespace(history_path=str(path), _history_cache_mtime=version)
             newer = '{"2026-10-23":{"remarks":"newer"}}'
-            serialize = json.dump
+            serialize = json.dumps
 
-            def serialize_then_change(data, stream, **kwargs):
-                serialize(data, stream, **kwargs)
+            def serialize_then_change(data, **kwargs):
+                result = serialize(data, **kwargs)
                 path.write_text(newer, encoding='utf-8')
                 os.utime(path, (version + 2, version + 2))
+                return result
 
-            with patch.object(json, 'dump', side_effect=serialize_then_change):
+            with patch.object(json, 'dumps', side_effect=serialize_then_change):
                 with self.assertRaisesRegex(OSError, '다른 곳에서 작업일보를 변경'):
                     self.ns['save_history'](app, {'2026-10-23': {'remarks': 'draft'}})
             self.assertEqual(path.read_text(encoding='utf-8'), newer)

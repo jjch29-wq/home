@@ -1150,8 +1150,9 @@ class TabConfigMixin:
                                 self._monthly_view_dirty = True
                                 active_tab = self.notebook.select()
                                 active_title = self.notebook.tab(active_tab, "text") if active_tab else ""
-                                if active_title == '현장별 일일 사용량 기입':
-                                    self.root.after(80, self.update_daily_usage_view)
+                                if active_title in ('현장별 일일 사용량 기입', '현장 일일기록 조회 및 관리'):
+                                    from site_apps.central.src.controllers.event_controller import refresh_daily_history_on_entry
+                                    self.root.after(80, refresh_daily_history_on_entry, self)
                                 elif active_title == '월별 집계':
                                     self.root.after(80, self.update_monthly_usage_view)
                                 elif active_title == '공사실행예산서':

@@ -3411,7 +3411,7 @@ class DailyWorkLogTab(ttk.Frame):
         try:
             verify_version()
             with open(temp_path, 'w', encoding='utf-8') as f:
-                json.dump(history, f, ensure_ascii=False, indent=4)
+                f.write(json.dumps(history, ensure_ascii=False, separators=(',', ':')))
             if expected_mtime is not None:
                 verify_version()
                 backup = self.history_path + '.backup.json'
@@ -3458,10 +3458,7 @@ class DailyWorkLogTab(ttk.Frame):
 
     def _refresh_saved_date_markers(self, history=None):
         """달력 팝업에서 작업일보가 저장된 날짜를 녹색으로 강조한다."""
-        preview = getattr(self, 'calendar_work_summary', None)
-        if preview is not None:
-            preview.refresh(history=history)
-            return
+        # CalendarWorkSummary refreshes from the latest history on <Map>.
         if not hasattr(self, 'date_entry'):
             return
         top_cal = getattr(self.date_entry, '_top_cal', None)

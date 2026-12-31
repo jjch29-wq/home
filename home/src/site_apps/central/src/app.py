@@ -1327,9 +1327,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             self.notebook.select(self.tab_daily_usage)
         
         # Initial view update (Move here to ensure all tabs are ready before refresh)
-        self.refresh_inquiry_filters()
-        self.update_daily_usage_view()
-        
+        from site_apps.central.src.controllers.event_controller import refresh_daily_history_on_entry
+        refresh_daily_history_on_entry(self)
+
         # Bind tab events (Fixed order, disable drag reordering)
         self.notebook.bind("<<NotebookTabChanged>>", self.on_tab_changed)
         self.notebook.bind("<Button-3>", self.show_tab_context_menu)
@@ -3815,12 +3815,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # 1. Collect and Merge Site Info
             raw_sites = set()
             if not self.daily_usage_df.empty and 'Site' in self.daily_usage_df.columns:
-                raw_sites.update(self.daily_usage_df['Site'].dropna().astype(str).apply(self.normalize_site_name).tolist())
+                raw_sites.update(map(self.normalize_site_name, self.daily_usage_df['Site'].dropna().astype(str).unique()))
             if hasattr(self, 'sites'):
                 raw_sites.update(self.sites)
             # [NEW] budget_df에 저장된 현장명도 포함
+            budget_names = set()
             if hasattr(self, 'budget_df') and not self.budget_df.empty and 'Site' in self.budget_df.columns:
-                raw_sites.update(self.budget_df['Site'].dropna().astype(str).apply(self.normalize_site_name).tolist())
+                budget_names = set(map(self.normalize_site_name, self.budget_df['Site'].dropna().astype(str).unique()))
+                raw_sites.update(budget_names)
             unique_sites = sorted([s for s in raw_sites 
                                      if s and str(s).lower() != 'nan'
                                     and s not in getattr(self, 'hidden_sites', [])])  # [FIX] 숨긴 현장 제외
@@ -3837,12 +3839,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # [FIX] 공사실행예산서 상단 현장 콤보박스 → budget_df 현장만 표시
             # (삭제 후 목록에서 즉시 사라지게 하기 위해 daily_usage_df 현장은 제외)
             if hasattr(self, 'cb_budget_site'):
-                budget_sites = []
-                if hasattr(self, 'budget_df') and not self.budget_df.empty and 'Site' in self.budget_df.columns:
-                    budget_sites = sorted([
-                        s for s in self.budget_df['Site'].dropna().astype(str).apply(self.normalize_site_name).unique()
-                        if s and str(s).lower() != 'nan'
-                    ])
+                budget_sites = sorted(s for s in budget_names if s and str(s).lower() != 'nan')
                 self.budget_sites[:] = budget_sites  # [FIX] 자동완성 목록 동기화
                 current_val = self.cb_budget_site.get()
                 self.cb_budget_site['values'] = budget_sites
@@ -3853,6 +3850,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
             # 2. Collect Material Info (History Only)
             raw_materials = set()
+            unique_mat_ids = ()
             if not self.daily_usage_df.empty and 'MaterialID' in self.daily_usage_df.columns:
                 unique_mat_ids = self.daily_usage_df['MaterialID'].dropna().unique()
                 for mat_id in unique_mat_ids:
@@ -3871,13 +3869,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 if isinstance(self.cb_daily_material, ttk.Combobox):
                     self.cb_daily_material['values'] = unique_materials
             
-            if hasattr(self, 'cb_daily_filter_site'):
-                self.cb_daily_filter_site['values'] = ['전체'] + unique_sites
             if hasattr(self, 'cb_filter_material_monthly'):
                 monthly_mat_names = set()
                 equip_tokens = ('SCANNER', '스캐너', 'YOKE', '장비', 'CRAWLER', 'PAUT')
                 if not self.daily_usage_df.empty and 'MaterialID' in self.daily_usage_df.columns:
-                    for mat_id in self.daily_usage_df['MaterialID'].dropna().unique():
+                    for mat_id in unique_mat_ids:
                         m_only = self.get_material_name_only(mat_id)
                         if m_only and not m_only.startswith('(미등록)') and not any(tok in m_only.upper() for tok in equip_tokens):
                             monthly_mat_names.add(m_only)
@@ -3928,7 +3924,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # 5. Vehicle dropdown
             raw_vehicles = set()
             if not self.daily_usage_df.empty and '차량번호' in self.daily_usage_df.columns:
-                v_list = self.daily_usage_df['차량번호'].dropna().astype(str).str.strip().tolist()
+                v_list = self.daily_usage_df['차량번호'].dropna().astype(str).str.strip().unique()
                 for v in v_list:
                     cleaned = self.clean_nan(v)
                     if cleaned: raw_vehicles.add(cleaned)
@@ -3958,9 +3954,6 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             if hasattr(self, 'cb_daily_filter_company'):
                 self.cb_daily_filter_company['values'] = ['전체'] + unique_companies
                 if not self.cb_daily_filter_company.get(): self.cb_daily_filter_company.set('전체')
-            if hasattr(self, 'cb_daily_filter_vehicle'):
-                self.cb_daily_filter_vehicle['values'] = ['전체'] + unique_vehicles
-                if not self.cb_daily_filter_vehicle.get(): self.cb_daily_filter_vehicle.set('전체')
         except Exception as e:
             print(f"ERROR in refresh_inquiry_filters: {e}")
         if hasattr(self, 'cb_sales_filter_site'):

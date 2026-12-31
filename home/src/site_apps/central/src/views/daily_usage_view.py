@@ -1251,9 +1251,7 @@ def setup_daily_usage_tab_impl(self):
     except:
         self._last_daily_date = None
     
-    # [V19.2_AUTO_LOAD] Populate the list automatically on startup/setup
-    self.root.after(1500, self.update_daily_usage_view)
-    
+    # The notebook populates the query after all filter widgets are ready.
     self.ent_daily_test_amount.bind('<KeyRelease>', on_qty_change)
     
     # [NEW] Add comma auto-formatting and Focus Transition on FocusOut/Return
@@ -1591,13 +1589,21 @@ def update_daily_usage_view_impl(self):
             pass
         return pd.NaT
 
+    # Scope repeated string dates to one refresh. Timestamp equality can hide
+    # different local times, so always parse non-string values individually.
+    from functools import lru_cache
+    parse_string = lru_cache(maxsize=1024)(robust_date_parse)
+
+    def parse_date(value):
+        return parse_string(value) if isinstance(value, str) else robust_date_parse(value)
+
     # Apply robust parsing
-    filtered_df['Date'] = filtered_df['Date'].apply(robust_date_parse)
+    filtered_df['Date'] = filtered_df['Date'].apply(parse_date)
     
     # [V14_REVERTED_STILL] Sort by Date (Descending)
     sort_date_col = 'Date'
     if 'EntryTime' in filtered_df.columns:
-        filtered_df['EntryTime'] = filtered_df['EntryTime'].apply(robust_date_parse)
+        filtered_df['EntryTime'] = filtered_df['EntryTime'].apply(parse_date)
         # Use EntryTime as tie-breaker (Newest to Oldest)
         filtered_df = filtered_df.sort_values(by=['Date', 'EntryTime'], ascending=[False, False], na_position='last')
     else:

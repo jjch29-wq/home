@@ -465,6 +465,15 @@ def _refresh_history_tab_on_entry(app, tab, refresh):
         cache[tab] = (file_state, options(), snapshots)
 
 
+def refresh_daily_history_on_entry(app):
+    """Share the first render across startup, data entry and query tabs."""
+    def refresh():
+        app.refresh_inquiry_filters()
+        return app.update_daily_usage_view()
+
+    _refresh_history_tab_on_entry(app, "daily", refresh)
+
+
 def on_tab_changed_impl(self, event=None):
     """Handle tab selection change event"""
     try:
@@ -493,15 +502,13 @@ def on_tab_changed_impl(self, event=None):
            tab_text == '현장별 일일 사용량 기입':
             
             print("Daily usage tab selected - ensuring visibility")
-            def refresh_daily():
-                self.refresh_inquiry_filters()
-                return self.update_daily_usage_view()
-
-            _refresh_history_tab_on_entry(self, "daily", refresh_daily)
+            refresh_daily_history_on_entry(self)
             self.root.after(80, self._ensure_daily_usage_sash_visibility)
             self.root.after(200, self._ensure_canvas_scroll_region)
             self.root.after(150, self._ensure_sash_visible)
         
+        elif tab_text == '현장 일일기록 조회 및 관리':
+            refresh_daily_history_on_entry(self)
         elif tab_text == '월별 집계':
             if not getattr(self, '_inquiry_filters_synced', False) or getattr(self, '_monthly_view_dirty', True):
                 self.refresh_inquiry_filters()
