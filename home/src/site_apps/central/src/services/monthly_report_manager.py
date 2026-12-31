@@ -1052,11 +1052,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                         qty_summary[sub_key]['금월작업'] += float(qty_summary[k].get('금월작업', 0))
                         total_expected += float(str(qty_summary[k].get('예상량', '0')).replace(',', '') or 0)
 
-                        # 전월은 '전월' 대신 '전일누계'에서 올 수 있음.
-                        prev_val = qty_summary[k].get('전월', '0')
-                        if prev_val == '0' and '전일누계' in qty_summary[k]:
-                            prev_val = qty_summary[k]['전일누계']
-                        total_prev += float(str(prev_val).replace(',', '') or 0)
+                        total_prev += self._safe_float(qty_summary[k].get('전월누계'))
 
                         total_accum += float(str(qty_summary[k].get('총누계', '0')).replace(',', '') or 0)
                         total_defect += float(str(qty_summary[k].get('불량', '0')).replace(',', '') or 0)
@@ -1081,6 +1077,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
 
 
         for key, r_idx in qty_mapping.items():
+            ws.cell(r_idx, 7).number_format = '0'
             if key in qty_summary:
                 data = qty_summary[key]
                 # 컬럼: 2:방법, 4:규격, 7:예상량, 9:전월누계, 11:금월작업, 13:총누계, 15:공정률, 17:불량, 19:불량률
@@ -1091,6 +1088,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 ws.cell(row=r_idx, column=15).value = data['공정률']
                 ws.cell(row=r_idx, column=17).value = self._format_num(data['불량'])
                 ws.cell(row=r_idx, column=19).value = data['불량률']
+                # Lengths are metres, RT quantities are film counts. Keep numeric cells.
+                quantity_format = '0' if key.startswith('RT_') else '0.0000'
+                for col in (9, 11, 13, 17):
+                    ws.cell(r_idx, col).number_format = quantity_format
 
         # 사용자 요청: 관경/규격 축소, 단위/비고 확장
         ws.column_dimensions['C'].width = 4.0   # 순번

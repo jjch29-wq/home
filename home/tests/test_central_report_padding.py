@@ -1306,7 +1306,7 @@ class ReportPaddingTest(unittest.TestCase):
             history = {
                 '2026-10-19': {
                     'qty_data': {
-                        'PAUT_300A이상-야간': {'예상량': '624', '전일누계': '0', '금일작업': '8.9369', '총누계': '8.9369', '공정률': '1.4', '불량': '', '불량률': ''},
+                        'PAUT_300A이상-야간': {'예상량': '624', '전일누계': '1.5000', '금일작업': '7.4369', '총누계': '8.9369', '공정률': '1.4', '불량': '', '불량률': ''},
                         'PAUT_250A': {'예상량': '4', '전일누계': '0', '금일작업': '0', '총누계': '0', '공정률': '', '불량': '', '불량률': ''},
                         'PAUT_250A-야간': {'예상량': '1', '전일누계': '0', '금일작업': '3.3604', '총누계': '3.3604', '공정률': '336.0', '불량': '', '불량률': ''},
                         'PAUT_100A이하': {'예상량': '1', '전일누계': '0', '금일작업': '2.1546', '총누계': '2.1546', '공정률': '215.5', '불량': '', '불량률': ''},
@@ -1355,7 +1355,7 @@ class ReportPaddingTest(unittest.TestCase):
             self.assertEqual(captured_photos[0]['line_no'], 'L1')
             from site_apps.central.src.services.inspection_review import read_monthly_file
             actual = read_monthly_file(output_path)
-            self.assertAlmostEqual(actual['PAUT'], 8.9369 + 6.7208 + 15.1218 + 2.1546)
+            self.assertAlmostEqual(actual['PAUT'], 7.4369 + 6.7208 + 15.1218 + 2.1546)
             self.assertEqual(actual['RT'], 239)
             ws = openpyxl.load_workbook(output_path).active
             rows_by_spec = {}
@@ -1365,6 +1365,14 @@ class ReportPaddingTest(unittest.TestCase):
                     rows_by_spec[spec] = r
             self.assertIn('250A-야간', rows_by_spec)
             self.assertIn('100A이하', rows_by_spec)
+            paut_sub = rows_by_spec['100A이하-야간'] + 1
+            self.assertEqual(ws.cell(paut_sub, 9).value, 1.5)
+            self.assertAlmostEqual(ws.cell(paut_sub, 13).value, 1.5 + actual['PAUT'])
+            for row in range(rows_by_spec['300A이상'], paut_sub + 10):
+                self.assertEqual(ws.cell(row, 7).number_format, '0')
+            for col in (9, 11, 13, 17):
+                self.assertEqual(ws.cell(paut_sub, col).number_format, '0.0000')
+                self.assertEqual(ws.cell(rows_by_spec['150A~100A-야간'], col).number_format, '0')
             self.assertAlmostEqual(float(ws.cell(rows_by_spec['250A-야간'], 11).value), 15.1218)
             self.assertAlmostEqual(float(ws.cell(rows_by_spec['100A이하'], 11).value), 2.1546)
             self.assertEqual(ws.cell(rows_by_spec['150A~100A-야간'], 17).value, 2)
