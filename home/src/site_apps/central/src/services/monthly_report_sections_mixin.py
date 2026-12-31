@@ -1060,26 +1060,7 @@ class MonthlyReportSectionsMixin:
                 valid_photos.append(saved_photo)
         process_photos = valid_photos
 
-        original_photo_starts = []
-        for row in reversed(range(600, ws.max_row + 1)):
-            row_text = ''.join(
-                str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
-            ).replace(' ', '').upper()
-            if 'SEC.16' in row_text:
-                # Insert 21 blank rows to accommodate the 3rd row of photos (6 photos total)
-                self._insert_rows_safely(ws, row + 42, 21)
-
-        for row in range(600, ws.max_row + 1):
-            row_text = ''.join(
-                str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
-            ).replace(' ', '').upper()
-            if 'SEC.16' in row_text and any(
-                keyword in row_text
-                for keyword in ('PAUT', '위상배열초음파탐상검사', '자분탐상검사', '방사선투과검사')
-            ):
-                original_photo_starts.append(row - 9)
+        original_photo_starts = self._expand_photo_templates(ws)
         photo_section_start = min(original_photo_starts) if original_photo_starts else None
 
         # Page 16 is the layout reference for the following photo pages.  Read
@@ -2112,6 +2093,24 @@ class MonthlyReportSectionsMixin:
                     note.alignment = Alignment(horizontal='center', vertical='center',
                                                wrap_text=False, shrink_to_fit=True)
 
+    def _expand_photo_templates(self, ws):
+        """Reserve a third photo row only on the V70 photo template pages."""
+        starts = []
+        for row in range(6, ws.max_row + 1):
+            # The caption is five rows below the section title. Sec.16 also
+            # occurs in inspection data, even beyond row 600 in long reports.
+            title = ''.join(str(ws.cell(row - 5, 6).value or '').split())
+            if title not in ('6.0사진대지', '7.0사진대지'):
+                continue
+            caption = ''.join(str(c.value or '') for c in ws[row]).replace(' ', '').upper()
+            if 'SEC.16' in caption and any(token in caption for token in (
+                'PAUT', '위상배열초음파탐상검사', '자분탐상검사', '방사선투과검사',
+            )):
+                starts.append(row - 9)
+        for start in reversed(starts):
+            self._insert_rows_safely(ws, start + 9 + 42, 21)
+        return [start + 21 * index for index, start in enumerate(starts)]
+
     def _layout_ndt_pages(self, ws, capacity_points=None):
         """Rebuild the complete 3.0 body to one shared height for both scopes.
 
@@ -2297,6 +2296,55 @@ class MonthlyReportSectionsMixin:
                 alignment.vertical = 'bottom'
                 cell.alignment = alignment
 
+    @staticmethod
+    def _write_photo_frames(source, destination, positions):
+        """Add transparent Excel rectangles around each photo and its caption."""
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        from openpyxl.utils.units import pixels_to_EMU
+        x = '{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}'
+        a = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
+        with ZipFile(source) as src, ZipFile(destination, 'w') as dst:
+            for part in src.infolist():
+                data = src.read(part)
+                if part.filename == 'xl/drawings/drawing1.xml':
+                    root = ET.fromstring(data)
+                    uid = max(int(n.get('id')) for n in root.iter(x + 'cNvPr'))
+                    for pic in root.findall(x + 'twoCellAnchor'):
+                        start, end = pic.find(x + 'from'), pic.find(x + 'to')
+                        col, row = (int(start.findtext(x + k)) for k in ('col', 'row'))
+                        if (col, row) not in positions or pic.find(x + 'pic') is None:
+                            continue
+                        caption = int(end.findtext(x + 'row'))
+                        for first, last in ((row, caption), (caption, caption + 1)):
+                            uid += 1
+                            box = ET.SubElement(root, x + 'twoCellAnchor', editAs='twoCell')
+                            for tag, marker, r, pad in (('from', start, first, -5),
+                                                        ('to', end, last, 5)):
+                                edge = ET.SubElement(box, x + tag)
+                                offset = int(marker.findtext(x + 'colOff')) + pixels_to_EMU(pad)
+                                # End inside the 30 pt caption. Hidden trailing
+                                # rows can repeat a boundary stroke on the next page.
+                                y = 0
+                                if r == caption + 1:
+                                    r, y = caption, pixels_to_EMU(38)
+                                for key, value in (('col', marker.findtext(x + 'col')),
+                                                   ('colOff', offset), ('row', r), ('rowOff', y)):
+                                    ET.SubElement(edge, x + key).text = str(value)
+                            shape = ET.SubElement(box, x + 'sp')
+                            nv = ET.SubElement(shape, x + 'nvSpPr')
+                            ET.SubElement(nv, x + 'cNvPr', id=str(uid), name=f'Photo frame {uid}')
+                            ET.SubElement(nv, x + 'cNvSpPr')
+                            props = ET.SubElement(shape, x + 'spPr')
+                            geom = ET.SubElement(props, a + 'prstGeom', prst='rect')
+                            ET.SubElement(geom, a + 'avLst')
+                            ET.SubElement(props, a + 'noFill')
+                            line = ET.SubElement(props, a + 'ln', w='6350')
+                            ET.SubElement(ET.SubElement(line, a + 'solidFill'), a + 'srgbClr', val='888888')
+                            ET.SubElement(box, x + 'clientData')
+                    data = ET.tostring(root, encoding='utf-8')
+                dst.writestr(part, data)
+
     def _save_workbook_with_fallback(self, wb, output_path):
         """Save the report, avoiding a hard failure when Excel locks the file.
 
@@ -2325,7 +2373,15 @@ class MonthlyReportSectionsMixin:
                 dir=output_dir, prefix=".monthly-report-", suffix=".xlsx", delete=False
             ) as temporary:
                 temporary_path = temporary.name
-            wb.save(temporary_path)
+            positions = {(im.anchor._from.col, im.anchor._from.row)
+                         for im in wb.worksheets[0]._images
+                         if getattr(im.anchor, '_monthly_photo', False)}
+            if positions:
+                with tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024) as source:
+                    wb.save(source)
+                    self._write_photo_frames(source, temporary_path, positions)
+            else:
+                wb.save(temporary_path)
             try:
                 os.replace(temporary_path, output_path)
                 return output_path

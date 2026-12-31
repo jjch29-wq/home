@@ -2887,6 +2887,58 @@ class MonthlyReportPaginationMixin:
                         ws.row_dimensions[row].hidden = True
             start = end + 1
 
+    @staticmethod
+    def _balance_photo_grid(ws):
+        """Apply the Excel-tested V70 spacing after the template gaps are fitted."""
+
+        tops = set()
+        for image in ws._images:
+            anchor = image.anchor
+            if not hasattr(anchor, 'to'):
+                continue
+            first, last = anchor._from, anchor.to
+            if (first.col, last.col) not in ((2, 10), (11, 20)):
+                continue
+            if last.row - first.row != 16:
+                continue
+            top = first.row + 1
+            if not all(round(ws.row_dimensions[r].height or 0, 2) == 14.04
+                       for r in range(top, top + 16)):
+                continue
+            MonthlyReportPaginationMixin._size_photo_frame(ws, anchor)
+            tops.add(top)
+
+        for top in tops:
+            # Excel rounds each row separately to 0.75 pt. Split 234 pt
+            # across 16 rows without accumulating rounding differences.
+            for offset in range(16):
+                ws.row_dimensions[top + offset].height = 15 if offset < 8 else 14.25
+            if top + 21 in tops:
+                ws.row_dimensions[top + 17].height = 22.5
+
+    @staticmethod
+    def _size_photo_frame(ws, anchor):
+        """Center both photos on their captions without changing shared columns."""
+        from copy import copy
+        from openpyxl.utils.units import pixels_to_EMU
+        start, end = anchor._from.col, anchor.to.col
+        top = anchor._from.row + 1
+        # The V70 left frame spans 15 more Excel pixels than the right.
+        left, right = (2, -2) if start == 2 else (-5, 6)
+        anchor._from.colOff = pixels_to_EMU(left)
+        anchor.to.colOff = pixels_to_EMU(right)
+        # The shared columns are narrower than the right photo. Draw the
+        # frame at the image bounds during export, not on the cell grid.
+        anchor._monthly_photo = True
+        caption = ws.cell(top + 16, start + 1)
+        font = copy(caption.font)
+        font.sz = 10
+        caption.font = font
+        for row in ws.iter_rows(min_row=top, max_row=top + 16,
+                                min_col=start + 1, max_col=end):
+            for cell in row:
+                cell.border = Border()
+
     def _fit_photo_page_gaps(self, ws):
         """Keep the last caption on its photo page without resizing picture frames."""
         import math

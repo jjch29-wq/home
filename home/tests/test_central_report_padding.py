@@ -761,6 +761,116 @@ class ReportPaddingTest(unittest.TestCase):
         ))
         self.assertEqual(sheet.cell(320, 6).border.top.style, 'medium')
 
+    def test_export_photo_frame_ends_inside_caption(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        from PIL import Image
+        from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
+        book = openpyxl.Workbook()
+        sheet = book.active
+        for row in range(13, 29):
+            sheet.row_dimensions[row].height = 14.04
+        sheet.row_dimensions[29].height = 30
+        buf = BytesIO()
+        Image.new('RGB', (8, 8)).save(buf, 'PNG')
+        photo = openpyxl.drawing.image.Image(buf)
+        photo.anchor = TwoCellAnchor(_from=AnchorMarker(col=2, row=12),
+                                     to=AnchorMarker(col=10, row=28))
+        sheet.add_image(photo)
+        manager = MonthlyReportManager('unused.xlsx')
+        manager._balance_photo_grid(sheet)
+        source, result = BytesIO(), BytesIO()
+        book.save(source)
+        manager._write_photo_frames(source, result, {(2, 12)})
+        with ZipFile(result) as archive:
+            root = ET.fromstring(archive.read('xl/drawings/drawing1.xml'))
+        frames = [a for a in root if a.find('{*}sp') is not None]
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0].findtext('{*}to/{*}row'), '28')
+        self.assertEqual(frames[1].findtext('{*}to/{*}row'), '28')
+        self.assertTrue(0 < int(frames[1].findtext('{*}to/{*}rowOff')) < 30 * 12700)
+
+    def test_photo_grid_spacing_keeps_captions_and_partial_page_tail(self):
+        from types import SimpleNamespace
+        from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
+        sheet = openpyxl.Workbook().active
+        for top in (13, 34):
+            for row in range(top, top + 16):
+                sheet.row_dimensions[row].height = 14.04
+            sheet.row_dimensions[top + 16].height = 30
+            for start, end in ((2, 10), (11, 20)):
+                sheet.add_image(SimpleNamespace(anchor=TwoCellAnchor(
+                    _from=AnchorMarker(col=start, row=top - 1),
+                    to=AnchorMarker(col=end, row=top + 15))))
+        MonthlyReportManager._balance_photo_grid(sheet)
+        self.assertEqual(sheet.row_dimensions[30].height, 22.5)
+        self.assertIsNone(sheet.row_dimensions[51].height)
+        for top in (13, 34):
+            self.assertEqual(sum(sheet.row_dimensions[r].height
+                                 for r in range(top, top + 16)), 234)
+            self.assertEqual(sheet.row_dimensions[top + 16].height, 30)
+        left, right = [im.anchor for im in sheet._images[:2]]
+        self.assertEqual(left.to.colOff - left._from.colOff + 15 * 9525,
+                         right.to.colOff - right._from.colOff)
+        for col in (3, 12):
+            self.assertEqual(sheet.cell(29, col).font.sz, 10)
+
+    def test_photo_expansion_preserves_cumulative_sec16_details_and_headers(self):
+        sheet = openpyxl.Workbook().active
+        for row in range(645, 667):
+            sheet.cell(row, 4, 'Sec.16-2')
+        sheet.cell(687, 6, '3.0 비파괴검사현황')
+        sheet.cell(692, 2, 'PAUT (Sec.16)')
+        for row, title in ((900, '7.0 사진대지'), (954, '6.0 사진대지')):
+            sheet.cell(row, 6, title)
+            sheet.cell(row + 5, 2, '1.1 위상배열초음파탐상검사(SEC.16)')
+        sheet.cell(1001, 2, 'end')
+        starts = MonthlyReportManager('unused.xlsx')._expand_photo_templates(sheet)
+        self.assertEqual(starts, [896, 971])
+        self.assertEqual(sheet.cell(687, 6).value, '3.0 비파괴검사현황')
+        self.assertEqual(sheet.cell(975, 6).value, '6.0 사진대지')
+        self.assertEqual(sheet.cell(1043, 2).value, 'end')
+
+    def test_quantity_table_keeps_prior_month_out_of_cumulative_month_work(self):
+        manager = MonthlyReportManager('unused.xlsx')
+        history = {
+            '2026-08-07': {'qty_data': {'MT': {'금일작업': 10, '총누계': 10}}},
+            '2026-11-25': {'qty_data': {
+                'MT': {'금일작업': 48.7382, '총누계': 58.7382},
+                'RT': {'금일작업': 287, '총누계': 287}}},
+            '2026-12-15': {'qty_data': {
+                'MT': {'전일누계': 58.7382, '금일작업': 50, '총누계': 108.7382}}},
+            '2026-12-30': {'qty_data': {
+                'MT': {'전일누계': 108.7382, '금일작업': 5.1472, '총누계': 113.8854}}},
+        }
+        dates = sorted(history)
+        summary = manager._monthly_quantities(history, dates, '2026-12')
+        self.assertEqual(summary['MT']['전월누계'], 58.7382)
+        self.assertAlmostEqual(summary['MT']['금월작업'], 55.1472)
+        self.assertEqual(summary['MT']['총누계'], 113.8854)
+        self.assertEqual(summary['RT']['전월누계'], 287)
+        self.assertEqual(summary['RT']['금월작업'], 0)
+        empty = manager._monthly_quantities(history, dates, '2027-01')
+        self.assertEqual(empty['MT']['전월누계'], 113.8854)
+        self.assertEqual(empty['MT']['금월작업'], 0)
+
+    def test_ndt_summary_and_detail_order(self):
+        groups = [
+            ('A', 'Sec.2', 'L2', '', '', '야간'),
+            ('A', 'Sec.2', 'L10', '', '', '주간'),
+            ('A', 'Sec.2-2', 'L1', '', '', '주간'),
+            ('A', 'Sec.2-10', 'L1', '', '', '주간'),
+            ('A', 'Sec.08', 'L1', '', '', '주간'),
+            ('A', 'Sec.10', 'L1', '', '', '주간'),
+            ('B', 'Sec.01', 'L1', '', '', '주간'),
+        ]
+        order = MonthlyReportManager._ndt_order
+        self.assertEqual(sorted(reversed(groups), key=order), groups)
+        details = [(group, joint) for group in groups
+                   for joint in ('S2', 'S10', 'R2', 'R10')]
+        self.assertEqual(sorted(reversed(details), key=lambda row: order(*row)), details)
+
     def test_monthly_paut_subtotal_includes_250a_night_shift(self):
         source = Path(
             'home/src/site_apps/central/src/services/monthly_report_manager.py'
