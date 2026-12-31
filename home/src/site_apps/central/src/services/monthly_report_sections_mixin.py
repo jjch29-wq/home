@@ -2374,117 +2374,41 @@ class MonthlyReportSectionsMixin:
                 cell.alignment = self.align_center
                 cell.border = self.border_thin
 
-    def _clone_safety_training_header(self, ws, start_row, header_row, insert_row):
-        import copy
-        from io import BytesIO
-        from openpyxl.drawing.image import Image as XLImage
-        from openpyxl.styles import Border, Side
-        from openpyxl.worksheet.pagebreak import Break, RowBreak
+    @staticmethod
+    def _training_blocks(logs):
+        """Estimate wrapping in the merged H:O cell and respect Excel's row-height limit."""
+        import unicodedata
+        for index_in_report, log in enumerate(logs):
+            lines = []
+            for paragraph in log['content'].split('\n'):
+                start = width = 0
+                for index, char in enumerate(paragraph):
+                    units = 2 if unicodedata.east_asian_width(char) in ('W', 'F') else 1
+                    if width + units > 40:
+                        lines.append(paragraph[start:index])
+                        start, width = index, 0
+                    width += units
+                lines.append(paragraph[start:])
+            # The first page also contains the safety instructions.
+            limit = 18 if index_in_report == 0 else 24
+            for offset in range(0, len(lines), limit):
+                part = lines[offset:offset + limit]
+                block = dict(log)
+                if len(lines) > limit:
+                    block['content'] = '\n'.join(part)
+                    if offset:
+                        block['category'] = (log.get('category') or '월간안전교육') + ' (계속)'
+                yield block, 45 if len(part) <= 4 else 14 * len(part) - 8
 
-        doc_header_start = 1
-        for row in range(start_row - 1, 0, -1):
-            val = ''.join(str(ws.cell(row=row, column=c).value or '') for c in range(1, 10)).replace(' ', '')
-            if '단가계약' in val or '월간용역진도보고서' in val:
-                doc_header_start = max(1, row - 1)
-                break
-
-        doc_header_end = doc_header_start + 4
-        source_rows = list(range(doc_header_start, doc_header_end + 1)) + [start_row - 1] + list(range(start_row, header_row + 1))
-        clone_height = len(source_rows)
-        max_col = ws.max_column
-
-        cell_snapshot, row_snapshot = [], []
-        for r in source_rows:
-            row_data = []
-            for c in range(1, max_col + 1):
-                cell = ws.cell(row=r, column=c)
-                row_data.append((cell.value, copy.copy(cell._style), copy.copy(cell.alignment), cell.number_format))
-            cell_snapshot.append(row_data)
-            row_snapshot.append((ws.row_dimensions[r].height, ws.row_dimensions[r].hidden))
-
-        merge_snapshot = []
-        for merged in list(ws.merged_cells.ranges):
-            for i, r in enumerate(source_rows):
-                if merged.min_row == r and merged.max_row == r:
-                    merge_snapshot.append((i, merged.min_col, merged.max_col))
-                    break
-
-        image_snapshot = []
-        for image in list(ws._images):
-            anchor = getattr(image, 'anchor', None)
-            if hasattr(anchor, '_from'):
-                img_r = anchor._from.row + 1
-                if doc_header_start <= img_r <= doc_header_end:
-                    image_snapshot.append((image, copy.deepcopy(anchor), img_r - doc_header_start))
-
-        # Give bottom border to previous page
-        thick = Side(style='medium')
-        for c in range(1, max_col + 1):
-            cell = ws.cell(row=insert_row - 1, column=c)
-            if cell.border and (cell.border.left or cell.border.right):
-                new_border = copy.copy(cell.border)
-                new_border.bottom = thick
-                cell.border = new_border
-
-        self._insert_rows_safely(ws, insert_row, clone_height)
-
-        for existing_image in list(ws._images):
-            anchor = getattr(existing_image, 'anchor', None)
-            if hasattr(anchor, '_from') and anchor._from.row + 1 >= insert_row:
-                anchor._from.row += clone_height
-                if hasattr(anchor, 'to'):
-                    anchor.to.row += clone_height
-
-        for offset, row_data in enumerate(cell_snapshot):
-            target_row = insert_row + offset
-            height, hidden = row_snapshot[offset]
-            ws.row_dimensions[target_row].height = height
-            ws.row_dimensions[target_row].hidden = hidden
-            for col, (value, style, alignment, number_format) in enumerate(row_data, 1):
-                cell = ws.cell(row=target_row, column=col)
-                cell.value = value
-                cell._style = copy.copy(style)
-                cell.alignment = copy.copy(alignment)
-                cell.number_format = number_format
-
-        for offset, min_col, max_col in merge_snapshot:
-            try:
-                ws.merge_cells(start_row=insert_row+offset, start_column=min_col, end_row=insert_row+offset, end_column=max_col)
-            except ValueError:
-                pass
-
-        for source_image, saved_anchor, offset in image_snapshot:
-            buffer = BytesIO()
-            image_ref = source_image.ref
-            if hasattr(image_ref, 'copy') and hasattr(image_ref, 'save'):
-                image_ref.copy().save(buffer, format=getattr(image_ref, 'format', None) or 'PNG')
-            elif isinstance(image_ref, (str, os.PathLike)):
-                with open(image_ref, 'rb') as stream:
-                    buffer.write(stream.read())
-            else:
-                old_position = image_ref.tell() if hasattr(image_ref, 'tell') else None
-                if hasattr(image_ref, 'seek'):
-                    image_ref.seek(0)
-                buffer.write(image_ref.read())
-                if old_position is not None and hasattr(image_ref, 'seek'):
-                    image_ref.seek(old_position)
-            buffer.seek(0)
-            new_image = XLImage(buffer)
-            new_image.width = source_image.width
-            new_image.height = source_image.height
-
-            new_anchor = copy.deepcopy(saved_anchor)
-            new_anchor._from.row = (insert_row + offset) - 1
-            if hasattr(new_anchor, 'to'):
-                new_anchor.to.row = new_anchor._from.row + (saved_anchor.to.row - saved_anchor._from.row)
-            new_image.anchor = new_anchor
-            ws.add_image(new_image)
-
-        if not ws.row_breaks:
-            ws.row_breaks = RowBreak()
+    def _clone_safety_training_header(self, ws, doc_start, start_row, data_row, insert_row):
+        """Copy the full report frame and all rows of the merged education heading."""
+        from openpyxl.worksheet.pagebreak import Break
+        self._insert_continuation_header(ws, insert_row, doc_start, row_count=7)
+        caption = insert_row + 7
+        self._insert_continuation_header(ws, caption, start_row, row_count=data_row - start_row)
+        ws.cell(caption, 2).value = f'{ws.cell(start_row, 2).value} (계속)'
         ws.row_breaks.append(Break(id=insert_row - 1))
-
-        return insert_row + clone_height
+        return caption + data_row - start_row
 
     def _resolve_safety_training_dir(self):
         """Find the designated education folder on the active data drive."""
@@ -2699,14 +2623,15 @@ class MonthlyReportSectionsMixin:
 
         # The template has three two-row slots followed by a spacer and
         # section 6. Reserve the missing slots before writing any merged cells.
+        blocks = list(self._training_blocks(training_logs))
         slots = {m.min_row for m in ws.merged_cells.ranges
                  if m.min_col == cols['date'] and m.max_row - m.min_row + 1 == record_row_span}
         insert_at = data_row
-        for _ in training_logs:
+        for _ in blocks:
             if insert_at not in slots:
                 break
             insert_at += record_row_span
-        extra = data_row + len(training_logs) * record_row_span - insert_at
+        extra = data_row + len(blocks) * record_row_span - insert_at
         if extra:
             self._insert_rows_safely(ws, insert_at, extra)
             for image in ws._images:
@@ -2722,14 +2647,27 @@ class MonthlyReportSectionsMixin:
                     ws.row_dimensions[reference_row + offset % record_row_span].height
                 )
 
-        max_rows_per_page = 5
-        current_data_row = data_row
-        for i, log in enumerate(training_logs):
-            # 교육내용이 여러 페이지로 늘어나는 경우에도 매 페이지마다
-            # 공통 문서 헤더와 2.0 교육현황 표 헤더를 반복한다.
-            if i > 0 and i % max_rows_per_page == 0:
-                current_data_row = self._clone_safety_training_header(ws, start_row, header_row, current_data_row)
+        # The template uses =F41 and =P41 until the final document text pass.
+        # Identify the original frame by the section title, not its formulas.
+        doc_start = next((r - 4 for r in range(start_row - 1, 4, -1)
+                          if ''.join(str(ws.cell(r, 6).value or '').split()).startswith('5.0안전관리')), None)
+        def height(first, stop):
+            return sum(ws.row_dimensions[r].height or ws.sheet_format.defaultRowHeight or 15
+                       for r in range(first, stop) if not ws.row_dimensions[r].hidden)
 
+        # Reserve 20 pt for the top spacer inserted later and room for the footer.
+        capacity = 915
+        used = height(doc_start or start_row, data_row)
+        current_data_row = data_row
+        for i, (log, row_height) in enumerate(blocks):
+            needed = row_height + height(current_data_row + 1, current_data_row + record_row_span)
+            if doc_start and used + needed > capacity:
+                current_data_row = self._clone_safety_training_header(
+                    ws, doc_start, start_row, data_row, current_data_row)
+                used = height(doc_start, doc_start + 7) + height(start_row, data_row)
+                if i == 0:
+                    reference_row = current_data_row
+            used += needed
             current_row = current_data_row
 
             # Copy formatting and merges for rows beyond the first one
@@ -2782,8 +2720,6 @@ class MonthlyReportSectionsMixin:
                 align_center.horizontal = 'center'
                 cell.alignment = align_center
 
-            lines = log['content'].split('\n')
-            estimated_height = sum(max(1, len(line)//45 + 1) for line in lines) * 20
-            ws.row_dimensions[current_row].height = max(45, estimated_height)
+            ws.row_dimensions[current_row].height = row_height
 
             current_data_row += record_row_span

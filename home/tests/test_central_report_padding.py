@@ -1095,6 +1095,45 @@ class ReportPaddingTest(unittest.TestCase):
         self.assertIn('F17:O20', ws.merged_cells)
         self.assertEqual(ws.row_breaks.brk[0].id, 16)
 
+    def test_training_continuations_keep_section_and_merged_headings(self):
+        import tempfile
+        manager = MonthlyReportManager('unused.xlsx')
+        ws = openpyxl.Workbook().active
+        ws.merge_cells('F1:O4')
+        ws['F1'] = '=F41'
+        ws['P1'] = '=P41'
+        ws.merge_cells('F5:O6')
+        ws['F5'] = '5.0 안전관리활동 및 교육현황'
+        ws['B38'] = '2.0 안전관리 교육 실시 현황'
+        for col, name in zip('BDHPRT', ('일자', '구분', '내용', '시간', '강사', '장소')):
+            ws[col+'40'] = name
+        for row in (40, 42, 44, 46):
+            for left, right in ((2, 3), (4, 7), (8, 15), (16, 17), (18, 19), (20, 23)):
+                ws.merge_cells(start_row=row, end_row=row+1, start_column=left, end_column=right)
+        ws['F50'] = '다음 장'
+        ws.row_breaks.append(Break(id=49))
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                manager, '_resolve_safety_training_dir', return_value=folder):
+            book = openpyxl.Workbook()
+            book.active.title = '교육현황'
+            book.active.append(['일자'])
+            for i in range(1, 21):
+                book.active.append([f'2026-12-{i:02}', 'MT', f'교육{i}', '1시간', '강사'])
+            book.save(Path(folder) / '지역난방_안전관리교육_202612.xlsx')
+            manager._populate_safety_training_log(ws, '2026-12', {})
+        manager._fix_report_section_header_labels(ws)
+        self.assertEqual([c.value for c in ws['H'] if str(c.value).startswith('교육')],
+                         [f'교육{i}' for i in range(1, 21)])
+        starts = [c.row for c in ws['F'] if c.value == '=F41']
+        self.assertEqual(len(starts), 3)
+        for number, start in enumerate(starts, 1):
+            self.assertIn(f'F{start}:O{start+3}', ws.merged_cells)
+            self.assertIn(f'{number}of3', ws.cell(start+4, 16).value.replace(' ', ''))
+            if number > 1:
+                self.assertIn(f'H{start+9}:O{start+10}', ws.merged_cells)
+                self.assertIn('(계속)', ws.cell(start+7, 2).value)
+        self.assertEqual(ws.cell(max(b.id for b in ws.row_breaks.brk)+1, 6).value, '다음 장')
+
     def test_safety_training_folder_follows_history_data_drive(self):
         manager = MonthlyReportManager('unused.xlsx')
         manager._history_path = (
