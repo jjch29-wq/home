@@ -825,11 +825,16 @@ class SectionLineBillingDialog(tk.Toplevel):
             f"금회 공급가액: {data['cur_supply']:,} 원  |  부가가치세: {data['cur_vat']:,} 원  |  합계금액(VAT포함): {data['cur_total']:,} 원"
         )
 
+    def _output_data(self):
+        return (self.calculate_billing_data(), self.round_var.get(),
+                self.get_section_display_name(), self.get_filter_subtitle())
+
     def generate_excel_file(self, filepath):
-        data = self.calculate_billing_data()
-        rnd = self.round_var.get()
-        sec = self.get_section_display_name()
-        sub_txt = self.get_filter_subtitle()
+        return self._write_workbook(filepath, self._output_data())
+
+    @staticmethod
+    def _write_workbook(filepath, snapshot, notify=None):
+        data, rnd, sec, sub_txt = snapshot
         sub_str = f" {sub_txt}" if sub_txt else ""
         
         wb = openpyxl.Workbook()
@@ -985,6 +990,8 @@ class SectionLineBillingDialog(tk.Toplevel):
         # ---------------------------------------------------------
         # SHEET 2: 라인별_총괄비교표 (Dynamically built per line)
         # ---------------------------------------------------------
+        if notify:
+            notify('라인별 총괄비교표 작성')
         ws2 = wb.create_sheet(title="라인별_총괄비교표")
         ws2.page_setup.orientation = ws2.ORIENTATION_LANDSCAPE
         ws2.page_setup.paperSize = ws2.PAPERSIZE_A4
@@ -1127,6 +1134,8 @@ class SectionLineBillingDialog(tk.Toplevel):
         # ---------------------------------------------------------
         # SHEET 3: 공종별_단가산출내역
         # ---------------------------------------------------------
+        if notify:
+            notify('공종별 단가 작성')
         ws3 = wb.create_sheet(title="공종별_단가산출내역")
         ws3.page_setup.orientation = ws3.ORIENTATION_LANDSCAPE
         ws3.page_setup.paperSize = ws3.PAPERSIZE_A4
@@ -1175,6 +1184,8 @@ class SectionLineBillingDialog(tk.Toplevel):
         # ---------------------------------------------------------
         # SHEET 4: 기성_원천상세내역 (Actual Line Records)
         # ---------------------------------------------------------
+        if notify:
+            notify('기성 상세내역 작성')
         ws4 = wb.create_sheet(title="기성_원천상세내역")
         ws4.page_setup.orientation = ws4.ORIENTATION_LANDSCAPE
         ws4.page_setup.paperSize = ws4.PAPERSIZE_A4
@@ -1253,6 +1264,8 @@ class SectionLineBillingDialog(tk.Toplevel):
         col_w4 = {'A': 6, 'B': 12, 'C': 27, 'D': 16, 'E': 9, 'F': 8, 'G': 10, 'H': 10, 'I': 6, 'J': 13, 'K': 15, 'L': 13, 'M': 16, 'N': 35}
         for col, w in col_w4.items(): ws4.column_dimensions[col].width = w
 
+        if notify:
+            notify('엑셀 파일 작성')
         wb.save(filepath)
         return filepath
 
@@ -1276,11 +1289,19 @@ class SectionLineBillingDialog(tk.Toplevel):
         if not filepath:
             return
             
+        self._publish_claim(filepath, pdf=False)
+
+    def _publish_claim(self, path, *, pdf):
+        from site_apps.central.src.views.export_progress import export_with_progress
+        from site_apps.central.src.services.report_output import error_detail
         try:
-            self.generate_excel_file(filepath)
-            messagebox.showinfo("저장 완료", f"기성청구 엑셀 파일이 성공적으로 생성되었습니다.\n\n{filepath}", parent=self)
-        except Exception as e:
-            messagebox.showerror("저장 오류", f"엑셀 파일 저장 중 오류가 발생했습니다:\n{e}", parent=self)
+            snapshot = self._output_data()
+        except Exception as exc:
+            messagebox.showerror('기성청구 출력 실패', error_detail(exc, '청구 수량 집계', path), parent=self)
+            return
+        write = self._write_workbook
+        export_with_progress(self, '기성청구 PDF' if pdf else '기성청구 엑셀', path,
+                             lambda output, notify: write(output, snapshot, notify), pdf=pdf)
 
     def export_pdf(self):
         if not self.get_selected_lines():
@@ -1302,45 +1323,7 @@ class SectionLineBillingDialog(tk.Toplevel):
         if not pdf_path:
             return
             
-        temp_xlsx = pdf_path.replace(".pdf", "_temp.xlsx")
-        try:
-            self.generate_excel_file(temp_xlsx)
-            
-            converted = False
-            try:
-                import win32com.client as win32
-                excel = win32.Dispatch("Excel.Application")
-                excel.Visible = False
-                excel.DisplayAlerts = False
-                try:
-                    wb = excel.Workbooks.Open(os.path.abspath(temp_xlsx))
-                    wb.ExportAsFixedFormat(0, os.path.abspath(pdf_path))
-                    wb.Close(False)
-                    converted = True
-                finally:
-                    excel.Quit()
-            except Exception:
-                converted = False
-                
-            if not converted:
-                import subprocess
-                helper_ps1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "export_pdf_helper.ps1")
-                cmd = [
-                    "powershell", "-ExecutionPolicy", "Bypass", "-File", helper_ps1,
-                    "-xlsxPath", os.path.abspath(temp_xlsx),
-                    "-pdfPath", os.path.abspath(pdf_path)
-                ]
-                res = subprocess.run(cmd, capture_output=True, text=True)
-                if res.returncode != 0:
-                    raise RuntimeError(f"PowerShell PDF 변환 실패: {res.stderr or res.stdout}")
-                
-            if os.path.exists(temp_xlsx):
-                try: os.remove(temp_xlsx)
-                except: pass
-                
-            messagebox.showinfo("발행 완료", f"기성청구 PDF 파일이 성공적으로 발행되었습니다.\n\n{pdf_path}", parent=self)
-        except Exception as e:
-            messagebox.showerror("발행 오류", f"PDF 발행 중 오류가 발생했습니다:\n{e}", parent=self)
+        self._publish_claim(pdf_path, pdf=True)
 
 
 if __name__ == '__main__':

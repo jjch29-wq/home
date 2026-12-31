@@ -3009,7 +3009,14 @@ class DailyWorkLogTab(ttk.Frame):
 
         if not file_path:
             return
-        self.auto_calculate_and_save(show_completion=False)
+        from site_apps.central.src.views.export_progress import export_with_progress
+        from site_apps.central.src.services.report_output import error_detail
+        try:
+            if self.auto_calculate_and_save(show_completion=False) is False:
+                return
+        except Exception as exc:
+            messagebox.showerror('일보 출력 중단', error_detail(exc, '일보 집계 및 저장', self.history_path), parent=self)
+            return
         # Gather all data
         data = {
             'date': self.date_entry.get(),
@@ -3040,28 +3047,11 @@ class DailyWorkLogTab(ttk.Frame):
             if any(val.strip() for val in row_dict.values()):
                 data['ndt_results'].append(row_dict)
 
-        self.save_current_history()
-        if file_path:
-            try:
-                exporter = DailyWorkLogExporter()
-                exporter.generate_excel(data, file_path)
-                messagebox.showinfo("성공", f"엑셀 파일이 생성되었습니다!\n{file_path}")
-            except Exception as e:
-                messagebox.showerror("오류", f"엑셀 출력 중 오류가 발생했습니다:\n{str(e)}")
+        export_with_progress(self, '작업·감독일보 엑셀', file_path,
+                             lambda output, notify: DailyWorkLogExporter().generate_excel(data, output))
 
     def export_ndt_summary(self):
-        try:
-            from site_apps.central.src.ndt_summary_exporter import NDTSummaryExporter
-        except ImportError:
-            NDTSummaryExporter = None
-
-        try:
-            with open(self.history_path, 'r', encoding='utf-8') as f:
-                history = json.load(f)
-        except Exception as e:
-            messagebox.showerror("오류", f"데이터 파일을 읽는 데 실패했습니다:\n{str(e)}")
-            return
-            
+        from site_apps.central.src.views.export_progress import export_with_progress
         file_path = filedialog.asksaveasfilename(
             defaultextension=".xlsx",
             filetypes=[("Excel files", "*.xlsx")],
@@ -3071,17 +3061,19 @@ class DailyWorkLogTab(ttk.Frame):
         if not file_path:
             return
             
-        try:
-            if NDTSummaryExporter is None:
-                raise ImportError("NDTSummaryExporter 모듈을 불러올 수 없습니다.")
+        history_path = self.history_path
+
+        def write(output, notify):
+            from site_apps.central.src.ndt_summary_exporter import NDTSummaryExporter
+            notify('작업일보 이력 읽기')
+            with open(history_path, encoding='utf-8') as stream:
+                history = json.load(stream)
+            notify('검사 수량 집계')
             exporter = NDTSummaryExporter(history)
-            exporter.generate(file_path)
-            messagebox.showinfo("완료", "NDT 누계 대장 엑셀 파일이 성공적으로 생성되었습니다.")
-            os.startfile(os.path.dirname(file_path))
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            messagebox.showerror("오류", f"NDT 누계 대장 생성 중 오류가 발생했습니다:\n{str(e)}")
+            notify('누계 대장 작성')
+            exporter.generate(output)
+
+        export_with_progress(self, 'NDT 누계 대장 엑셀', file_path, write, show_folder=True)
 
     def export_monthly_report(self, month=None):
         from site_apps.central.src.services.monthly_template import last_template, remember_template, remember_monthly_output
@@ -3089,8 +3081,8 @@ class DailyWorkLogTab(ttk.Frame):
         top = tk.Toplevel(self)
         top.title("월간진도보고서 엑셀 출력")
         # Allow enough vertical space for all fields and the generate button.
-        top.geometry("620x470")
-        top.minsize(620, 470)
+        top.geometry("620x510")
+        top.minsize(620, 510)
         top.transient(self)
         top.grab_set()
         
@@ -3177,8 +3169,18 @@ class DailyWorkLogTab(ttk.Frame):
         generation_status = tk.StringVar(master=top, value="생성 대기")
         ttk.Label(top, textvariable=generation_status).pack(anchor="w", padx=14, pady=8)
 
+        progress_bar = ttk.Progressbar(top, maximum=9)
+        progress_bar.pack(fill='x', padx=14)
+        stages = ('작업일보 집계', '검사 실적과 이월 수량', '기성 청구와 재고', '엑셀 작성',
+                  '표와 페이지 여백', '비파괴검사 내역', '공정사진 배치', '인쇄 영역', '파일 저장')
+
         def set_generation_stage(stage):
             self.monthly_report_active_stage = stage
+            for index, prefix in enumerate(stages):
+                if stage.startswith(prefix):
+                    progress_bar['value'] = index
+                    stage = f'{index+1}/{len(stages)} 단계  ·  {stage}'
+                    break
             generation_status.set(stage)
 
         def close_dialog():
@@ -3254,7 +3256,7 @@ class DailyWorkLogTab(ttk.Frame):
                 except ReportCancelled as error:
                     messages.put(("cancelled", str(error)))
                 except Exception as error:
-                    messages.put(("error", str(error)))
+                    messages.put(("error", error))
 
             def poll_progress():
                 while True:
@@ -3278,6 +3280,7 @@ class DailyWorkLogTab(ttk.Frame):
                         finally:
                             decisions.put(proceed)
                         continue
+                    last_stage = self.monthly_report_active_stage or "생성 준비"
                     top.unbind("<Destroy>", destroy_binding)
                     self.monthly_report_active_stage = None
                     generate_button.config(state="normal")
@@ -3285,8 +3288,11 @@ class DailyWorkLogTab(ttk.Frame):
                         generation_status.set(value)
                     elif kind == "error":
                         generation_status.set("생성 실패")
-                        messagebox.showerror("오류", f"생성 중 오류 발생:\n{value}", parent=top)
+                        from site_apps.central.src.services.report_output import error_detail
+                        messagebox.showerror('월간진도보고서 생성 실패',
+                                             error_detail(value, last_stage.rstrip('…'), save_path), parent=top)
                     elif value:
+                        progress_bar['value'] = len(stages)
                         generation_status.set("저장 완료")
                         try:
                             remember_template(tmpl_path)
@@ -3307,11 +3313,12 @@ class DailyWorkLogTab(ttk.Frame):
                     return
 
             generate_button.config(state="disabled")
+            progress_bar['value'] = 0
             set_generation_stage("생성 준비 중…")
             try:
                 Thread(target=generate, name="central-monthly-report", daemon=False).start()
             except RuntimeError as error:
-                messages.put(("error", str(error)))
+                messages.put(("error", error))
             top.after(50, poll_progress)
                 
         generate_button = ttk.Button(top, text="보고서 생성", command=do_generate)
@@ -3863,9 +3870,9 @@ class DailyWorkLogTab(ttk.Frame):
         if hasattr(self, '_commit_active_cell_editor'):
             self._commit_active_cell_editor()
         if not self._validate_rt_rows():
-            return
+            return False
         if not self._validate_hot_rows():
-            return
+            return False
         self._refresh_hot_summary()
         self._refresh_ndt_visible_columns()
         current_date = self.date_entry.get()
