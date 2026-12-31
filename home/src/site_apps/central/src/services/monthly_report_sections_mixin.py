@@ -2697,7 +2697,32 @@ class MonthlyReportSectionsMixin:
                     merged_range.max_row - merged_range.min_row,
                 ))
 
-        max_rows_per_page = 7
+        # The template has three two-row slots followed by a spacer and
+        # section 6. Reserve the missing slots before writing any merged cells.
+        slots = {m.min_row for m in ws.merged_cells.ranges
+                 if m.min_col == cols['date'] and m.max_row - m.min_row + 1 == record_row_span}
+        insert_at = data_row
+        for _ in training_logs:
+            if insert_at not in slots:
+                break
+            insert_at += record_row_span
+        extra = data_row + len(training_logs) * record_row_span - insert_at
+        if extra:
+            self._insert_rows_safely(ws, insert_at, extra)
+            for image in ws._images:
+                anchor = image.anchor
+                for marker in (getattr(anchor, '_from', None), getattr(anchor, 'to', None)):
+                    if marker is not None and marker.row + 1 >= insert_at:
+                        marker.row += extra
+            for key, row in self.table_markers.items():
+                if row >= insert_at:
+                    self.table_markers[key] += extra
+            for offset in range(extra):
+                ws.row_dimensions[insert_at + offset].height = (
+                    ws.row_dimensions[reference_row + offset % record_row_span].height
+                )
+
+        max_rows_per_page = 5
         current_data_row = data_row
         for i, log in enumerate(training_logs):
             # 교육내용이 여러 페이지로 늘어나는 경우에도 매 페이지마다
