@@ -20,10 +20,11 @@ class MonthlyReportSectionsMixin:
     def _populate_radiation_network_report(self, ws, target_ym):
         """Replace the section 6.0 screenshot with a real editable cell table."""
         title_row = None
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 30) + 1)
+                for col in range(1, min(sheet_width, 30) + 1)
             ).replace(' ', '')
             if '1.방사선안전관리통합정보망보고자료' in row_text:
                 title_row = row
@@ -36,7 +37,7 @@ class MonthlyReportSectionsMixin:
         for row in range(table_start + 1, min(ws.max_row, table_start + 80) + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 30) + 1)
+                for col in range(1, min(sheet_width, 30) + 1)
             ).replace(' ', '')
             if '6.0사진대지' in row_text:
                 next_page_start = max(table_start + 1, row - 4)
@@ -336,10 +337,11 @@ class MonthlyReportSectionsMixin:
     def _populate_owner_report_rows(self, ws, target_ym, source_path):
         """Fill the existing section 6.0 template rows from a selected file."""
         title_row = None
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 30) + 1)
+                for col in range(1, min(sheet_width, 30) + 1)
             ).replace(' ', '')
             if '1.방사선안전관리통합정보망보고자료' in row_text:
                 title_row = row
@@ -479,7 +481,7 @@ class MonthlyReportSectionsMixin:
 
         reference_styles = [
             copy.copy(ws.cell(data_start, col)._style)
-            for col in range(1, ws.max_column + 1)
+            for col in range(1, sheet_width + 1)
         ]
         for _ in pages[1:]:
             inserted_header_rows = self._insert_status_continuation(
@@ -728,10 +730,11 @@ class MonthlyReportSectionsMixin:
         has_data = bool(defects_by_welder or retests_by_welder or original_counts_by_welder)
 
         title_row = None
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ).replace(' ', '').replace('\n', '').upper()
             if (
                 section_number in row_text
@@ -750,7 +753,7 @@ class MonthlyReportSectionsMixin:
         for row in range(title_row + 1, min(title_row + 7, ws.max_row + 1)):
             current_headers = {}
             current_id_col = None
-            for col in range(1, ws.max_column + 1):
+            for col in range(1, sheet_width + 1):
                 label = ''.join(str(ws.cell(row=row, column=col).value or '').split()).upper()
                 if label == 'ID':
                     current_id_col = col
@@ -769,7 +772,7 @@ class MonthlyReportSectionsMixin:
         original_count_col = None
         defect_rate_col = None
         for row in range(title_row + 1, header_row + 1):
-            for col in range(1, ws.max_column + 1):
+            for col in range(1, sheet_width + 1):
                 label = ''.join(str(ws.cell(row=row, column=col).value or '').split()).upper()
                 if '불합격부' in label and '재검사' in label and ('(A)' in label or label.endswith('A')):
                     retest_col = col
@@ -788,7 +791,7 @@ class MonthlyReportSectionsMixin:
         for row in range(header_row + 1, min(header_row + 30, ws.max_row + 1)):
             values = [
                 ''.join(str(ws.cell(row=row, column=col).value or '').split()).upper()
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ]
             if any(value in {'TOTAL', '총계'} for value in values):
                 total_row = row
@@ -862,7 +865,7 @@ class MonthlyReportSectionsMixin:
                 ws.row_dimensions[r].hidden = True
 
             # 합계(TOTAL) 행의 값들도 초기화
-            for c in range(msg_col + 1, ws.max_column + 1):
+            for c in range(msg_col + 1, sheet_width + 1):
                 cell = ws.cell(row=total_row, column=c)
                 if type(cell).__name__ != 'MergedCell':
                     cell.value = ""
@@ -878,7 +881,7 @@ class MonthlyReportSectionsMixin:
             style_source_row = max(data_start, total_row - 1)
             row_style = [
                 copy.copy(ws.cell(row=style_source_row, column=col)._style)
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ]
             row_height = ws.row_dimensions[style_source_row].height
             self._insert_rows_safely(ws, total_row, extra_rows)
@@ -1071,11 +1074,12 @@ class MonthlyReportSectionsMixin:
         reference_header_start = None
         reference_logo_anchor = None
         reference_logo_size = None
+        sheet_width = ws.max_column
         if photo_section_start is not None:
             for row in range(1, photo_section_start):
                 row_text = ''.join(
                     str(ws.cell(row=row, column=col).value or '')
-                    for col in range(1, min(ws.max_column, 23) + 1)
+                    for col in range(1, min(sheet_width, 23) + 1)
                 ).replace(' ', '').replace('\n', '')
                 if '6.0\ubc29\uc0ac\uc120\uc548\uc804\uad00\ub9ac\ud1b5\ud569\uc815\ubcf4\ub9dd\ubcf4\uace0\uc790\ub8cc' in row_text:
                     reference_start = max(1, row - 4)
@@ -1147,7 +1151,7 @@ class MonthlyReportSectionsMixin:
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ).replace(' ', '').upper()
             for process, keywords in title_keywords.items():
                 if process in page_layouts:
@@ -1168,7 +1172,7 @@ class MonthlyReportSectionsMixin:
             for row in range(600, ws.max_row + 1):
                 row_text = ''.join(
                     str(ws.cell(row=row, column=col).value or '')
-                    for col in range(1, ws.max_column + 1)
+                    for col in range(1, sheet_width + 1)
                 ).replace(' ', '').upper()
                 if '침투탐상검사' in row_text and 'SEC.16' in row_text:
                     page_layouts['PT'] = {
@@ -1206,7 +1210,7 @@ class MonthlyReportSectionsMixin:
         for row in range(600, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ).replace(' ', '').upper()
             if 'SEC.16' not in row_text:
                 continue
@@ -1523,7 +1527,7 @@ class MonthlyReportSectionsMixin:
 
             branch_name = ''
             for row in range(header_start, header_end + 1):
-                for col in range(1, min(ws.max_column, 23) + 1):
+                for col in range(1, min(sheet_width, 23) + 1):
                     value = str(ws.cell(row=row, column=col).value or '').strip()
                     if col <= 5 and '\uc9c0\uc0ac' in value and not branch_name:
                         branch_name = value
@@ -1734,10 +1738,11 @@ class MonthlyReportSectionsMixin:
             'PT': ('침투탐상검사',),
         }
         pages_to_delete = []
+        sheet_width = ws.max_column
         for row in range(600, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ).replace(' ', '').upper()
             if 'SEC.16' not in row_text:
                 continue
@@ -1900,10 +1905,11 @@ class MonthlyReportSectionsMixin:
         from openpyxl.worksheet.pagebreak import Break
 
         # Reuse an existing generated/template PT page when present.
+        sheet_width = ws.max_column
         for row in range(600, ws.max_row + 1):
             text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ).replace(' ', '').upper()
             if '침투탐상검사' in text and ('SEC.16' in text or 'PT' in text):
                 return row
@@ -1913,7 +1919,7 @@ class MonthlyReportSectionsMixin:
         for row in range(600, ws.max_row + 1):
             text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, ws.max_column + 1)
+                for col in range(1, sheet_width + 1)
             ).replace(' ', '').upper()
             if source_title_row is None and '자분탐상검사' in text and 'SEC.16' in text:
                 source_title_row = row
@@ -1926,7 +1932,7 @@ class MonthlyReportSectionsMixin:
         source_start = source_title_row - 9
         source_end = source_start + page_rows - 1
         insert_row = rt_title_row - 9 + page_rows
-        max_col = ws.max_column
+        max_col = sheet_width
 
         cells = []
         for row in range(source_start, source_end + 1):
@@ -2251,8 +2257,8 @@ class MonthlyReportSectionsMixin:
 
         default = float(ws.sheet_format.defaultRowHeight or 15)
         adjusted = 0
-        for row in range(1, ws.max_row + 1):
-            cells = [cell for cell in ws[row] if cell.value is not None]
+        for row, row_cells in enumerate(ws.iter_rows(), 1):
+            cells = [cell for cell in row_cells if cell.value is not None]
             if not any(''.join(str(cell.value).split()) == '1.사진대지'
                        for cell in cells):
                 continue
@@ -2271,8 +2277,11 @@ class MonthlyReportSectionsMixin:
         """Separate the photo caption from the report frame using its spacer."""
         from copy import copy
 
-        for row in range(1, ws.max_row):
-            cells = [cell for cell in ws[row] if cell.value is not None]
+        last_row = ws.max_row
+        for row, row_cells in enumerate(ws.iter_rows(), 1):
+            if row == last_row:
+                break
+            cells = [cell for cell in row_cells if cell.value is not None]
             if not any(''.join(str(cell.value).split()) == '1.사진대지'
                        for cell in cells):
                 continue
@@ -2345,7 +2354,7 @@ class MonthlyReportSectionsMixin:
                     data = ET.tostring(root, encoding='utf-8')
                 dst.writestr(part, data)
 
-    def _save_workbook_with_fallback(self, wb, output_path):
+    def _save_workbook_with_fallback(self, wb, output_path, verify_history=None):
         """Save the report, avoiding a hard failure when Excel locks the file.
 
         Windows denies overwriting an xlsx that is already open in Excel.  In
@@ -2382,6 +2391,8 @@ class MonthlyReportSectionsMixin:
                     self._write_photo_frames(source, temporary_path, positions)
             else:
                 wb.save(temporary_path)
+            if verify_history:
+                verify_history()
             try:
                 os.replace(temporary_path, output_path)
                 return output_path

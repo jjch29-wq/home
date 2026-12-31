@@ -7,10 +7,8 @@ from site_apps.central.src.rt_quantities import corrected_rt_history, rt_counts
 from site_apps.central.src.services.ndt_calculator import calculate_billing
 
 
-def build_work_log_billing_records(history, start, end, *, material_costs, labor_costs,
-                                   contracts=None, location='열배관', overhead_rate=1.1,
-                                   technical_fee_rate=.2, company_filter='전체',
-                                   section_filter='전체', line_filter='전체'):
+def group_work_log_quantities(history, start, end, company_filter='전체',
+                              section_filter='전체', line_filter='전체'):
     start_date = date.fromisoformat(start) if start else date.min
     end_date = date.fromisoformat(end) if end else date.max
     if start_date > end_date:
@@ -72,6 +70,14 @@ def build_work_log_billing_records(history, start, end, *, material_costs, labor
             group = groups.setdefault(key, {'qty': Decimal(0), 'indices': []})
             group['qty'] += quantity
             group['indices'].append(index)
+    return groups
+
+
+def build_work_log_billing_records(history, start, end, *, material_costs, labor_costs,
+                                   contracts=None, location='열배관', overhead_rate=1.1,
+                                   technical_fee_rate=.2, company_filter='전체',
+                                   section_filter='전체', line_filter='전체'):
+    groups = group_work_log_quantities(history, start, end, company_filter, section_filter, line_filter)
     records = []
     for (day, company, work_category, method, material, work_time, section, line), group in groups.items():
         qty = float(group['qty'].quantize(Decimal('.0001')))

@@ -36,7 +36,8 @@ class MonthlyReportPaginationMixin:
         import copy
 
         bridged = []
-        for row in range(2, ws.max_row):
+        last_row, last_col = ws.max_row, min(ws.max_column, 23)
+        for row in range(2, last_row):
             dimension = ws.row_dimensions[row]
             height = float(
                 dimension.height
@@ -46,7 +47,7 @@ class MonthlyReportPaginationMixin:
             if height > 2.1 or dimension.hidden:
                 continue
             if any(ws.cell(row=row, column=col).value not in (None, '')
-                   for col in range(2, min(ws.max_column, 23) + 1)):
+                   for col in range(2, last_col + 1)):
                 continue
 
             previous = row - 1
@@ -55,7 +56,7 @@ class MonthlyReportPaginationMixin:
             ).strip():
                 previous -= 1
             following = row + 1
-            while following <= ws.max_row and following <= row + 3 and not str(
+            while following <= last_row and following <= row + 3 and not str(
                 ws.cell(following, 3).value or ''
             ).strip():
                 following += 1
@@ -67,7 +68,7 @@ class MonthlyReportPaginationMixin:
             if following_seq != previous_seq + 1:
                 continue
 
-            for col in range(2, min(ws.max_column, 23) + 1):
+            for col in range(2, last_col + 1):
                 source = ws.cell(previous, col).border
                 target = ws.cell(row, col)
                 border = copy.copy(target.border)
@@ -87,7 +88,8 @@ class MonthlyReportPaginationMixin:
         """Hide tiny blank remnants between consecutive detail records."""
         collapsed = []
         row = 2
-        while row < ws.max_row:
+        last_row, last_col = ws.max_row, min(ws.max_column, 23)
+        while row < last_row:
             dimension = ws.row_dimensions[row]
             height = float(
                 dimension.height
@@ -96,7 +98,7 @@ class MonthlyReportPaginationMixin:
             )
             is_blank = not any(
                 str(ws.cell(row=row, column=col).value or '').strip()
-                for col in range(2, min(ws.max_column, 23) + 1)
+                for col in range(2, last_col + 1)
             )
             if dimension.hidden or height > 2.1 or not is_blank:
                 row += 1
@@ -104,7 +106,7 @@ class MonthlyReportPaginationMixin:
 
             start = row
             end = row
-            while end + 1 < ws.max_row and end - start < 2:
+            while end + 1 < last_row and end - start < 2:
                 next_dim = ws.row_dimensions[end + 1]
                 next_height = float(
                     next_dim.height
@@ -113,7 +115,7 @@ class MonthlyReportPaginationMixin:
                 )
                 next_blank = not any(
                     str(ws.cell(row=end + 1, column=col).value or '').strip()
-                    for col in range(2, min(ws.max_column, 23) + 1)
+                    for col in range(2, last_col + 1)
                 )
                 if next_dim.hidden or next_height > 2.1 or not next_blank:
                     break
@@ -136,6 +138,39 @@ class MonthlyReportPaginationMixin:
             row = end + 1
         return collapsed
 
+    @staticmethod
+    def _move_report_merges(ws, index, delta):
+        """Row moves already carry merged cells and their borders with them."""
+        # Bounds are part of a range's hash. Detach before shifting and
+        # rebuild the set once, without calling merge_cells for intact ranges.
+        ranges = list(ws.merged_cells.ranges)
+        ws.merged_cells.ranges = []
+        boundary = index + max(0, -delta)
+        resized = []
+        for area in ranges:
+            if area.min_row >= boundary:
+                area.shift(row_shift=delta)
+            elif area.min_row >= index and area.max_row < boundary:
+                continue
+            elif area.max_row >= index:
+                if delta > 0:
+                    area.max_row += delta
+                else:
+                    # If deletion removed the anchor, the first remaining
+                    # cell is a read-only placeholder. Restore a writable cell.
+                    if area.min_row >= index:
+                        key = (index, area.min_col)
+                        if isinstance(ws._cells.get(key), MergedCell):
+                            ws._cells[key] = Cell(ws, row=index, column=area.min_col)
+                    area.min_row = min(index, area.min_row)
+                    area.max_row = max(index - 1, area.max_row + delta)
+                resized.append(area)
+                continue
+            ws.merged_cells.ranges.add(area)
+        for area in resized:
+            if area.min_row != area.max_row or area.min_col != area.max_col:
+                ws.merge_cells(str(area))
+
     def _insert_rows_safely(self, ws, insert_idx, amount):
         """
         openpyxl의 병합 셀 깨집 버그를 우회하여 안전하게 행을 삽입합니다.
@@ -143,12 +178,8 @@ class MonthlyReportPaginationMixin:
         """
         from openpyxl.worksheet.cell_range import CellRange
         from openpyxl.worksheet.pagebreak import Break
-        # 1. 모든 병합 정보 백업
-        old_merges = [str(m) for m in ws.merged_cells.ranges]
-        # 2. 병합 정보 초기화 (에러 원인 제거)
-        ws.merged_cells.ranges = []
-        # 3. 안전하게 빈 행 삽입
         ws.insert_rows(insert_idx, amount)
+        self._move_report_merges(ws, insert_idx, amount)
 
         # openpyxl bug: manually shift row_dimensions down
         import copy
@@ -160,14 +191,6 @@ class MonthlyReportPaginationMixin:
                 new_dim.worksheet = ws
                 ws.row_dimensions[r + amount] = new_dim
                 del ws.row_dimensions[r]
-        # 4. 백업된 병합 정보를 위치에 맞게 수정하여 다시 적용
-        for m_str in old_merges:
-            cr = CellRange(m_str)
-            if cr.min_row >= insert_idx:
-                cr.shift(row_shift=amount)   # 삽입 위치 아래 병합셀 밀어냄
-            elif cr.min_row < insert_idx <= cr.max_row:
-                cr.expand(down=amount)       # 삽입 위치에 걸치는 병합셀 늘림
-            ws.merge_cells(str(cr))
 
         # 5. 페이지 브레이크(로고/쪽번호 위치) 보정
         if ws.row_breaks and ws.row_breaks.brk:
@@ -195,16 +218,8 @@ class MonthlyReportPaginationMixin:
         """
         from openpyxl.worksheet.cell_range import CellRange
         from openpyxl.worksheet.pagebreak import Break
-        # 1. 삭제 범위에 완전히 포함되지 않는 병합 보존
-        old_merges = []
-        for m in ws.merged_cells.ranges:
-            if m.min_row >= delete_idx and m.max_row < delete_idx + amount:
-                continue  # 삭제될 행 안에만 있는 병합은 제거
-            old_merges.append(str(m))
-
-        ws.merged_cells.ranges = []
-        # 2. 행 삭제
         ws.delete_rows(delete_idx, amount)
+        self._move_report_merges(ws, delete_idx, -amount)
 
         # openpyxl bug: manually shift row_dimensions up
         import copy
@@ -218,17 +233,6 @@ class MonthlyReportPaginationMixin:
                 new_dim.worksheet = ws
                 ws.row_dimensions[r - amount] = new_dim
                 del ws.row_dimensions[r]
-        # 3. 병합 정보 복원 (삭제 위치 기준으로 조정)
-        for m_str in old_merges:
-            cr = CellRange(m_str)
-            if cr.min_row >= delete_idx + amount:
-                cr.shift(row_shift=-amount)   # 삭제 아래 병합셀 당김
-            elif cr.max_row >= delete_idx + amount:
-                cr.max_row -= amount          # 범위에 걸치는 병합셀 축소
-            try:
-                ws.merge_cells(str(cr))
-            except Exception:
-                pass
 
         # Adjust page breaks after deleted rows.
         if ws.row_breaks and ws.row_breaks.brk:
@@ -843,9 +847,10 @@ class MonthlyReportPaginationMixin:
         elif re.match(r'^\s*2\.[1-9]', subsection):
             parent_token = '2.0비파괴검사세부현황'
         if parent_token:
+            last_col = min(ws.max_column, 23)
             for row in range(title_row - 1, 0, -1):
                 text = ''.join(str(ws.cell(row, col).value or '')
-                               for col in range(1, min(ws.max_column, 23) + 1))
+                               for col in range(1, last_col + 1))
                 if ''.join(text.split()).upper().startswith(parent_token):
                     parent_row = row
                     break
@@ -1498,10 +1503,11 @@ class MonthlyReportPaginationMixin:
         """
         from openpyxl.worksheet.pagebreak import Break
 
+        sheet_width = ws.max_column
         def row_text(row):
             return ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
 
         def section_header_starts(section_token):
@@ -1587,7 +1593,7 @@ class MonthlyReportPaginationMixin:
                 continue
             if any(
                 str(ws.cell(row=row, column=col).value or '').strip()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             ):
                 continue
             ws.row_dimensions[row].hidden = False
@@ -1604,7 +1610,7 @@ class MonthlyReportPaginationMixin:
         # A copied continuation caption may already contain the suffix. The
         # repagination step is free to copy it again, so normalize it once.
         for row in range(first_ndt, first_defect):
-            for col in range(1, min(ws.max_column, 23) + 1):
+            for col in range(1, min(sheet_width, 23) + 1):
                 cell = ws.cell(row=row, column=col)
                 if isinstance(cell.value, str):
                     while '(계속) (계속)' in cell.value:
@@ -1915,11 +1921,12 @@ class MonthlyReportPaginationMixin:
         framed_starts = {m.min_row for m in ws.merged_cells.ranges
                          if m.min_col == 6 and m.max_col == 15
                          and m.max_row >= m.min_row + 2}
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             if framed_starts and row not in framed_starts:
                 continue
             text = ''.join(str(ws.cell(row, col).value or '')
-                           for col in range(1, min(ws.max_column, 23) + 1))
+                           for col in range(1, min(sheet_width, 23) + 1))
             if '월간용역진도보고서' not in ''.join(text.split()):
                 continue
             section = ''.join(str(ws.cell(r, 6).value or '')
@@ -1945,9 +1952,10 @@ class MonthlyReportPaginationMixin:
     def _remove_duplicate_ndt_detail_captions(self, ws, start, end):
         """Keep one 2.0 title in the continuous body before repagination."""
         seen = False
+        last_col = min(ws.max_column, 23)
         for row in range(start, end):
             text = ''.join(str(ws.cell(row, col).value or '')
-                           for col in range(1, min(ws.max_column, 23) + 1))
+                           for col in range(1, last_col + 1))
             if not ''.join(text.split()).startswith('2.0비파괴검사세부현황'):
                 continue
             if not seen:
@@ -1963,15 +1971,16 @@ class MonthlyReportPaginationMixin:
         from copy import copy
 
         changed = False
+        sheet_width = ws.max_column
         for row in range(2, ws.max_row + 1):
             text = ''.join(str(ws.cell(row, col).value or '')
-                           for col in range(1, min(ws.max_column, 23) + 1))
+                           for col in range(1, min(sheet_width, 23) + 1))
             compact = ''.join(text.split()).upper()
             if not compact.startswith('1.0비파괴검사'):
                 continue
             previous = row - 1
             if any(ws.cell(previous, col).value is not None
-                   for col in range(1, min(ws.max_column, 23) + 1)):
+                   for col in range(1, min(sheet_width, 23) + 1)):
                 continue
             if any(m.min_row <= previous <= m.max_row
                    for m in ws.merged_cells.ranges):
@@ -2038,16 +2047,17 @@ class MonthlyReportPaginationMixin:
                 dim.height if dim.height is not None else default)
 
         headers = []
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             text = ''.join(str(ws.cell(row, col).value or '')
-                           for col in range(1, min(ws.max_column, 23) + 1))
+                           for col in range(1, min(sheet_width, 23) + 1))
             if '월간용역진도보고서' in ''.join(text.split()):
                 headers.append(row)
         captions = []
         for start in headers:
             for row in range(start + 7, min(start + 14, ws.max_row + 1)):
                 text = ''.join(str(ws.cell(row, col).value or '')
-                               for col in range(1, min(ws.max_column, 23) + 1))
+                               for col in range(1, min(sheet_width, 23) + 1))
                 compact = ''.join(text.split()).upper()
                 if not compact:
                     continue
@@ -2086,9 +2096,10 @@ class MonthlyReportPaginationMixin:
         """Add space below SECTION captions before calculating page breaks."""
         from copy import copy
 
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             text = ''.join(str(ws.cell(row, col).value or '')
-                           for col in range(1, min(ws.max_column, 23) + 1))
+                           for col in range(1, min(sheet_width, 23) + 1))
             if not ''.join(text.split()).upper().startswith(
                 '1.2SECTION별검사'.upper()
             ):
@@ -2207,8 +2218,9 @@ class MonthlyReportPaginationMixin:
     def _find_next_document_header(self, ws, after_row, search_rows=80):
         """Locate the next real monthly-report header instead of assuming an offset."""
         end_row = min(ws.max_row, after_row + search_rows)
+        last_col = min(ws.max_column, 30)
         for row in range(after_row + 1, end_row + 1):
-            for col in range(1, min(ws.max_column, 30) + 1):
+            for col in range(1, last_col + 1):
                 value = str(ws.cell(row=row, column=col).value or '')
                 compact = value.replace(' ', '').replace('\n', '')
                 if '월간용역진도보고서' in compact:
@@ -2218,7 +2230,7 @@ class MonthlyReportPaginationMixin:
         # contain the final report wording.  The fixed 3.0 title is four rows
         # below the beginning of the document header in this template.
         for row in range(after_row + 1, end_row + 1):
-            for col in range(1, min(ws.max_column, 30) + 1):
+            for col in range(1, last_col + 1):
                 value = str(ws.cell(row=row, column=col).value or '')
                 compact = value.replace(' ', '').replace('\n', '')
                 if '3.0비파괴검사현황' in compact:
@@ -2275,10 +2287,11 @@ class MonthlyReportPaginationMixin:
         )
         required_breaks = set()
         obsolete_breaks = set()
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             compact = ''.join(row_text.split())
             if not any(title in compact for title in section_titles):
@@ -2288,7 +2301,7 @@ class MonthlyReportPaginationMixin:
             for candidate in range(max(1, row - 6), row + 1):
                 candidate_text = ''.join(
                     str(ws.cell(row=candidate, column=col).value or '')
-                    for col in range(1, min(ws.max_column, 23) + 1)
+                    for col in range(1, min(sheet_width, 23) + 1)
                 )
                 candidate_compact = ''.join(candidate_text.split())
                 if '월간용역진도보고서' in candidate_compact:
@@ -2449,17 +2462,18 @@ class MonthlyReportPaginationMixin:
         import copy
 
         header_starts = []
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             if '3.0비파괴검사현황' not in ''.join(row_text.split()):
                 continue
             for candidate in range(max(1, row - 6), row + 1):
                 candidate_text = ''.join(
                     str(ws.cell(row=candidate, column=col).value or '')
-                    for col in range(1, min(ws.max_column, 23) + 1)
+                    for col in range(1, min(sheet_width, 23) + 1)
                 )
                 if '월간용역진도보고서' in ''.join(candidate_text.split()):
                     header_starts.append(candidate)
@@ -2514,7 +2528,7 @@ class MonthlyReportPaginationMixin:
             page_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
                 for row in range(page_start, page_end)
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             if '(계속)' in page_text:
                 continuation_bodies.append((page_start + 7, page_end))
@@ -2550,12 +2564,13 @@ class MonthlyReportPaginationMixin:
         framed_starts = {m.min_row for m in ws.merged_cells.ranges
                          if m.min_col == 6 and m.max_col == 15
                          and m.max_row >= m.min_row + 2}
+        sheet_width = ws.max_column
         for row in range(first_row, ws.max_row + 1):
             if reference_toc and framed_starts and row not in framed_starts:
                 continue
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             if '월간용역진도보고서' in ''.join(row_text.split()):
                 header_starts.append(row)
@@ -2590,7 +2605,7 @@ class MonthlyReportPaginationMixin:
             toc_start = next((start for start in header_starts if any(
                 ''.join(str(ws.cell(row, col).value or '').split()) == '목차'
                 for row in range(start, min(start + 7, ws.max_row + 1))
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             ) and any(start <= image.anchor._from.row + 1 <= start + 6
                       for image in logo_images)), None)
             if toc_start is None:
@@ -2766,10 +2781,11 @@ class MonthlyReportPaginationMixin:
         eliminating that phantom page.
         """
         header_starts = []
+        sheet_width = ws.max_column
         for row in range(300, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             if '월간용역진도보고서' in ''.join(row_text.split()):
                 header_starts.append(row)
@@ -2783,11 +2799,11 @@ class MonthlyReportPaginationMixin:
             spacer_row = header_start - 1
             is_blank = all(
                 not str(ws.cell(row=spacer_row, column=col).value or '').strip()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             previous_is_blank = spacer_row > 1 and all(
                 not str(ws.cell(row=spacer_row - 1, column=col).value or '').strip()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             if is_blank and not previous_is_blank and spacer_row not in image_rows:
                 ws.row_dimensions[spacer_row].height = 1.0
@@ -2796,10 +2812,11 @@ class MonthlyReportPaginationMixin:
     def _compact_weld_defect_trailing_spacers(self, ws):
         """Compact only unused rows at the end of the 4.0 defect page."""
         section_rows = []
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             compact = ''.join(row_text.split())
             if '4.0' in compact and '용접' in compact and '불량' in compact:
@@ -2816,7 +2833,7 @@ class MonthlyReportPaginationMixin:
         last_content_row = page_end
         while last_content_row > section_row and all(
             not str(ws.cell(row=last_content_row, column=col).value or '').strip()
-            for col in range(1, min(ws.max_column, 23) + 1)
+            for col in range(1, min(sheet_width, 23) + 1)
         ):
             last_content_row -= 1
 
@@ -2842,10 +2859,11 @@ class MonthlyReportPaginationMixin:
             dim = ws.row_dimensions[r]
             return 0 if dim.hidden else float(dim.height if dim.height is not None else default)
         start = 1
+        sheet_width = ws.max_column
         for end in ends:
             title = ''.join(str(ws.cell(r, c).value or '')
                             for r in range(start, min(end, start + 10) + 1)
-                            for c in range(1, min(ws.max_column, 23) + 1))
+                            for c in range(1, min(sheet_width, 23) + 1))
             if '사진대지' not in ''.join(title.split()):
                 start = end + 1
                 continue
@@ -2860,7 +2878,7 @@ class MonthlyReportPaginationMixin:
                 if excess <= 0:
                     break
                 if any(ws.cell(r, c).value is not None
-                       for c in range(1, min(ws.max_column, 23) + 1)):
+                       for c in range(1, min(sheet_width, 23) + 1)):
                     break
                 reduction = min(excess + .01, max(0, height(r) - 1))
                 if reduction:
@@ -3076,10 +3094,11 @@ class MonthlyReportPaginationMixin:
 
     def _compact_ndt_method_spacers(self, ws):
         """Keep a trailing PT table with its repeated 3.0 page header."""
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             compact = ''.join(row_text.split()).upper()
             if '2.4' not in compact or 'PT' not in compact:
@@ -3087,7 +3106,7 @@ class MonthlyReportPaginationMixin:
             spacer_row = row - 1
             while spacer_row > 1 and all(
                 not str(ws.cell(row=spacer_row, column=col).value or '').strip()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             ):
                 ws.row_dimensions[spacer_row].height = 1.0
                 ws.row_dimensions[spacer_row].hidden = False
@@ -3098,10 +3117,11 @@ class MonthlyReportPaginationMixin:
         from openpyxl.worksheet.pagebreak import Break
 
         pt_title_row = None
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             compact = ''.join(row_text.split()).upper()
             if '2.4' in compact and 'PT' in compact:
@@ -3114,7 +3134,7 @@ class MonthlyReportPaginationMixin:
         for row in range(pt_title_row + 1, min(pt_title_row + 10, ws.max_row) + 1):
             if any(
                 'TOTAL' in str(ws.cell(row=row, column=col).value or '').upper()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             ):
                 pt_total_row = row
                 break
@@ -3272,6 +3292,7 @@ class MonthlyReportPaginationMixin:
         # with the merged page above; place it in the reserved blank area below
         # the PAUT minimum-specification heading, not over the preceding MT/RT
         # paragraphs.
+        sheet_width = ws.max_column
         for image in ws._images:
             anchor = getattr(image, 'anchor', None)
             if not hasattr(anchor, '_from'):
@@ -3282,11 +3303,11 @@ class MonthlyReportPaginationMixin:
                     row for row in range(290, 306)
                     if 'PAUT' in ''.join(
                         str(ws.cell(row=row, column=col).value or '')
-                        for col in range(1, min(ws.max_column, 23) + 1)
+                        for col in range(1, min(sheet_width, 23) + 1)
                     ).upper()
                     and '최소사양' in ''.join(
                         str(ws.cell(row=row, column=col).value or '')
-                        for col in range(1, min(ws.max_column, 23) + 1)
+                        for col in range(1, min(sheet_width, 23) + 1)
                     )
                 ), 299)
                 target_row = heading_row + 1
@@ -3306,7 +3327,7 @@ class MonthlyReportPaginationMixin:
         for row in range(300, 315):
             row_text = ''.join(
                 str(ws.cell(row=row, column=col).value or '')
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             if 'Raw Data' in row_text:
                 paragraph_start = row
@@ -3317,13 +3338,13 @@ class MonthlyReportPaginationMixin:
             if all(
                 not str(ws.cell(row=row, column=col).value or '').strip()
                 for row in target_rows
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             ):
                 source_order = target_rows + paragraph_rows
                 destination_order = paragraph_rows + target_rows
                 row_map = dict(zip(source_order, destination_order))
                 affected_rows = set(source_order)
-                max_col = ws.max_column
+                max_col = sheet_width
 
                 cells = {}
                 dimensions = {}
@@ -3404,7 +3425,7 @@ class MonthlyReportPaginationMixin:
                 continue
             is_blank = all(
                 not str(ws.cell(row=row, column=col).value or '').strip()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             )
             if is_blank:
                 ws.row_dimensions[row].height = 1.0
@@ -3417,7 +3438,7 @@ class MonthlyReportPaginationMixin:
         trailing_is_blank = all(
             not str(ws.cell(row=row, column=col).value or '').strip()
             for row in trailing_rows
-            for col in range(1, ws.max_column + 1)
+            for col in range(1, sheet_width + 1)
         )
         trailing_has_merge = any(
             merged.min_row <= trailing_end and merged.max_row >= trailing_start
@@ -3575,8 +3596,9 @@ class MonthlyReportPaginationMixin:
         """Restore the document number in every repeated report header."""
         document_text = f'\ubb38\uc11c\ubc88\ud638 : \uc6d4\uac04\uc6a9\uc5ed\uc9c4\ub3c4\ubcf4\uace0\uc11c {doc_num}\ud638'
         updated = set()
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
-            for col in range(16, min(ws.max_column, 23) + 1):
+            for col in range(16, min(sheet_width, 23) + 1):
                 value = str(ws.cell(row=row, column=col).value or '')
                 compact = value.replace(' ', '').replace('\n', '')
                 if '\uac1c\uc815\ubc88\ud638' not in compact:
@@ -3611,10 +3633,11 @@ class MonthlyReportPaginationMixin:
         # Locate the real TOC page by its common-header caption and page label;
         # this avoids matching the larger body title farther down the page.
         toc_header_row = None
+        sheet_width = ws.max_column
         for row in range(1, ws.max_row + 1):
             values = [
                 str(ws.cell(row=row, column=col).value or '').strip()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             ]
             if '목 차' in values and any('쪽' in value and '번호' in value for value in values):
                 toc_header_row = row
@@ -3629,7 +3652,7 @@ class MonthlyReportPaginationMixin:
         expected_labels = {f'{number}.0' for number in range(1, 8)}
         entry_rows = {}
         for row in range(toc_header_row + 1, page_end + 1):
-            for col in range(1, min(ws.max_column, 12) + 1):
+            for col in range(1, min(sheet_width, 12) + 1):
                 value = str(ws.cell(row=row, column=col).value or '').strip()
                 if value in expected_labels:
                     entry_rows[value] = row
@@ -3701,10 +3724,11 @@ class MonthlyReportPaginationMixin:
         )
 
         normalized_headers = set()
+        sheet_width = ws.max_column
         for section_row in range(1, ws.max_row + 1):
             row_values = [
                 str(ws.cell(row=section_row, column=col).value or '').strip()
-                for col in range(1, min(ws.max_column, 23) + 1)
+                for col in range(1, min(sheet_width, 23) + 1)
             ]
             compact_values = [''.join(value.split()) for value in row_values]
             section_text = next(

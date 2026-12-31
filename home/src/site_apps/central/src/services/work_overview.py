@@ -8,25 +8,75 @@ import pandas as pd
 from site_apps.central.src.models.material_model import _is_consumable_material_impl
 from site_apps.central.src.models.stock_review import review_stock
 from site_apps.central.src.services.inspection_review import compare_month
+from site_apps.central.src.services.billing_claim_history import compare_claims
 from site_apps.central.src.services.monthly_template import monthly_output
 from site_apps.central.src.services.pnl_dashboard_service import build_pnl_report
 from site_apps.central.src.services.pnl_review import review_issues
 from site_apps.central.src.utils.helpers import clean_nan_impl, normalize_id
 
 
-def snapshot(app):
+def stock_snapshot(app):
     """Capture tables before dispatching work. No Tk objects go to the worker."""
     data = SimpleNamespace()
-    for key in ('daily_usage_df', 'materials_df', 'transactions_df', 'budget_df', 'settings_df'):
+    for key in ('daily_usage_df', 'materials_df', 'transactions_df'):
         setattr(data, key, getattr(app, key).copy(deep=True))
     for key in ('vehicles', 'equipments', 'ndt_materials_all'):
         setattr(data, key, tuple(getattr(app, key, ())))
-    salaries = app.get_base_salaries()
-    data.get_base_salaries = lambda: salaries
     data.normalize_id = normalize_id
     data.clean_nan = partial(clean_nan_impl, data)
     data._is_consumable_material = partial(_is_consumable_material_impl, data)
     return data
+
+
+def snapshot(app):
+    data = stock_snapshot(app)
+    for key in ('budget_df', 'settings_df'):
+        setattr(data, key, getattr(app, key).copy(deep=True))
+    salaries = app.get_base_salaries()
+    data.get_base_salaries = lambda: salaries
+    return data
+
+
+def stock_checks(data, month=None, cumulative=False):
+    stock, ledger = review_stock(data)
+    checks = {'음수 재고', '하한 미만', '30일 내 하한 예상', 'ID 확인', '하한 확인'}
+    items = [
+        f"{r['name']} {r['model']}  ·  {r['warehouse']}  ·  현재 {r['current_stock']:g} / 하한 {r['limit']:g}  ·  {', '.join(r['flags'])}"
+        for r in stock if checks.intersection(r['flags'])]
+    entries = []
+    for e in ledger:
+        if not e['flags']:
+            continue
+        if month and e['day']:
+            period = e['day'][:7]
+            if period > month or (not cumulative and period != month):
+                continue
+        entries.append(f"{e['day'] or '날짜 없음'}  ·  {e['site']}  ·  {e['mid'] or e['orphan']}  ·  {', '.join(e['flags'])}")
+    return items, entries
+
+
+def report_cross_checks(data, history, month, scope):
+    """Check saved claims and the stock snapshot without touching live widgets."""
+    from pathlib import Path
+    import json
+    from site_apps.central.src.data_sync import get_business_data_dir
+    cumulative = scope == 'cumulative'
+    issues = []
+    try:
+        path = Path(get_business_data_dir()) / 'config.json'
+        if not path.exists():
+            path = Path(__file__).resolve().parent.parent / 'config.json'
+        config = json.loads(path.read_text(encoding='utf-8-sig'))
+        issues.extend('[기성] ' + line for line in compare_claims(history, config, month, cumulative))
+    except Exception as exc:
+        issues.append(f'[기성] 대조 실패 · {exc}')
+    try:
+        items, entries = stock_checks(data, month, cumulative)
+        issues.extend('[현재 재고] ' + line for line in items)
+        issues.extend('[입출고] ' + line for line in entries)
+    except Exception as exc:
+        issues.append(f'[재고] 검증 실패 · {exc}')
+    return issues
 
 
 def collect_overview(data, month, sources):
@@ -52,8 +102,13 @@ def collect_overview(data, month, sources):
     except Exception as exc:
         failed('log', '작업/감독일보', exc, 'log')
         failed('inspection', '검사 실적', exc, 'inspection')
+        failed('claims', '일보·기성 수량 대조', exc, 'billing')
         failed('cost', '기성·원가', exc, 'pnl')
     else:
+        try:
+            add('claims', '일보·기성 수량 대조', '건', compare_claims(history, config, month), 'billing')
+        except Exception as exc:
+            failed('claims', '일보·기성 수량 대조', exc, 'billing')
         try:
             checks = compare_month(daily, history, month)
             add('inspection', '검사 실적 확인', '건',
@@ -90,13 +145,9 @@ def collect_overview(data, month, sources):
         failed('report', '월간진도보고서', exc, 'report')
 
     try:
-        stock, ledger = review_stock(data)
-        add('stock', '재고 부족·30일 내 예상', '품목',
-            (f"{r['name']} {r['model']}  ·  {r['warehouse']}  ·  현재 {r['current_stock']:g} / 하한 {r['limit']:g}  ·  {', '.join(r['flags'])}"
-             for r in stock if set(r['flags']) & {'음수 재고', '하한 미만', '30일 내 하한 예상'}), 'stock')
-        add('ledger', '입출고·사용 이력 확인', '건',
-            (f"{e['day'] or '날짜 없음'}  ·  {e['site']}  ·  {e['mid'] or e['orphan']}  ·  {', '.join(e['flags'])}"
-             for e in ledger if e['flags']), 'stock')
+        items, entries = stock_checks(data)
+        add('stock', '현재 재고·30일 내 예상', '품목', items, 'stock')
+        add('ledger', '입출고·사용 이력 확인', '건', entries, 'stock')
     except Exception as exc:
         failed('stock', '재고·입출고', exc, 'stock')
     return sections

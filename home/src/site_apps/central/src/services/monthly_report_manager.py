@@ -30,6 +30,10 @@ def _natural_key(value):
                  for i, part in enumerate(re.split(r'(\d+)', value.casefold())))
 
 
+class ReportCancelled(Exception):
+    """The operator chose to review the work log before creating a file."""
+
+
 class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMixin):
     @staticmethod
     def _ndt_order(group, joint=None):
@@ -115,7 +119,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
 
     def generate_report(self, history_path, target_ym, output_path, doc_num="01",
                         create_date=None, owner_report_path=None,
-                        report_scope="month", progress=None):
+                        report_scope="month", progress=None, confirm_checks=None, cross_checks=None):
 
         started = perf_counter()
         last_stage = started
@@ -159,8 +163,11 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
 
         if progress is not None:
             progress("작업일보 집계 중…")
-        with open(history_path, 'r', encoding='utf-8') as f:
-            history_data = json.load(f)
+        with open(history_path, 'rb') as f:
+            history_source = f.read()
+        history_data = json.loads(history_source)
+        if not isinstance(history_data, dict) or any(not isinstance(v, dict) for v in history_data.values()):
+            raise ValueError('작업일보 이력 형식을 확인하세요.')
 
         # 1. 데이터 필터링 및 집계
         # 월간: 선택한 월의 자료만 포함한다. 전체 누적: 최초 기록부터
@@ -215,8 +222,22 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             return spec, shift
 
         from site_apps.central.src.rt_quantities import corrected_rt_history, retest_parent
-        history_data = corrected_rt_history(history_data)
+        saved_history = {day: history_data[day] for day in valid_dates}
+        history_data = corrected_rt_history(saved_history)
         qty_summary = self._monthly_quantities(history_data, valid_dates, target_ym)
+        if confirm_checks is not None:
+            from site_apps.central.src.services.report_checks import check_report
+            if progress:
+                progress('검사 실적과 이월 수량 확인 중…')
+            issues = check_report(history_data, valid_dates, target_ym, report_scope,
+                                  qty_summary, self.expected_quantities if self._has_custom_reference_data else {},
+                                  self._is_paut_retest, saved_history)
+            if cross_checks:
+                if progress:
+                    progress('기성 청구와 재고 확인 중…')
+                issues.extend(cross_checks(saved_history, target_ym, report_scope))
+            if issues and not confirm_checks(issues, target_dates[-1]):
+                raise ReportCancelled('생성을 취소했습니다. 기존 보고서는 유지됩니다.')
 
         # 상세 내역과 사진은 선택한 보고서 범위를 유지한다.
         for d in target_dates:
@@ -468,10 +489,9 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 from openpyxl.utils import get_column_letter
                 coord = f"{get_column_letter(sc)}{sr}:{get_column_letter(ec)}{er}"
                 overlaps = []
-                for m in list(ws.merged_cells.ranges):
-                    # Check for overlap
-                    if m.bounds[0] <= ec and m.bounds[2] >= sc and m.bounds[1] <= er and m.bounds[3] >= sr:
-                        if str(m) == coord:
+                for m in ws.merged_cells.ranges:
+                    if m.min_row <= er and m.max_row >= sr and m.min_col <= ec and m.max_col >= sc:
+                        if m.bounds == (sc, sr, ec, er):
                             return # Already perfectly merged
                         overlaps.append(m)
 
@@ -1391,6 +1411,12 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._trim_print_area_after_last_process_photo(ws)
         self._space_photo_page_caption(ws)
         self._insert_other_report_top_spacers(ws)
+        # Repeat the template's border propagation once, after the final
+        # row move. Doing it on every insertion also restyled every old page.
+        merges = [str(area) for area in ws.merged_cells.ranges]
+        ws.merged_cells.ranges = []
+        for coord in merges:
+            ws.merge_cells(coord)
         self._place_general_equipment_table_image(ws)
         self._bridge_blank_detail_row_borders(ws)
         self._collapse_blank_detail_row_gaps(ws)
@@ -1406,7 +1432,12 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         if progress is not None:
             progress("파일 저장 중…")
         record_stage("최종 페이지 정리")
-        result = self._save_workbook_with_fallback(wb, output_path)
+        def verify_history():
+            with open(history_path, 'rb') as source:
+                if source.read() != history_source:
+                    raise ValueError('생성 중 작업일보가 변경되었습니다. 기존 보고서는 유지됩니다. 다시 생성해 주세요.')
+
+        result = self._save_workbook_with_fallback(wb, output_path, verify_history)
         record_stage("파일 저장")
         print(f"[월간진도보고서] 총 {perf_counter() - started:.2f}초 | " + " | ".join(timings))
         return result

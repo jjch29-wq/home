@@ -1,6 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
-from site_apps.central.src.services.monthly_report_manager import MonthlyReportManager
+from site_apps.central.src.services.monthly_report_manager import MonthlyReportManager, ReportCancelled
 from site_apps.central.src.reference_data import (
     EXPECTED_QTY_ORDER,
     load_reference_data,
@@ -753,7 +753,10 @@ class DailyWorkLogTab(ttk.Frame):
         btn_ref_data.grid(row=1, column=1, padx=2, pady=(2, 0), sticky="ew")
         from site_apps.central.src.views.inspection_review import open_review
         ttk.Button(mid_box, text="검사 실적 검증", command=lambda: open_review(self)).grid(
-            row=2, column=0, columnspan=2, padx=2, pady=2, sticky="ew")
+            row=2, column=0, padx=2, pady=2, sticky="ew")
+        from site_apps.central.src.views.history_restore import open_restore
+        ttk.Button(mid_box, text="일보 백업 복원", command=lambda: open_restore(self)).grid(
+            row=2, column=1, padx=2, pady=2, sticky="ew")
 
         # 3. 중앙 우측: 비파괴검사결과서 편집 도구 (2단 배치)
         right_box = ttk.LabelFrame(top_frame, text="✏️ 비파괴검사결과서 편집", padding=(6, 3))
@@ -3210,6 +3213,27 @@ class DailyWorkLogTab(ttk.Frame):
             )
             if not save_path: return
             
+            from functools import partial
+            from site_apps.central.src.services.work_overview import stock_snapshot, report_cross_checks
+            extra_checks = None
+            if getattr(self, 'main_app', None) is not None:
+                try:
+                    extra_checks = partial(report_cross_checks, stock_snapshot(self.main_app))
+                except Exception as exc:
+                    messagebox.showerror('재고 자료 준비 실패', str(exc), parent=top)
+                    return
+            decisions = Queue()
+
+            def confirm_checks(issues, latest):
+                messages.put(("checks", (issues, latest)))
+                return decisions.get()
+
+            def release_worker(event):
+                if event.widget is top:
+                    decisions.put(False)
+
+            destroy_binding = top.bind("<Destroy>", release_worker, add="+")
+
             def generate():
                 try:
                     result = MonthlyReportManager(tmpl_path).generate_report(
@@ -3217,8 +3241,12 @@ class DailyWorkLogTab(ttk.Frame):
                         create_date=create_date, owner_report_path=owner_report_path or None,
                         report_scope=scope,
                         progress=lambda stage: messages.put(("stage", stage)),
+                        confirm_checks=confirm_checks,
+                        cross_checks=extra_checks,
                     )
                     messages.put(("result", result))
+                except ReportCancelled as error:
+                    messages.put(("cancelled", str(error)))
                 except Exception as error:
                     messages.put(("error", str(error)))
 
@@ -3232,9 +3260,24 @@ class DailyWorkLogTab(ttk.Frame):
                     if kind == "stage":
                         set_generation_stage(value)
                         continue
+                    if kind == "checks":
+                        issues, latest = value
+                        set_generation_stage(f"검토 대상 {len(issues)}건")
+                        proceed = False
+                        try:
+                            proceed = self._confirm_monthly_checks(top, ym, scope, issues, latest)
+                        except tk.TclError as error:
+                            if top.winfo_exists():
+                                messagebox.showerror("검토 창 오류", str(error), parent=top)
+                        finally:
+                            decisions.put(proceed)
+                        continue
+                    top.unbind("<Destroy>", destroy_binding)
                     self.monthly_report_active_stage = None
                     generate_button.config(state="normal")
-                    if kind == "error":
+                    if kind == "cancelled":
+                        generation_status.set(value)
+                    elif kind == "error":
                         generation_status.set("생성 실패")
                         messagebox.showerror("오류", f"생성 중 오류 발생:\n{value}", parent=top)
                     elif value:
@@ -3268,6 +3311,48 @@ class DailyWorkLogTab(ttk.Frame):
         generate_button = ttk.Button(top, text="보고서 생성", command=do_generate)
         generate_button.pack(side=tk.BOTTOM, pady=18, ipadx=24, ipady=6)
 
+    @staticmethod
+    def _confirm_monthly_checks(parent, month, scope, issues, latest):
+        from tkinter.scrolledtext import ScrolledText
+        dialog = tk.Toplevel(parent)
+        dialog.title("월간진도보고서 생성 전 검토")
+        dialog.transient(parent)
+        dialog.geometry("840x490")
+        kind = "전체누적" if scope == "cumulative" else "월간"
+        ttk.Label(dialog, text=f"{month}  {kind}    마지막 작업일보 {latest}    검토 대상 {len(issues)}건",
+                  font=("맑은 고딕", 12, "bold")).pack(anchor="w", padx=16, pady=10)
+        ttk.Label(dialog, text="기성은 저장된 청구 이력과 작성 중인 수량, 재고는 현재 잔량, 입출고는 보고 기간 기준입니다.").pack(anchor="w", padx=16)
+        accepted = False
+
+        def accept():
+            nonlocal accepted
+            accepted = True
+            dialog.destroy()
+
+        controls = ttk.Frame(dialog)
+        controls.pack(side="bottom", fill="x", padx=16, pady=12)
+        ttk.Button(controls, text="확인 후 생성", command=accept).pack(side="right")
+        back = ttk.Button(controls, text="돌아가기", command=dialog.destroy)
+        back.pack(side="right", padx=8)
+        body = ScrolledText(dialog, wrap="word", font=("맑은 고딕", 10), padx=8, pady=6)
+        body.pack(fill="both", expand=True, padx=16, pady=8)
+        content = "\n".join(f"{i}. {line}" for i, line in enumerate(issues, 1))
+        body.insert("1.0", content)
+        body.configure(state="disabled")
+
+        def copy_all():
+            dialog.clipboard_clear()
+            dialog.clipboard_append(content)
+
+        ttk.Button(controls, text="전체 복사", command=copy_all).pack(side="left")
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
+        dialog.grab_set()
+        back.focus_set()
+        parent.wait_window(dialog)
+        if parent.winfo_exists():
+            parent.grab_set()
+        return accepted
+
     def load_history(self):
         try:
             import os
@@ -3293,7 +3378,7 @@ class DailyWorkLogTab(ttk.Frame):
             messagebox.showerror('일보 이력 읽기 실패', f'이력을 읽지 못해 작업을 중단합니다. 원본 파일은 유지됩니다.\n{exc}')
             raise
 
-    def save_history(self, history):
+    def save_history(self, history, *, restore_version=None):
         connection_error = get_data_connection_error()
         if connection_error:
             messagebox.showerror(
@@ -3303,7 +3388,8 @@ class DailyWorkLogTab(ttk.Frame):
             )
             raise SharedDataUnavailableError(connection_error)
 
-        expected_mtime = getattr(self, '_history_cache_mtime', None)
+        expected_mtime = (restore_version[0] if restore_version is not None
+                          else getattr(self, '_history_cache_mtime', None))
         temp_path = self.history_path + f'.{uuid.uuid4().hex}.tmp'
 
         def verify_version():
@@ -3311,7 +3397,11 @@ class DailyWorkLogTab(ttk.Frame):
                 current_mtime = os.path.getmtime(self.history_path)
             except FileNotFoundError:
                 current_mtime = None
-            if current_mtime != expected_mtime:
+            changed = current_mtime != expected_mtime
+            if restore_version is not None and not changed:
+                from site_apps.central.src.services.history_restore import current_bytes
+                changed = current_bytes(self.history_path) != restore_version[1]
+            if changed:
                 self._history_cache = None
                 self._history_cache_mtime = None
                 message = '다른 곳에서 작업일보를 변경했습니다. 작성 내용은 화면에 남아 있습니다.'
@@ -3323,13 +3413,29 @@ class DailyWorkLogTab(ttk.Frame):
             with open(temp_path, 'w', encoding='utf-8') as f:
                 json.dump(history, f, ensure_ascii=False, indent=4)
             if expected_mtime is not None:
-                shutil.copy2(self.history_path, self.history_path + '.backup.json')
+                verify_version()
+                backup = self.history_path + '.backup.json'
+                staged = temp_path + '.backup'
+                try:
+                    shutil.copy2(self.history_path, staged)
+                    verify_version()
+                    # Keep the legacy filename plus four earlier saved versions.
+                    for index in range(4, 0, -1):
+                        older = f'{backup}.{index - 1}' if index > 1 else backup
+                        if os.path.isfile(older):
+                            os.replace(older, f'{backup}.{index}')
+                    os.replace(staged, backup)
+                finally:
+                    if os.path.exists(staged):
+                        os.unlink(staged)
             verify_version()
             os.replace(temp_path, self.history_path)
         finally:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
         self._history_cache = history
+        self._rt_parent_history = [row for day in sorted(history)
+                                   for row in history[day].get('ndt_results', [])]
         self._history_cache_mtime = os.path.getmtime(self.history_path) if os.path.exists(self.history_path) else None
         self._corrected_history_source = None
         self._corrected_history_cache = None

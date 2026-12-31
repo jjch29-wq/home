@@ -855,6 +855,31 @@ class ReportPaddingTest(unittest.TestCase):
         self.assertEqual(empty['MT']['전월누계'], 113.8854)
         self.assertEqual(empty['MT']['금월작업'], 0)
 
+    def test_row_moves_keep_intact_merges_and_resize_only_crossings(self):
+        from openpyxl.styles import Border, Side
+        from unittest.mock import patch
+        manager = MonthlyReportManager('unused.xlsx')
+        sheet = openpyxl.Workbook().active
+        sheet['G10'] = '검사 합계'
+        sheet['G10'].border = Border(right=Side(style='thin'))
+        for area in ('B1:C2', 'D4:F7', 'G10:H10'):
+            sheet.merge_cells(area)
+        with patch.object(sheet, 'merge_cells', wraps=sheet.merge_cells) as merge:
+            manager._insert_rows_safely(sheet, 6, 3)
+            self.assertEqual(merge.call_count, 1)
+            self.assertEqual(sheet['G13'].value, '검사 합계')
+            self.assertEqual(sheet['H13'].border.right.style, 'thin')
+            self.assertIn('D4:F10', sheet.merged_cells)
+            manager._delete_rows_safely(sheet, 6, 3)
+            self.assertEqual(merge.call_count, 2)
+        self.assertEqual({str(m) for m in sheet.merged_cells.ranges}, {'B1:C2', 'D4:F7', 'G10:H10'})
+        sheet.unmerge_cells('G10:H10')
+        self.assertEqual(sheet['G10'].value, '검사 합계')
+        manager._delete_rows_safely(sheet, 3, 3)
+        self.assertIn('D3:F4', sheet.merged_cells)
+        sheet['D3'] = '새 기준'
+        self.assertEqual(sheet['D3'].value, '새 기준')
+
     def test_ndt_summary_and_detail_order(self):
         groups = [
             ('A', 'Sec.2', 'L2', '', '', '야간'),

@@ -2,6 +2,8 @@
 from datetime import date
 from decimal import Decimal
 import re
+from collections import defaultdict
+from calendar import monthrange
 
 
 def claim_key(row):
@@ -27,6 +29,71 @@ def claim_snapshot(rows):
         items.append(dict(key=list(key), qty=str(row['qty']), unit=row.get('unit'),
                           labels=[str(value or '').strip() for value in labels]))
     return items
+
+
+def compare_claims(history, config, month, cumulative=False):
+    """Reconcile actual quantities, keeping completed rounds apart from drafts."""
+    from site_apps.central.src.services.billing_work_log_import import group_work_log_quantities
+    first = date.fromisoformat(month + '-01')
+    start = '' if cumulative else first.isoformat()
+    end = first.replace(day=monthrange(first.year, first.month)[1]).isoformat()
+    quantities = defaultdict(lambda: [Decimal(0), Decimal(0), Decimal(0)])
+    rounds = defaultdict(set)
+    locations = defaultdict(set)
+
+    def add(key, amount, index, number=None):
+        day, company, location, section, line, category, method, material, shift, fallback = key
+        if not start <= date.fromisoformat(day).isoformat() <= end:
+            return
+        # Work logs have no contract location type. Flag ambiguous locations.
+        identity = day, company, section, line, category, method, material, shift
+        qty = Decimal(str(amount).replace(',', ''))
+        if not qty.is_finite() or qty < 0:
+            raise ValueError(f'{day} {method} 기성 수량을 확인하세요.')
+        if not qty:
+            return
+        quantities[identity][index] += qty
+        if number is not None:
+            rounds[identity].add(str(number))
+        if location:
+            locations[identity].add(location)
+
+    groups = group_work_log_quantities({d: v for d, v in history.items() if d <= end}, start, end)
+    for (day, company, category, method, material, shift, section, line), group in groups.items():
+        key = claim_key(dict(date=day, company=company, section=section, line=line,
+                             work_category=category, ndt_type=method, material_type=material,
+                             work_time=shift))
+        add(key, group['qty'], 0)
+    state = config.get('BILLING_STATE', {})
+    for number, items in state.get('claims', {}).items():
+        for item in items:
+            add(item['key'], item['qty'], 1, number)
+    for record in config.get('BILLING_RECORDS', []):
+        add(claim_key(record), record['qty'], 2)
+
+    issues = []
+    for key, values in sorted(quantities.items()):
+        logged, closed, draft = (v.quantize(Decimal('0.0001')) for v in values)
+        flags = []
+        if not logged:
+            flags.append('일보 내역 없음')
+        elif not (closed or draft):
+            flags.append('기성 미등록')
+        elif logged != closed + draft:
+            flags.append('수량 차이')
+        if closed and draft:
+            flags.append('완료·작성 중 중복 확인')
+        if len(rounds[key]) > 1:
+            flags.append('회차 간 중복 확인')
+        if len(locations[key]) > 1:
+            flags.append('계약 위치 구분 확인')
+        if flags:
+            label = ' '.join(part for part in key if part)
+            numbers = ', '.join(f'{n}회' for n in sorted(rounds[key]))
+            unit = '매' if key[5] == 'rt' else 'm'
+            issues.append(f"{label} · {', '.join(flags)} · 일보 {logged} / "
+                          f"청구 완료 {closed} {numbers} / 작성 중 {draft} ({unit})")
+    return issues
 
 
 def claim_display(item):

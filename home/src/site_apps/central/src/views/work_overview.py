@@ -49,7 +49,7 @@ def open_overview(app):
     sections = {}
     loaded = ''
     labels = {'inspection': '검사 실적 검증', 'report': '월간보고서 생성', 'log': '작업/감독일보',
-              'pnl': '손익·예산 분석', 'stock': '입출고·재고 검증'}
+              'pnl': '손익·예산 분석', 'stock': '입출고·재고 검증', 'billing': '기성 정산'}
 
     def describe(event=None):
         details.configure(state='normal')
@@ -68,7 +68,8 @@ def open_overview(app):
         if not listing.selection():
             return
         target = sections[listing.selection()[0]][3]
-        title = {'stock':'현재 재고 현황', 'pnl':'📊 손익 대시보드'}.get(target, '작업/감독일보')
+        title = {'stock':'현재 재고 현황', 'pnl':'📊 손익 대시보드',
+                 'billing':'기성 정산 (NDT)'}.get(target, '작업/감독일보')
         page = next((tid for tid in app.notebook.tabs() if app.notebook.tab(tid, 'text') == title), None)
         if not page:
             messagebox.showwarning('업무 현황', f'{title} 탭을 찾을 수 없습니다.', parent=win)
