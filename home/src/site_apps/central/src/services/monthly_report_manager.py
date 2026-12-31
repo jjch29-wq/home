@@ -57,6 +57,20 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         thin = Side(style='thin')
         self.border_thin = Border(left=thin, right=thin, top=thin, bottom=thin)
 
+    @staticmethod
+    def _is_paut_retest(row):
+        """Use the recorded inspection type, then legacy shift and joint suffix."""
+        from site_apps.central.src.rt_quantities import retest_parent
+        kind = str(row.get('검사구분') or '').strip().upper()
+        if kind in ('ORI', '본검사'):
+            return False
+        if kind in ('REP', '재검사', '재검'):
+            return True
+        shift = str(row.get('근무구분') or '').strip()
+        return (shift == '재검' or
+                (not shift and str(row.get('규격') or '').strip().endswith('재검')) or
+                bool(retest_parent(row.get('Joint No.'))))
+
     def generate_report(self, history_path, target_ym, output_path, doc_num="01",
                         create_date=None, owner_report_path=None,
                         report_scope="month", progress=None):
@@ -160,7 +174,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             return spec, shift
 
         # 물량표(qty) 처리를 위해 시작일의 전일누계와 전체 금일작업 합산을 구함
-        from site_apps.central.src.rt_quantities import corrected_rt_history, paut_retest_length
+        from site_apps.central.src.rt_quantities import corrected_rt_history, retest_parent
         history_data = corrected_rt_history(history_data)
         first_day_data = history_data[target_dates[0]]
         last_day_data = history_data[target_dates[-1]]
@@ -236,6 +250,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 if not method or method not in ndt_groups:
                     continue
 
+                paut_retest = False
                 if method == 'RT':
                     welder = str(row.get('용접사', '') or '').strip()
                     if welder:
@@ -243,7 +258,6 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                             rt_defects_by_welder[welder][defect_code] += 1
                         joint_no = str(row.get('Joint No.', '') or '').strip().upper()
                         film_count = self._rt_film_count(row)
-                        from site_apps.central.src.rt_quantities import retest_parent
                         if retest_parent(joint_no):
                             rt_retests_by_welder[welder] += film_count
                         elif joint_no:
@@ -251,9 +265,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 elif method == 'PAUT':
                     welder = str(row.get('용접사', '') or '').strip()
                     joint_no = str(row.get('Joint No.', '') or '').strip().upper()
+                    paut_retest = self._is_paut_retest(row)
                     inspection_length = self._safe_float(row.get('PAUT'))
                     if welder and inspection_length > 0:
-                        if paut_retest_length(inspection_length, joint_no):
+                        if paut_retest:
                             paut_retest_lengths_by_welder[welder] += inspection_length
                         elif joint_no:
                             paut_original_lengths_by_welder[welder] += inspection_length
@@ -276,21 +291,13 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                     qty_val, _ = rt_counts(row)
 
                 group_key = (company, section, line_no, size, spec, work_shift)
-                ndt_groups[method][group_key]['count'] += 1
-                if method == 'RT':
-                    from site_apps.central.src.rt_quantities import retest_parent
-                    group = ndt_groups[method][group_key]
-                    joint_str = str(row.get('Joint No.', '') or '').strip().upper()
-                    if retest_parent(joint_str):
-                        d_ori, d_re = 0, qty_val
-                        group['re'] = group.get('re', 0) + qty_val
-                    else:
-                        d_ori, d_re = qty_val, 0
-                        ndt_groups[method][group_key]['qty'] += qty_val
-                else:
-                    ndt_groups[method][group_key]['qty'] += qty_val
-                    d_ori = qty_val
-                    d_re  = 0.0
+                group = ndt_groups[method][group_key]
+                group['count'] += 1
+                reinspection = ((method == 'PAUT' and paut_retest) or
+                                (method == 'RT' and retest_parent(row.get('Joint No.'))))
+                d_ori, d_re = (0.0, qty_val) if reinspection else (qty_val, 0.0)
+                group['qty'] += d_ori
+                group['re'] = group.get('re', 0.0) + d_re
 
                 # 2.x 세부현황용: 개별 레코드 저장 (날짜 포함)
                 if (d_ori + d_re) > 0:

@@ -1629,6 +1629,23 @@ class MonthlyReportPaginationMixin:
             return self.NDT_PAGE_HEIGHT
         return min(1005, int(usable / scale))
 
+    @staticmethod
+    def _uses_excel_2013():
+        """Read the registered Excel version without launching Office."""
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Excel.Application\CurVer") as key:
+                return winreg.QueryValueEx(key, None)[0] == "Excel.Application.15"
+        except (ImportError, OSError):
+            return False
+
+    def _excel_2013_ndt_target(self, ws):
+        # Excel 15, central B:W A4 fit: a 16.5 pt detail row prints at 13.56 pt.
+        margins = ws.page_margins
+        usable = (297 / 25.4 - float(margins.top or 0)
+                  - max(15 / 25.4, float(margins.bottom or 0))) * 72
+        return usable / (13.56 / 16.5)
+
     def _align_ndt_bottoms(self, ws, capacity_points=None):
         """Match full 3.0 pages to the reference table, leaving the last free."""
         ends = sorted({int(b.id) for b in ws.row_breaks.brk} | {ws.max_row})
@@ -1639,6 +1656,7 @@ class MonthlyReportPaginationMixin:
         ]
         default = ws.sheet_format.defaultRowHeight or 15
         # Excel's 96 dpi row grid has 0.75 pt steps. Reserve rounding room.
+        legacy = capacity_points and capacity_points > self.NDT_PAGE_HEIGHT and self._uses_excel_2013()
         for start, end in pages[:-1]:
             # The visible bottom is the last table border, not the page break.
             # Reclaim only the tiny trailing spacer rows from the NDT layout.
@@ -1657,20 +1675,29 @@ class MonthlyReportPaginationMixin:
             # different rounding of thin spacers and full inspection rows.
             target = (capacity_points or self.NDT_PAGE_HEIGHT) - (1.5 if start == pages[0][0] else 3)
             target -= spacer_height * 0.2
+            if legacy:
+                # The summary grid has twenty 12.4 pt rows. Excel PDF rounds
+                # this grid differently from Range.Height (20 pt in total).
+                grid_rows = sum(ws.row_dimensions[r].height == 12.4 and not ws.row_dimensions[r].hidden
+                                for r in range(start, end + 1))
+                target = min(target, self._excel_2013_ndt_target(ws) - 2 - grid_rows)
             total = 0
             records = []
             for row in range(start, end + 1):
                 dim = ws.row_dimensions[row]
                 if dim.hidden:
                     continue
-                total += dim.height or default
+                height = dim.height or default
+                # Excel 2013 truncates each row separately before printing.
+                total += (height // 0.75) * 0.75 if legacy else height
                 if dim.height == 16.5 and str(ws.cell(row, 3).value).isdigit():
                     records.append(row)
             n = len(records)
             if not n or abs(target - total) <= 1.25:
                 continue
             max_steps = 9 if spacer_height else 6
-            steps = max(-2*n, min(max_steps*n, round((target - total) / 0.75)))
+            min_steps = -4 if legacy else -2
+            steps = max(min_steps*n, min(max_steps*n, round((target - total) / 0.75)))
             for i, row in enumerate(records):
                 units = round((i+1)*steps/n) - round(i*steps/n)
                 ws.row_dimensions[row].height += units * 0.75

@@ -14,7 +14,42 @@ from site_apps.central.src.services.monthly_report_manager import MonthlyReportM
 
 
 class ReportPaddingTest(unittest.TestCase):
-    def test_ndt_alignment_reclaims_only_trailing_blank_spacers_on_full_pages(self):
+    def test_monthly_paut_retest_uses_inspection_type_then_legacy_markers(self):
+        classify = MonthlyReportManager._is_paut_retest
+        for row, expected in [
+            ({'Joint No.': 'R26', '결과': '불합격'}, False),
+            ({'Joint No.': 'R26R', '결과': '합격'}, True),
+            ({'Joint No.': ' r26r2 '}, True),
+            ({'Joint No.': 'R26', '검사구분': 'REP'}, True),
+            ({'Joint No.': 'R26R', '검사구분': 'ORI'}, False),
+            ({'Joint No.': 'S01', '근무구분': '재검'}, True),
+            ({'Joint No.': 'S01', '규격': '재검'}, True),
+        ]:
+            with self.subTest(row=row):
+                self.assertEqual(classify(row), expected)
+
+    def test_excel_2013_fits_full_page_on_pixel_grid(self):
+        sheet = openpyxl.Workbook().active
+        sheet.page_margins.top = sheet.page_margins.bottom = 0.35
+        for start in (1, 51):
+            sheet.cell(start, 6, '3.0 비파괴검사현황')
+            sheet.row_dimensions[start].height = 20
+            sheet.row_dimensions[start+1].height = 190.15
+            for row in range(start + 2, start + 50):
+                sheet.cell(row, 3, row)
+                sheet.row_dimensions[row].height = 16.5
+            sheet.row_breaks.append(Break(id=start + 49))
+        manager = MonthlyReportManager('unused.xlsx')
+        with patch.object(manager, '_uses_excel_2013', return_value=True):
+            manager._align_ndt_bottoms(sheet, 1005)
+        height = sum(sheet.row_dimensions[r].height // 0.75 * 0.75 for r in range(1, 51))
+        gap = 297 - (0.35 + (height + 2) * (13.56 / 16.5) / 72) * 25.4
+        self.assertAlmostEqual(gap, 15, delta=0.15)
+        self.assertEqual(sheet.row_dimensions[53].height, 16.5)
+        self.assertEqual(sheet.page_margins.bottom, 0.35)
+
+    @patch.object(MonthlyReportManager, '_uses_excel_2013', return_value=False)
+    def test_ndt_alignment_reclaims_only_trailing_blank_spacers_on_full_pages(self, _version):
         sheet = openpyxl.Workbook().active
         for start in (1, 67):
             sheet.cell(start, 6, '3.0 비파괴검사현황')
