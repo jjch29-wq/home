@@ -1060,12 +1060,14 @@ class MonthlyReportPaginationMixin:
         if not later_breaks:
             return 0.0
         page_end = later_breaks[0]
+        original_end = page_end
+        max_column = ws.max_column
         remaining = float(added_height)
         default_height = float(ws.sheet_format.defaultRowHeight or 15)
         while page_end > total_row and remaining > 0.001:
             if any(ws.cell(page_end, col).value is not None
                    and str(ws.cell(page_end, col).value).strip()
-                   for col in range(1, ws.max_column + 1)):
+                   for col in range(1, max_column + 1)):
                 break
             if any(m.min_row < page_end <= m.max_row
                    for m in ws.merged_cells.ranges):
@@ -1091,19 +1093,16 @@ class MonthlyReportPaginationMixin:
                 dimension.height = height - remaining
                 remaining = 0.0
                 break
-            deleted_row = page_end
-            self._delete_rows_safely(ws, deleted_row, 1)
-            for key, marker in self.table_markers.items():
-                if marker > deleted_row:
-                    self.table_markers[key] -= 1
-            for image in ws._images:
-                anchor = getattr(image, 'anchor', None)
-                if hasattr(anchor, '_from') and anchor._from.row + 1 > deleted_row:
-                    anchor._from.row -= 1
-                    if hasattr(anchor, 'to'):
-                        anchor.to.row -= 1
             page_end -= 1
             remaining = max(0.0, remaining - height)
+        # Restore merges and shift drawings just once for the entire spacer.
+        removed = original_end - page_end
+        if removed:
+            first = page_end + 1
+            self._delete_rows_safely(ws, first, removed)
+            for key, marker in self.table_markers.items():
+                if marker > first:
+                    self.table_markers[key] = max(first, marker - removed)
         # Deleting the old last spacer removes its manual break as well.
         if not any(int(b.id) == page_end for b in ws.row_breaks.brk):
             ws.row_breaks.append(Break(id=page_end))
@@ -1611,7 +1610,43 @@ class MonthlyReportPaginationMixin:
                     while '(계속) (계속)' in cell.value:
                         cell.value = cell.value.replace('(계속) (계속)', '(계속)')
 
-    def _align_ndt_bottoms(self, ws):
+    def _ndt_page_capacity(self, ws):
+        """A4 portrait row points for 3.0, with room for the printed bottom gap."""
+        import re
+        setup = ws.page_setup
+        area = str(ws.print_area).split('!')[-1].replace('$', '')
+        if (str(setup.paperSize) != ws.PAPERSIZE_A4 or
+                setup.orientation != 'portrait' or setup.fitToWidth != 1 or
+                setup.scale or not re.fullmatch(r'B1:W\d+', area)):
+            return self.NDT_PAGE_HEIGHT
+        margins = ws.page_margins
+        # Excel 2021: the central B:W grid prints 937 row points into
+        # about 255 mm on A4, including Excel's row-height rounding.
+        scale = self._paut_print_scale(ws) / 100 * 0.87
+        bottom = max(15 / 25.4, float(margins.bottom or 0))
+        usable = (297 / 25.4 - float(margins.top or 0) - bottom) * 72
+        if scale <= 0 or usable <= 0:
+            return self.NDT_PAGE_HEIGHT
+        return min(1005, int(usable / scale))
+
+    @staticmethod
+    def _uses_excel_2013():
+        """Read the registered Excel version without launching Office."""
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"Excel.Application\CurVer") as key:
+                return winreg.QueryValueEx(key, None)[0] == "Excel.Application.15"
+        except (ImportError, OSError):
+            return False
+
+    def _excel_2013_ndt_target(self, ws):
+        # Excel 15, central B:W A4 fit: a 16.5 pt detail row prints at 13.56 pt.
+        margins = ws.page_margins
+        usable = (297 / 25.4 - float(margins.top or 0)
+                  - max(15 / 25.4, float(margins.bottom or 0))) * 72
+        return usable / (13.56 / 16.5)
+
+    def _align_ndt_bottoms(self, ws, capacity_points=None):
         """Match full 3.0 pages to the reference table, leaving the last free."""
         ends = sorted({int(b.id) for b in ws.row_breaks.brk} | {ws.max_row})
         pages = [
@@ -1621,22 +1656,48 @@ class MonthlyReportPaginationMixin:
         ]
         default = ws.sheet_format.defaultRowHeight or 15
         # Excel's 96 dpi row grid has 0.75 pt steps. Reserve rounding room.
+        legacy = capacity_points and capacity_points > self.NDT_PAGE_HEIGHT and self._uses_excel_2013()
         for start, end in pages[:-1]:
-            # The first page's quantity grid loses more height to rounding.
-            target = self.NDT_PAGE_HEIGHT - (1.5 if start == pages[0][0] else 3)
+            # The visible bottom is the last table border, not the page break.
+            # Reclaim only the tiny trailing spacer rows from the NDT layout.
+            spacer_height = 0.0
+            while capacity_points and capacity_points > self.NDT_PAGE_HEIGHT and end > start:
+                dim = ws.row_dimensions[end]
+                if not dim.hidden and (dim.height or default) > 2:
+                    break
+                if any(ws.cell(end, col).value is not None for col in range(2, 24)):
+                    break
+                if not dim.hidden:
+                    spacer_height += dim.height or default
+                    dim.hidden = True
+                end -= 1
+            # Excel PDF calibration: leave 20% of reclaimed space for the
+            # different rounding of thin spacers and full inspection rows.
+            target = (capacity_points or self.NDT_PAGE_HEIGHT) - (1.5 if start == pages[0][0] else 3)
+            target -= spacer_height * 0.2
+            if legacy:
+                # The summary grid has twenty 12.4 pt rows. Excel PDF rounds
+                # this grid differently from Range.Height (20 pt in total).
+                grid_rows = sum(ws.row_dimensions[r].height == 12.4 and not ws.row_dimensions[r].hidden
+                                for r in range(start, end + 1))
+                target = min(target, self._excel_2013_ndt_target(ws) - 2 - grid_rows)
             total = 0
             records = []
             for row in range(start, end + 1):
                 dim = ws.row_dimensions[row]
                 if dim.hidden:
                     continue
-                total += dim.height or default
+                height = dim.height or default
+                # Excel 2013 truncates each row separately before printing.
+                total += (height // 0.75) * 0.75 if legacy else height
                 if dim.height == 16.5 and str(ws.cell(row, 3).value).isdigit():
                     records.append(row)
             n = len(records)
             if not n or abs(target - total) <= 1.25:
                 continue
-            steps = max(-2*n, min(6*n, round((target - total) / 0.75)))
+            max_steps = 9 if spacer_height else 6
+            min_steps = -4 if legacy else -2
+            steps = max(min_steps*n, min(max_steps*n, round((target - total) / 0.75)))
             for i, row in enumerate(records):
                 units = round((i+1)*steps/n) - round(i*steps/n)
                 ws.row_dimensions[row].height += units * 0.75
