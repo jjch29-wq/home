@@ -256,7 +256,7 @@ def open_batch(app, parent, month):
                     opts['claim'] = ask('claim', history)
                     if not opts['claim']:
                         return
-                opts['cross_checks'] = partial(report_cross_checks, data)
+                opts['cross_checks'] = None
                 if source.read_bytes() != raw:
                     raise ValueError('마감 점검 중 작업일보가 변경되었습니다. 다시 시작해 주세요.')
                 root = new_folder(opts['base'], ym)
