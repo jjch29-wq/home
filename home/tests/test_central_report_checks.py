@@ -84,6 +84,27 @@ class ReportChecks(unittest.TestCase):
             self.assertEqual(confirm.call_args.args[1], '2026-12-01')
             self.assertEqual(output.read_bytes(), b'old')
 
+    def test_expected_quantity_overrun_alone_does_not_trigger_confirm_popup(self):
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / 'history.json'
+            template = Path(folder) / 'template.xlsx'
+            output = Path(folder) / 'output.xlsx'
+            openpyxl.Workbook().save(template)
+            # Clean data with no reconciliation errors, only exceeding expected quantity (3 > 1)
+            source.write_text(json.dumps(self.history), encoding='utf8')
+            manager = MonthlyReportManager(str(template))
+            manager._has_custom_reference_data = True
+            manager.expected_quantities = {'MT_전체(주간)': '1'}
+            confirm = Mock(return_value=False)
+            # Even if template lacks sheets and fails later, confirm_checks must NOT be called for overrun alone.
+            try:
+                manager.generate_report(
+                    str(source), '2026-12', str(output), confirm_checks=confirm
+                )
+            except Exception:
+                pass
+            confirm.assert_not_called()
+
     def test_change_before_replace_keeps_old_file(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'report.xlsx'

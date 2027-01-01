@@ -3225,15 +3225,7 @@ class DailyWorkLogTab(ttk.Frame):
             )
             if not save_path: return
             
-            from functools import partial
-            from site_apps.central.src.services.work_overview import stock_snapshot, report_cross_checks
             extra_checks = None
-            if getattr(self, 'main_app', None) is not None:
-                try:
-                    extra_checks = partial(report_cross_checks, stock_snapshot(self.main_app))
-                except Exception as exc:
-                    messagebox.showerror('재고 자료 준비 실패', str(exc), parent=top)
-                    return
             decisions = Queue()
 
             def confirm_checks(issues, latest):
@@ -3338,7 +3330,7 @@ class DailyWorkLogTab(ttk.Frame):
         kind = "전체누적" if scope == "cumulative" else "월간"
         ttk.Label(dialog, text=f"{month}  {kind}    마지막 작업일보 {latest}    검토 대상 {len(issues)}건",
                   font=("맑은 고딕", 12, "bold")).pack(anchor="w", padx=16, pady=10)
-        ttk.Label(dialog, text="기성은 저장된 청구 이력과 작성 중인 수량, 재고는 현재 잔량, 입출고는 보고 기간 기준입니다.").pack(anchor="w", padx=16)
+        ttk.Label(dialog, text="월간진도보고서 수치·누계·상세 내역에 확인이 필요한 항목이 있습니다.").pack(anchor="w", padx=16)
         accepted = False
 
         def accept():

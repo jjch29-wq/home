@@ -226,15 +226,17 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         history_data = corrected_rt_history(saved_history)
         qty_summary = self._monthly_quantities(history_data, valid_dates, target_ym)
         if confirm_checks is not None:
-            from site_apps.central.src.services.report_checks import check_report
+            from site_apps.central.src.services.report_checks import report_findings
             if progress:
                 progress('검사 실적과 이월 수량 확인 중…')
-            issues = check_report(history_data, valid_dates, target_ym, report_scope,
-                                  qty_summary, self.expected_quantities if self._has_custom_reference_data else {},
-                                  self._is_paut_retest, saved_history)
+            issues, _overruns = report_findings(
+                history_data, valid_dates, target_ym, report_scope,
+                qty_summary, self.expected_quantities if self._has_custom_reference_data else {},
+                self._is_paut_retest, saved_history,
+            )
             if cross_checks:
                 if progress:
-                    progress('기성 청구와 재고 확인 중…')
+                    progress('추가 보고서 항목 확인 중…')
                 issues.extend(cross_checks(saved_history, target_ym, report_scope))
             if issues and not confirm_checks(issues, target_dates[-1]):
                 raise ReportCancelled('생성을 취소했습니다. 기존 보고서는 유지됩니다.')
