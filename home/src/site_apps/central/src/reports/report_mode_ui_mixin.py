@@ -283,27 +283,23 @@ class ReportModeUIMixin:
         self.pmi_paned.add(left_container, width=425)
         self._add_sidebar_toggle(self.pmi_paned, left_container)
 
-        # Scrollable area (Full size)
-        left_pane = self._create_scrollable_sidebar(left_container)
-
-        # FIXED FLOATING Header (Lifts over scrollable area)
+        # FIXED Header packed cleanly above the scrollable area so it never overlaps row 0 ('데이터:')
         header_frame = tk.Frame(left_container, background="#f9fafb", highlightthickness=0, borderwidth=0)
-        header_frame.place(x=0, y=0, relwidth=1, height=40)
-        
+        header_frame.pack(side='top', fill='x')
+
         inner_header = tk.Frame(header_frame, background="#f9fafb", padx=20)
-        inner_header.pack(fill='both', expand=True, pady=(5, 0))
-        
-        tk.Label(inner_header, text="🔬 PMI 관리", font=("Malgun Gothic", 15, "bold"), 
+        inner_header.pack(fill='both', expand=True, pady=(6, 4))
+
+        tk.Label(inner_header, text="🔬 PMI 관리", font=("Malgun Gothic", 15, "bold"),
                  background="#f9fafb", foreground="#1e3a8a").pack(side='left')
-        tk.Label(inner_header, text=f"v{APP_VERSION}", font=("Arial", 8), 
+        tk.Label(inner_header, text=f"v{str(APP_VERSION).lstrip('v')}", font=("Arial", 8),
                  background="#f1f5f9", foreground="#64748b", padx=5, pady=0).pack(side='left', padx=10)
-        
+
         # Bottom separator
         tk.Frame(header_frame, height=1, background="#e5e7eb").pack(side='bottom', fill='x')
-        header_frame.lift() # Ensure it's on top
 
-        # Spacer in scrollable area so first group starts below floating header
-        tk.Frame(left_pane, height=40, background="#f9fafb").pack(fill='x')
+        # Scrollable area below header
+        left_pane = self._create_scrollable_sidebar(left_container)
 
         # 1. File Selection Group
         file_container = ttk.LabelFrame(left_pane, text=" 데이터 및 양식 (Data) ", padding=10)

@@ -41,42 +41,271 @@ from openpyxl.utils.cell import coordinate_from_string, coordinate_to_tuple, col
 # Ignore library warnings
 warnings.simplefilter("ignore")
 
+_CLOUD_DRIVE_PATH_RE = re.compile(
+    r'^[A-Za-z]:[\\/](내 드라이브|My Drive|공유 드라이브|Shared drives)[\\/](.+)$'
+)
+
+
+def _safe_isfile(path_str):
+    """Return True if path_str is an existing regular file without failing on unready removable drives."""
+    if not path_str:
+        return False
+    try:
+        return os.path.isfile(path_str)
+    except OSError:
+        return False
+
+
+def resolve_relocated_cloud_path(raw_path):
+    """Remap Google Drive paths when the mounted drive letter changed across PCs (e.g. F: -> G:)."""
+    text = str(raw_path or "").strip()
+    if not text:
+        return text
+    if "|" in text:
+        return "|".join(resolve_relocated_cloud_path(part) for part in text.split("|") if part.strip())
+    if _safe_isfile(text):
+        return text
+    match = _CLOUD_DRIVE_PATH_RE.match(text)
+    if not match:
+        return text
+    cloud_folder, rel_subpath = match.group(1), match.group(2)
+    rel_norm = rel_subpath.replace("/", os.sep).replace("\\", os.sep)
+    for drv in "GHIJDEFKLMNOPQRSTUVWXYZC":
+        candidate = f"{drv}:{os.sep}{cloud_folder}{os.sep}{rel_norm}"
+        if _safe_isfile(candidate):
+            return candidate
+    return text
+
+
+def _copy_with_windows_share(source_path, dest_path):
+    """Read a potentially shared/locked file on Windows into dest_path using full FILE_SHARE_* flags."""
+    import shutil
+    try:
+        shutil.copyfile(source_path, dest_path)
+        return True
+    except PermissionError:
+        if os.name != 'nt':
+            return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        GENERIC_READ = 0x80000000
+        FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004  # READ | WRITE | DELETE
+        OPEN_EXISTING = 3
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        handle = kernel32.CreateFileW(
+            str(source_path), GENERIC_READ, FILE_SHARE_ALL,
+            None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None,
+        )
+        if handle == INVALID_HANDLE_VALUE or handle is None:
+            return False
+        try:
+            buf = ctypes.create_string_buffer(65536)
+            bytes_read = wintypes.DWORD(0)
+            with open(dest_path, 'wb') as out_fh:
+                while kernel32.ReadFile(handle, buf, len(buf), ctypes.byref(bytes_read), None):
+                    if bytes_read.value == 0:
+                        break
+                    out_fh.write(buf.raw[:bytes_read.value])
+            return os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def _try_convert_text_or_xml_xls(raw_xls_path, dest_xlsx_path):
+    """Convert TSV/CSV, XML Spreadsheet 2003, or HTML-table .xls exports into .xlsx."""
+    try:
+        raw_bytes = Path(raw_xls_path).read_bytes()
+    except OSError:
+        return False
+    if not raw_bytes:
+        return False
+
+    text = None
+    for enc in ('utf-8-sig', 'utf-16', 'cp949', 'latin-1'):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not text:
+        return False
+
+    stripped = text.lstrip()
+    rows = []
+    if stripped.startswith('<?xml') or '<Workbook' in stripped[:500] or '<Table' in stripped[:1000]:
+        import xml.etree.ElementTree as ET
+        try:
+            root = ET.fromstring(stripped)
+            for row_el in root.iter():
+                if row_el.tag.endswith('Row'):
+                    row_vals = []
+                    for cell_el in row_el:
+                        if not cell_el.tag.endswith('Cell'):
+                            continue
+                        idx_attr = next((v for k, v in cell_el.attrib.items() if k.endswith('Index')), None)
+                        if idx_attr and idx_attr.isdigit():
+                            target_idx = int(idx_attr) - 1
+                            while len(row_vals) < target_idx:
+                                row_vals.append('')
+                        cell_txt = ''.join(cell_el.itertext()).strip()
+                        row_vals.append(cell_txt)
+                    rows.append(row_vals)
+        except Exception:
+            rows = []
+    elif '<table' in stripped[:2000].lower() or '<tr' in stripped[:2000].lower():
+        from html.parser import HTMLParser
+
+        class _TableParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.rows = []
+                self._cur_row = None
+                self._cur_cell = None
+
+            def handle_starttag(self, tag, attrs):
+                t = tag.lower()
+                if t == 'tr':
+                    self._cur_row = []
+                elif t in ('td', 'th') and self._cur_row is not None:
+                    self._cur_cell = []
+
+            def handle_data(self, data):
+                if self._cur_cell is not None:
+                    self._cur_cell.append(data)
+
+            def handle_endtag(self, tag):
+                t = tag.lower()
+                if t in ('td', 'th') and self._cur_cell is not None and self._cur_row is not None:
+                    self._cur_row.append(''.join(self._cur_cell).strip())
+                    self._cur_cell = None
+                elif t == 'tr' and self._cur_row is not None:
+                    if any(self._cur_row):
+                        self.rows.append(self._cur_row)
+                    self._cur_row = None
+
+        parser = _TableParser()
+        try:
+            parser.feed(stripped)
+            rows = parser.rows
+        except Exception:
+            rows = []
+    else:
+        import csv
+        delim = '\t' if '\t' in stripped[:2000] else ','
+        try:
+            rows = list(csv.reader(io.StringIO(stripped), delimiter=delim))
+        except Exception:
+            rows = []
+
+    if not rows:
+        return False
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in rows:
+        converted_row = []
+        for cell_val in r:
+            if isinstance(cell_val, str):
+                s = cell_val.strip()
+                if re.fullmatch(r'[+-]?\d+\.\d+', s):
+                    try:
+                        converted_row.append(float(s))
+                        continue
+                    except ValueError:
+                        pass
+                elif re.fullmatch(r'[+-]?\d+', s) and not (len(s) > 1 and s.startswith('0')):
+                    try:
+                        converted_row.append(int(s))
+                        continue
+                    except ValueError:
+                        pass
+            converted_row.append(cell_val)
+        ws.append(converted_row)
+    wb.save(dest_xlsx_path)
+    return True
+
 
 @contextmanager
 def _pandas_excel_source(source_path):
-    """Yield a pandas-readable path for OOXML and legacy Excel inputs."""
-    source_path = os.path.abspath(str(source_path))
-    if os.path.splitext(source_path)[1].lower() != '.xls':
-        yield source_path
-        return
+    """Yield a pandas-readable path for OOXML, text/XML, locked, and legacy BIFF .xls inputs."""
+    resolved = resolve_relocated_cloud_path(source_path)
+    source_path = os.path.abspath(str(resolved or source_path))
+    if not _safe_isfile(source_path):
+        raise FileNotFoundError(
+            f"선택한 데이터 파일을 찾을 수 없습니다:\n{source_path}\n\n"
+            f"좌측 상단 [데이터:] 칸의 [...] 버튼을 눌러 현재 PC의 파일을 다시 선택해 주세요."
+        )
+    ext = os.path.splitext(source_path)[1].lower()
 
-    # A few instruments write OOXML content while keeping the legacy .xls
-    # suffix. Give pandas/openpyxl a correctly suffixed temporary file.
-    try:
-        with open(source_path, 'rb') as fh:
-            is_ooxml = fh.read(4) == b'PK\x03\x04'
-    except OSError:
-        is_ooxml = False
+    if ext != '.xls':
+        try:
+            with open(source_path, 'rb') as fh:
+                fh.read(4)
+            yield source_path
+            return
+        except PermissionError as exc:
+            with tempfile.TemporaryDirectory(prefix='central_pmi_lock_') as tmp_dir:
+                copied = os.path.join(tmp_dir, f'locked_copy{ext or ".xlsx"}')
+                if _copy_with_windows_share(source_path, copied):
+                    yield copied
+                    return
+                raise PermissionError(
+                    f"파일이 다른 프로그램(Excel 등)에서 열려 있거나 클라우드(Google 드라이브) 동기화 잠금 상태입니다:\n"
+                    f"{os.path.basename(source_path)}\n\n"
+                    f"Excel에서 해당 파일을 닫고 오프라인 다운로드 상태를 확인한 뒤 다시 추출해 주세요."
+                ) from exc
 
     with tempfile.TemporaryDirectory(prefix='central_pmi_xls_') as tmp_dir:
+        working_source = source_path
+        try:
+            with open(source_path, 'rb') as fh:
+                head = fh.read(16)
+        except PermissionError as exc:
+            raw_copy = os.path.join(tmp_dir, 'pmi_locked_source.xls')
+            if _copy_with_windows_share(source_path, raw_copy):
+                working_source = raw_copy
+                with open(working_source, 'rb') as fh:
+                    head = fh.read(16)
+            else:
+                raise PermissionError(
+                    f"구형 Excel 파일(.xls)이 Excel에서 열려 있거나 Google 드라이브 잠금 상태여서 읽을 수 없습니다:\n"
+                    f"{os.path.basename(source_path)}\n\n"
+                    f"Excel에서 해당 .xls 파일을 닫거나(구형 .xls는 Excel이 독점 잠금함), "
+                    f"로컬 폴더로 복사/.xlsx로 저장한 뒤 다시 추출해 주세요."
+                ) from exc
+
         converted = os.path.join(tmp_dir, 'pmi_source.xlsx')
-        if is_ooxml:
+        if head.startswith(b'PK\x03\x04'):
             import shutil
-            shutil.copy2(source_path, converted)
+            shutil.copyfile(working_source, converted)
             yield converted
             return
 
-        # True BIFF .xls: pandas can open it directly when xlrd is available.
+        if not head.startswith(b'\xd0\xcf\x11\xe0'):
+            if _try_convert_text_or_xml_xls(working_source, converted):
+                yield converted
+                return
+
         try:
             import xlrd  # type: ignore  # noqa: F401
         except ImportError:
             pass
         else:
-            yield source_path
+            yield working_source
             return
 
-        # The Windows desktop app already depends on pywin32. Use installed
-        # Excel to convert a read-only copy without touching the instrument file.
         com_initialized = False
         excel = None
         workbook = None
@@ -89,18 +318,19 @@ def _pandas_excel_source(source_path):
             excel = win32com.client.DispatchEx('Excel.Application')
             excel.Visible = False
             excel.DisplayAlerts = False
-            workbook = excel.Workbooks.Open(source_path, ReadOnly=True)
+            workbook = excel.Workbooks.Open(working_source, ReadOnly=True)
             workbook.SaveAs(converted, FileFormat=51)
             workbook.Close(False)
             workbook = None
             excel.Quit()
             excel = None
-            yield converted
-        except Exception as exc:
-            raise ValueError(
-                f"구형 PMI Excel 파일(.xls)을 읽을 수 없습니다: {exc}\n"
-                "Microsoft Excel에서 .xlsx 형식으로 저장한 뒤 다시 선택해 주세요."
-            ) from exc
+            if os.path.isfile(converted):
+                yield converted
+                return
+        except ImportError:
+            pass
+        except Exception:
+            pass
         finally:
             if workbook is not None:
                 try:
@@ -117,6 +347,38 @@ def _pandas_excel_source(source_path):
                     pythoncom.CoUninitialize()
                 except Exception:
                     pass
+
+        if os.name == 'nt':
+            import subprocess
+            ps_script = (
+                "$ErrorActionPreference = 'Stop'; "
+                "$xl = New-Object -ComObject Excel.Application; "
+                "try { "
+                "$xl.Visible = $false; $xl.DisplayAlerts = $false; "
+                "$wb = $xl.Workbooks.Open($env:PMI_XLS_SRC, 0, $true); "
+                "try { $wb.SaveAs($env:PMI_XLS_DST, 51) } finally { $wb.Close($false) } "
+                "} finally { $xl.Quit() }"
+            )
+            env = os.environ.copy()
+            env['PMI_XLS_SRC'] = working_source
+            env['PMI_XLS_DST'] = converted
+            creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+            res = subprocess.run(
+                ['powershell', '-NoProfile', '-NonInteractive', '-Command', ps_script],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=45,
+                creationflags=creationflags,
+            )
+            if res.returncode == 0 and os.path.isfile(converted):
+                yield converted
+                return
+
+        raise ValueError(
+            f"구형 PMI Excel 파일(.xls)을 읽을 수 없습니다: {os.path.basename(source_path)}\n"
+            "Microsoft Excel에서 .xlsx 형식으로 저장한 뒤 다시 선택해 주세요."
+        )
 
 # --- Constants & Paths ---
 NAN_PATTERN = re.compile(r'^nan(\.0+)?$|^none$|^null$|^0\.0+|-0\.0+$', re.IGNORECASE)
@@ -516,7 +778,7 @@ class ReportExtractionMixin:
 
             if getattr(self, 'extracted_data', None):
                 self.evaluate_pmi_data_compliance(show_msg=False)
-            elif hasattr(self, 'populate_preview'):
+            elif hasattr(self, 'populate_preview') and getattr(self, 'preview_tree', None) is not None:
                 self.populate_preview([], switch_tab=False, mode='PMI')
 
     def _get_pmi_spec_item_title(self, slot_idx, mat_txt="", spec_txt=""):
@@ -975,7 +1237,17 @@ class ReportExtractionMixin:
 
     def _apply_pmi_acceptance_criteria(self, ws):
         """갑지 1. Acceptance Criteria (%) 표(24~39행, A~T열)를 [방안 B] 가로 비교 매트릭스 형태로 작성"""
-        if ws.cell(row=24, column=1).value is None:
+        has_criteria_zone = ws.cell(row=24, column=1).value is not None
+        if not has_criteria_zone:
+            for r_chk in range(23, 36):
+                for c_chk in range(1, 16):
+                    v_chk = str(ws.cell(row=r_chk, column=c_chk).value or "").strip().lower()
+                    if v_chk and ("remarks" in v_chk or "acceptance criteria" in v_chk or "비고" in v_chk):
+                        has_criteria_zone = True
+                        break
+                if has_criteria_zone:
+                    break
+        if not has_criteria_zone:
             return
 
         from openpyxl.styles import Font, Alignment, Border, Side
@@ -2033,6 +2305,26 @@ class ReportExtractionMixin:
             self._extracting_data = False
 
     def _extract_single_file(self, mode, target_file, show_msg=True):
+        resolved_target = resolve_relocated_cloud_path(target_file)
+        if resolved_target and resolved_target != target_file and _safe_isfile(resolved_target):
+            self.log(f"🔄 클라우드 드라이브 경로 자동 보정: {target_file} -> {resolved_target}")
+            target_file = resolved_target
+            mode_var_map = {
+                "PMI": getattr(self, "target_file_path", None),
+                "RT": getattr(self, "rt_target_file_path", None),
+                "KOGAS": getattr(self, "kogas_target_file_path", None),
+                "PT": getattr(self, "pt_target_file_path", None),
+                "MT": getattr(self, "mt_target_file_path", None),
+                "PAUT": getattr(self, "paut_target_file_path", None),
+            }
+            m_var = mode_var_map.get(mode)
+            if m_var is not None and hasattr(m_var, "get") and "|" not in str(m_var.get() or ""):
+                m_var.set(resolved_target)
+                if hasattr(self, "_update_file_info"):
+                    try:
+                        self._update_file_info(mode, resolved_target)
+                    except Exception:
+                        pass
         self.log(f"🔍 {mode} 데이터 추출 시작: {os.path.basename(target_file)}")
         
         # [NEW] Extract date from filename
@@ -2854,6 +3146,16 @@ class ReportExtractionMixin:
                     f"데이터가 추가되었습니다.\n현재 목록에는 총 {total_count}건의 데이터가 있습니다.",
                 )
             return True
+        except FileNotFoundError as e:
+            self.log(f"❌ {mode} 파일 없음: {e}")
+            if show_msg:
+                messagebox.showwarning("데이터 파일 확인", str(e), parent=self._get_dialog_parent())
+            return False
+        except PermissionError as e:
+            self.log(f"❌ {mode} 추출 오류: {e}")
+            if show_msg:
+                messagebox.showerror("파일 접근 잠금", str(e), parent=self._get_dialog_parent())
+            return False
         except Exception as e:
             self.log(f"❌ {mode} 추출 오류: {e}")
             traceback.print_exc()

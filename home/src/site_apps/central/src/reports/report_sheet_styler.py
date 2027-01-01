@@ -528,10 +528,10 @@ class ReportSheetStylerMixin:
             total += float(dim.width if dim.width is not None else default_width)
         return total
 
-    def fit_pmi_cover_width_preserving_details(self, cover, data_sheet):
+    def fit_pmi_cover_width_preserving_details(self, cover, data_sheet, *, target_width_override=None):
         """Match the data A:T width with balanced 4-block cover proportions (A:D, E:J, K:M, N:T)."""
         cover_default = cover.sheet_format.defaultColWidth or 8.43
-        target_width = self._pmi_print_width(data_sheet)
+        target_width = float(target_width_override) if target_width_override else self._pmi_print_width(data_sheet)
         if target_width <= 0:
             return 1.0
 
@@ -592,7 +592,7 @@ class ReportSheetStylerMixin:
         right_in = float(ws.page_margins.right if ws.page_margins.right is not None else 0.40)
         printable_width_pt = max(72.0, (a4_width_in - left_in - right_in) * 72.0)
 
-        px_per_char = 7.58
+        px_per_char = 7.58 if max_col <= 13 else 7.95
         try:
             wb_fonts = getattr(ws.parent, '_fonts', None)
             if wb_fonts:
@@ -613,8 +613,14 @@ class ReportSheetStylerMixin:
         source_width_pt = max(1.0, total_px * 0.75)
         scale = min(1.0, printable_width_pt / source_width_pt)
         if max_col <= 13:
-            # 13-col PLANT_TRIPLE renders ~2.9% smaller in Excel than the 20-col width model.
-            scale = min(1.0, scale * 0.971)
+            # Empirically calibrated from Excel A4 Print Preview of 13-col PLANT_TRIPLE sheets.
+            scale = min(1.0, scale * 0.894)
+        elif source_width_pt < 660.0:
+            # Compact 20-col cover (~90 chars): empirically calibrated (247.5 -> 240.0 mm).
+            scale = min(1.0, scale * 0.983)
+        else:
+            # Wide 20-col data sheet (~113 chars): empirically calibrated from Excel A4 Print Preview.
+            scale = min(1.0, scale * 0.953)
         return scale
 
     def _fit_pmi_box_height(self, ws, *, is_cover, target_box_mm=240.0, max_col=20):
@@ -632,15 +638,15 @@ class ReportSheetStylerMixin:
             if abs(diff) <= 2.0:
                 return
             empty_rows = [
-                r for r in range(28, 41)
-                if not any(ws.cell(r, c).value not in (None, "") for c in range(1, max_col + 1))
+                r for r in range(24, 40)
+                if not any(str(ws.cell(r, c).value or "").strip() for c in range(1, max_col + 1))
             ]
             if not empty_rows:
                 return
             per_row_delta = diff / len(empty_rows)
             for r in empty_rows:
                 orig_h = float(ws.row_dimensions[r].height if ws.row_dimensions[r].height is not None else default_row_h)
-                ws.row_dimensions[r].height = round(max(9.0, min(28.0, orig_h + per_row_delta)), 2)
+                ws.row_dimensions[r].height = round(max(9.0, min(60.0, orig_h + per_row_delta)), 2)
         else:
             header_box_pt = sum(
                 float(ws.row_dimensions[r].height if ws.row_dimensions[r].height is not None else default_row_h)
@@ -648,7 +654,7 @@ class ReportSheetStylerMixin:
             )
             data_rows = list(range(19, 46))
             target_row_h = (target_box_pt - header_box_pt) / len(data_rows)
-            clamped_h = round(max(16.0, min(24.0, target_row_h)), 2)
+            clamped_h = round(max(16.0, min(32.0, target_row_h)), 2)
             for r in data_rows:
                 ws.row_dimensions[r].height = clamped_h
 
@@ -667,8 +673,14 @@ class ReportSheetStylerMixin:
         printed_total_h_in = (total_height_pt * scale) / 72.0
         bottom_space_in = a4_height_in - top_in - printed_total_h_in
 
-        # Place the footer ~3 mm below the report bottom border.
-        footer_in = max(0.15, bottom_space_in - 0.24)
+        # Place the footer ~3.0 mm below the 240 mm report bottom border across all PMI layouts.
+        if is_cover:
+            footer_offset = 0.31
+        elif max_col <= 13:
+            footer_offset = 0.36
+        else:
+            footer_offset = 0.22
+        footer_in = max(0.15, bottom_space_in - footer_offset)
         return round(footer_in, 2)
 
     def enforce_pmi_standard_print_layout(self, ws, *, is_cover, cover_width=None, is_triple=False):

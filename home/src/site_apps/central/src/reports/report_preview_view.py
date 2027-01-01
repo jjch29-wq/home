@@ -16,6 +16,123 @@ logger = logging.getLogger(__name__)
 
 class ReportPreviewViewMixin:
     """비파괴검사 보고서 미리보기 창, 공법별 툴바, 사이드바, 갑지 메타 UI 관리 Mixin"""
+
+    def _create_multiline_var_entry(self, parent, var, *, height=2, width=15, readonly=False):
+        """Create a compact 2-line Text input bound two-way to a StringVar (Enter / Alt+Enter wraps, Tab moves focus)."""
+        widget = tk.Text(
+            parent,
+            height=height,
+            width=width,
+            font=("Malgun Gothic", 9),
+            wrap="word",
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=1,
+            highlightbackground="#cbd5e1",
+            highlightcolor="#2563eb",
+            background="#f1f5f9" if readonly else "#ffffff",
+            padx=4,
+            pady=2,
+            undo=True,
+            exportselection=False,
+        )
+        initial = str(var.get() or "")
+        if initial:
+            widget.insert("1.0", initial)
+        if readonly:
+            widget.configure(state="disabled")
+
+        syncing = [False]
+
+        def _push_to_var(_event=None):
+            if readonly or syncing[0] or not widget.winfo_exists():
+                return
+            txt = widget.get("1.0", "end-1c").replace("\r\n", "\n").replace("\r", "\n")
+            if var.get() != txt:
+                syncing[0] = True
+                try:
+                    var.set(txt)
+                finally:
+                    syncing[0] = False
+
+        def _pull_from_var(*_args):
+            if syncing[0] or not widget.winfo_exists():
+                return
+            val = str(var.get() or "")
+            cur = widget.get("1.0", "end-1c")
+            if cur != val:
+                syncing[0] = True
+                try:
+                    if readonly:
+                        widget.configure(state="normal")
+                    widget.delete("1.0", "end")
+                    if val:
+                        widget.insert("1.0", val)
+                    if readonly:
+                        widget.configure(state="disabled")
+                finally:
+                    syncing[0] = False
+
+        def _on_focus_out(_event=None):
+            if not readonly and widget.winfo_exists():
+                raw = widget.get("1.0", "end-1c")
+                cleaned = "\n".join(ln.strip() for ln in raw.splitlines() if ln.strip())
+                if cleaned != raw:
+                    syncing[0] = True
+                    try:
+                        widget.delete("1.0", "end")
+                        if cleaned:
+                            widget.insert("1.0", cleaned)
+                        var.set(cleaned)
+                    finally:
+                        syncing[0] = False
+                else:
+                    _push_to_var()
+            if hasattr(self, "save_settings"):
+                self.save_settings()
+
+        def _insert_newline(_event=None):
+            if readonly:
+                return "break"
+            widget.insert(tk.INSERT, "\n")
+            _push_to_var()
+            return "break"
+
+        def _focus_next(_event=None):
+            nxt = widget.tk_focusNext()
+            if nxt is not None:
+                nxt.focus_set()
+            return "break"
+
+        def _focus_prev(_event=None):
+            prv = widget.tk_focusPrev()
+            if prv is not None:
+                prv.focus_set()
+            return "break"
+
+        def _on_modified(_event=None):
+            if not widget.winfo_exists():
+                return
+            if widget.edit_modified():
+                _push_to_var()
+                try:
+                    widget.edit_modified(False)
+                except tk.TclError:
+                    pass
+
+        widget.edit_modified(False)
+        var.trace_add("write", _pull_from_var)
+        widget.bind("<<Modified>>", _on_modified)
+        widget.bind("<KeyRelease>", _push_to_var)
+        widget.bind("<<Paste>>", lambda _e: widget.after_idle(_push_to_var))
+        widget.bind("<<Cut>>", lambda _e: widget.after_idle(_push_to_var))
+        widget.bind("<Alt-Return>", _insert_newline)
+        widget.bind("<Shift-Return>", _insert_newline)
+        widget.bind("<Tab>", _focus_next)
+        widget.bind("<Shift-Tab>", _focus_prev)
+        widget.bind("<FocusOut>", _on_focus_out)
+        return widget
+
     def _create_smb_result_preview_ui(self, parent, mode):
         from site_apps.central.src.reports.ndt_history_import import SMB_RESULT_FIELDS, uses_smb_result_columns
 
@@ -388,7 +505,7 @@ class ReportPreviewViewMixin:
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._apply_mt_item_selection())
             elif mode == 'PMI' and lbl == '품명:':
                 ent = ttk.Combobox(block, textvariable=var, width=15,
-                                   values=('PIPE', 'ELBOW', 'TEE', 'REDUCER', 'FLANGE', 'VALVE', 'FITTING', 'WELD', 'BEAM/COLUMN', 'HOT TAPPING'))
+                                   values=('PIPE', 'ELBOW', 'TEE', 'REDUCER', 'FLANGE', 'VALVE', 'FITTING', 'WELD', 'BEAM/COLUMN', 'HOT TAPPING', 'PAD'))
                 ent.bind('<<ComboboxSelected>>', lambda _event: self._on_pmi_item_changed())
                 ent.bind('<FocusOut>', lambda _event: [self._on_pmi_item_changed(), self.save_settings()])
                 self.pmi_item_combobox = ent
@@ -417,6 +534,11 @@ class ReportPreviewViewMixin:
                     ),
                 )
                 ent.bind('<FocusOut>', lambda _event, m=mode: self._on_gapji_material_selected(m, from_focus_out=True))
+            elif mode == 'PMI' and lbl == '공사명:':
+                ent = self._create_multiline_var_entry(
+                    block, var, height=2, width=15, readonly=fixed_field
+                )
+                self.pmi_project_text = ent
             else:
                 ent = ttk.Entry(
                     block, textvariable=var, width=15,
@@ -424,7 +546,8 @@ class ReportPreviewViewMixin:
                 )
                 ent.bind("<FocusOut>", lambda e: self.save_settings())
             ent.grid(row=r, column=c+1, sticky='ew', padx=2, pady=2)
-            ent.bind("<Return>", lambda e: [self.root.focus_set(), self.save_settings()])
+            if not (mode == 'PMI' and lbl == '공사명:'):
+                ent.bind("<Return>", lambda e: [self.root.focus_set(), self.save_settings()])
             # Add to setting_vars for auto-save
             cfg_key = f"GAPJI_{lbl.replace(':', '').upper()}"
             if "공사명" in lbl: cfg_key = "GAPJI_PROJECT"
@@ -1189,7 +1312,7 @@ class ReportPreviewViewMixin:
             self.populate_preview(data, switch_tab=False, mode=m)
             
         ttk.Button(sticky_top_frame, text="날짜 적용", command=_apply_date_filter).pack(fill='x', pady=(0, 5))
-        if mode in ('PAUT', 'MT', 'RT', 'KOGAS'):
+        if mode in ('PAUT', 'MT', 'RT', 'KOGAS', 'PMI'):
             for widget in sticky_top_frame.winfo_children():
                 widget.pack_forget()
             if mode == 'PAUT':
@@ -1465,6 +1588,9 @@ class ReportPreviewViewMixin:
             sidebar_outer.pack_forget()
             self._setup_rt_preview_toolbar(container, mode)
             self._refresh_rt_filter_headers(mode)
+        elif mode == 'PMI':
+            sidebar_outer.pack_forget()
+            self._setup_pmi_preview_toolbar(container, listbox)
 
         # 3. Context Menu Config
         for t in ["evenrow", "oddrow", "group_even", "group_odd", "grouped_even", "grouped_odd", "item_even", "item_odd"]:
@@ -1637,5 +1763,161 @@ class ReportPreviewViewMixin:
         self._rt_check_menus[mode].add_command(label='현재 필터 항목 전체 체크', command=lambda: self.select_all(mode))
         self._rt_check_menus[mode].add_command(label='현재 필터 항목 체크 해제', command=lambda: self.deselect_all(mode))
         self._get_mode_info(mode)[0].heading('selected', text='V ▾', command=lambda: self._show_rt_check_menu(mode))
+
+    def _setup_pmi_preview_toolbar(self, container, date_listbox):
+        toolbar = tk.Frame(container, background="#f8fafc", padx=8, pady=6)
+        toolbar.pack(side='top', fill='x')
+
+        ttk.Checkbutton(
+            toolbar,
+            text='체크한 항목만 보기',
+            variable=self.show_selected_only,
+            command=lambda: self.populate_preview(self.extracted_data, switch_tab=False, mode='PMI'),
+        ).pack(side='left', padx=(0, 12))
+
+        self._preview_toolbar_button(
+            toolbar,
+            '날짜·지점 필터',
+            lambda: self._open_pmi_filter_dialog(date_listbox),
+        ).pack(side='left', padx=3)
+
+        self._preview_toolbar_button(
+            toolbar, '미달만 선택', lambda: self.select_deficient_items()
+        ).pack(side='left', padx=3)
+
+        self._preview_toolbar_button(
+            toolbar, '일괄 변경', lambda: self.show_bulk_update_dialog('PMI')
+        ).pack(side='left', padx=3)
+
+        edit = self._preview_toolbar_button(toolbar, '행 편집', menu=True)
+        edit_menu = tk.Menu(edit, tearoff=False)
+        edit_menu.add_command(label='병합', command=lambda: self.merge_selected_iso('PMI'))
+        edit_menu.add_command(label='요청서 매핑', command=lambda: self.import_request_mapping('PMI'))
+        edit_menu.add_separator()
+        edit_menu.add_command(label='▲ 위로 이동', command=lambda: self.move_item(-1, 'PMI'))
+        edit_menu.add_command(label='▼ 아래로 이동', command=lambda: self.move_item(1, 'PMI'))
+        edit_menu.add_separator()
+        edit_menu.add_command(label='선택 행 삭제', command=lambda: self.delete_item('PMI'))
+        edit.configure(menu=edit_menu)
+        edit.pack(side='left', padx=3)
+
+        self._preview_toolbar_button(
+            toolbar, '표 설정', lambda: self.manage_columns('PMI')
+        ).pack(side='right', padx=3)
+
+        more = self._preview_toolbar_button(toolbar, '더보기', menu=True)
+        more_menu = tk.Menu(more, tearoff=False)
+        more_menu.add_command(label='전체 초기화', command=lambda: self.clear_all('PMI'))
+        more.configure(menu=more_menu)
+        more.pack(side='right', padx=3)
+
+        export = self._preview_toolbar_button(toolbar, '내보내기', menu=True)
+        export_menu = tk.Menu(export, tearoff=False)
+        export_menu.add_command(label='엑셀 파일로 추출', command=lambda: self.export_to_excel('PMI'))
+        export.configure(menu=export_menu)
+        export.pack(side='right', padx=3)
+
+        self._preview_toolbar_button(
+            toolbar, '불러오기', lambda: self.load_preview_data('PMI')
+        ).pack(side='right', padx=3)
+
+        self._preview_toolbar_button(
+            toolbar, '저장', lambda: self.save_preview_data('PMI')
+        ).pack(side='right', padx=3)
+
+        self.pmi_check_menu = tk.Menu(self.preview_tree, tearoff=False)
+        self.pmi_check_menu.add_command(label='현재 필터 항목 전체 체크', command=lambda: self.select_all('PMI'))
+        self.pmi_check_menu.add_command(label='현재 필터 항목 체크 해제', command=lambda: self.deselect_all('PMI'))
+        self.pmi_check_menu.add_separator()
+        self.pmi_check_menu.add_command(label='미달만 선택', command=lambda: self.select_deficient_items())
+
+        def _show_pmi_check_menu():
+            tree = self.preview_tree
+            try:
+                self.pmi_check_menu.tk_popup(tree.winfo_pointerx(), tree.winfo_rooty() + 32)
+            finally:
+                self.pmi_check_menu.grab_release()
+
+        self.preview_tree.heading('V', text='V ▾', command=_show_pmi_check_menu)
+
+    def _open_pmi_filter_dialog(self, date_listbox):
+        """Open a compact modal dialog for PMI date & location multi-select filters."""
+        top = tk.Toplevel(self.root)
+        top.title("PMI 날짜 · 지점(Loc) 필터")
+        top.geometry("500x380")
+        top.transient(self.root)
+        top.grab_set()
+
+        body = ttk.Frame(top, padding=10)
+        body.pack(fill='both', expand=True)
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        def _build_check_pane(parent, col, title, source_lb):
+            frame = ttk.LabelFrame(parent, text=title, padding=6)
+            frame.grid(row=0, column=col, sticky='nsew', padx=4)
+            lb = tk.Listbox(frame, selectmode='single', exportselection=False, font=("Malgun Gothic", 9))
+            sb = ttk.Scrollbar(frame, orient='vertical', command=lb.yview)
+            lb.configure(yscrollcommand=sb.set)
+            for i in range(source_lb.size()):
+                lb.insert(tk.END, source_lb.get(i))
+
+            def _toggle(event):
+                idx = lb.nearest(event.y)
+                if idx >= 0:
+                    val = lb.get(idx)
+                    if val.startswith("[v] "):
+                        lb.delete(idx); lb.insert(idx, val.replace("[v] ", "[ ] ", 1))
+                    elif val.startswith("[ ] "):
+                        lb.delete(idx); lb.insert(idx, val.replace("[ ] ", "[v] ", 1))
+                    lb.selection_clear(0, tk.END)
+
+            lb.bind("<ButtonRelease-1>", _toggle)
+            lb.pack(side='top', fill='both', expand=True)
+            sb.place(relx=1.0, rely=0.0, relheight=0.82, anchor='ne')
+
+            btns = ttk.Frame(frame)
+            btns.pack(fill='x', pady=(6, 0))
+
+            def _set_all(checked):
+                prefix = "[v] " if checked else "[ ] "
+                for idx in range(lb.size()):
+                    raw = lb.get(idx).replace("[v] ", "").replace("[ ] ", "")
+                    lb.delete(idx)
+                    lb.insert(idx, prefix + raw)
+
+            ttk.Button(btns, text="전체 선택", command=lambda: _set_all(True)).pack(side='left', expand=True, fill='x', padx=(0, 2))
+            ttk.Button(btns, text="전체 해제", command=lambda: _set_all(False)).pack(side='left', expand=True, fill='x', padx=(2, 0))
+            return lb
+
+        dlg_date_lb = _build_check_pane(body, 0, "날짜 필터", date_listbox)
+        loc_lb = getattr(self, 'pmi_loc_listbox', None)
+        dlg_loc_lb = _build_check_pane(body, 1, "지점(Loc) 필터", loc_lb) if loc_lb is not None else None
+
+        footer = ttk.Frame(top, padding=(10, 0, 10, 10))
+        footer.pack(fill='x')
+
+        def _apply():
+            date_listbox.delete(0, tk.END)
+            sel_dates = []
+            for i in range(dlg_date_lb.size()):
+                entry = dlg_date_lb.get(i)
+                date_listbox.insert(tk.END, entry)
+                if entry.startswith("[v] "):
+                    sel_dates.append(entry[4:])
+            for item in self.extracted_data:
+                item['date_filtered'] = (item.get('Date', '') in sel_dates)
+
+            if loc_lb is not None and dlg_loc_lb is not None:
+                loc_lb.delete(0, tk.END)
+                for i in range(dlg_loc_lb.size()):
+                    loc_lb.insert(tk.END, dlg_loc_lb.get(i))
+
+            self.populate_preview(self.extracted_data, switch_tab=False, mode='PMI')
+            top.destroy()
+
+        ttk.Button(footer, text="취소", command=top.destroy).pack(side='right', padx=(4, 0))
+        ttk.Button(footer, text="필터 적용", command=_apply).pack(side='right')
 
 
