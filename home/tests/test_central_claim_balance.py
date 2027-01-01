@@ -100,9 +100,9 @@ class BalanceTest(unittest.TestCase):
                             yield from walk(c)
 
                     tree = next(w for w in walk(win) if isinstance(w, ttk.Treeview))
-                    picker = next(w for w in walk(win) if isinstance(w, ttk.Combobox))
+                    picker = next(w for w in walk(win) if isinstance(w, ttk.Combobox) and '미청구 후보' in w['values'])
                     entries = [w for w in walk(win) if isinstance(w, ttk.Entry) and not isinstance(w, ttk.Combobox)]
-                    search_entry = entries[1]
+                    search_entry = entries[0]
 
                     # Wait cleanly for worker thread + poll() to populate rows BEFORE closing
                     deadline = time.monotonic() + 5.0

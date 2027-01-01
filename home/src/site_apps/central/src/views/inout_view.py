@@ -5,6 +5,8 @@
 
 import json
 import logging
+import math
+import time
 import os
 import re
 import sys
@@ -307,7 +309,9 @@ class InoutViewMixin:
         self.ent_note.grid(row=3, column=3, padx=5, pady=2, sticky='ew')
         self.ent_note.bind('<Return>', lambda e: btn_trans.focus_set())
         
-        btn_trans = ttk.Button(trans_frame, text="💾 기록 저장", command=self.add_transaction, style="Action.TButton")
+        from site_apps.central.src.views.form_actions import bind_save
+        btn_trans = ttk.Button(trans_frame, text="💾 기록 저장 (Ctrl+S)", command=self.add_transaction, style="Action.TButton")
+        bind_save(trans_frame, btn_trans.invoke)
         btn_trans.grid(row=6, column=0, columnspan=4, pady=6)
         for widget in trans_frame.winfo_children():
             row = int(widget.grid_info()['row'])
@@ -315,7 +319,8 @@ class InoutViewMixin:
                 widget.grid_configure(row=row + 1)
         self.due_label = ttk.Label(trans_frame, text="반납 예정일:")
         self.due_label.grid(row=6, column=0, sticky='w', padx=5)
-        self.due = ttk.Entry(trans_frame, width=14)
+        from site_apps.central.src.views.date_controls import OptionalDate
+        self.due = OptionalDate(trans_frame, '반납 예정일 선택', tk.StringVar(trans_frame))
         self.due.grid(row=6, column=1, sticky='w', padx=5)
         self.due_label.grid_remove()
         self.due.grid_remove()
@@ -390,6 +395,18 @@ class InoutViewMixin:
         self.inout_tree = ttk.Treeview(tree_scroll_frame, columns=columns, show='headings', height=10,
                                        yscrollcommand=inout_vsb.set, xscrollcommand=inout_hsb.set)
         
+        from site_apps.central.src.views.table_search import add_search
+        self.trans_count = ttk.Label(filter_row1, foreground='#18568B', font=('맑은 고딕', 10, 'bold'))
+        self.trans_count.pack(side='right', padx=4)
+
+        def reset_history():
+            for box in (self.cb_trans_filter_mat, self.cb_trans_filter_site, self.cb_trans_filter_vehicle):
+                box.set('전체')
+            self.trans_search.delete(0, 'end')
+            self.update_transaction_view()
+
+        ttk.Button(filter_row2, text='필터 초기화', command=reset_history, style='Secondary.TButton').pack(side='right')
+        self.trans_search = add_search(filter_row3, self.inout_tree, self.update_transaction_view)
         inout_vsb.config(command=self.inout_tree.yview)
         inout_hsb.config(command=self.inout_tree.xview)
         
@@ -400,7 +417,8 @@ class InoutViewMixin:
             'SN': 100, '규격': 100, '창고': 80, '담당자': 80, '비고': 150, '검사비': 90
         }
         for col in columns:
-            self.inout_tree.heading(col, text=("자재명" if col == "품목명" else col))
+            self.inout_tree.heading(col, text=("자재명" if col == "품목명" else col),
+                                    command=lambda c=col: self.treeview_sort_column(self.inout_tree, c, False))
             width = col_widths.get(col, 100)
             self.inout_tree.column(col, width=width, minwidth=50, stretch=False, anchor='center')
         
@@ -567,12 +585,12 @@ class InoutViewMixin:
         self.transaction_methods_by_id = {}
         inactive_ids = set()
         inactive_names = set()
-        if not hasattr(self, '_mat_display_cache'):
-            self._mat_display_cache = {}
-            
+        self._mat_display_cache = {}
+
         if not self.materials_df.empty:
             # [PERF] Fast single-pass vector iteration using itertuples
-            active_vals = pd.to_numeric(self.materials_df.get('Active', 1), errors='coerce').fillna(1)
+            active_vals = (pd.to_numeric(self.materials_df['Active'], errors='coerce').fillna(1)
+                           if 'Active' in self.materials_df else pd.Series(1, index=self.materials_df.index))
             for idx, row in enumerate(self.materials_df.itertuples()):
                 is_active = active_vals.iloc[idx] > 0.5
                 mat_id = getattr(row, 'MaterialID', None)
@@ -1198,6 +1216,7 @@ class InoutViewMixin:
 
     def add_transaction(self):
         """Record an IN or OUT transaction"""
+        saved = False
         try:
             mat_selection = self.cb_material.get().strip()
             action = self.cb_type.get()
@@ -1207,18 +1226,21 @@ class InoutViewMixin:
             if not mat_selection:
                 messagebox.showwarning("입력 오류", "자재 또는 장비를 선택해주세요.")
                 return
-            if not t_type:
+            if t_type not in ('IN', 'OUT'):
                 messagebox.showwarning("입력 오류", "구분(입고/출고)을 선택해주세요.")
                 return
                 
             try:
                 qty_str = self.ent_qty.get().strip()
-                if not qty_str:
-                    messagebox.showwarning("입력 오류", "수량을 입력해주세요.")
-                    return
-                qty = float(qty_str)
+                if not re.fullmatch(r'(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+', qty_str):
+                    raise ValueError
+                qty = float(qty_str.replace(',', ''))
+                if not math.isfinite(qty) or qty <= 0:
+                    raise ValueError
             except ValueError:
-                messagebox.showwarning("입력 오류", "수량은 숫자여야 합니다.")
+                messagebox.showwarning("수량 확인", "수량은 0보다 큰 숫자로 입력하세요. 출고도 양수로 입력합니다.", parent=self.root)
+                self.ent_qty.focus_set()
+                self.ent_qty.selection_range(0, 'end')
                 return
                 
             note = self.ent_note.get().strip()
@@ -1238,6 +1260,7 @@ class InoutViewMixin:
                 mat_rows = self.materials_df[self.materials_df['품목명'].str.strip() == pure_mat_name]
             
             selected = self._transaction_item()
+            register = False
             if selected is not None:
                 mat_id = selected['MaterialID']
                 pure_mat_name = selected['품목명']
@@ -1250,7 +1273,7 @@ class InoutViewMixin:
                     try:
                         due = datetime.date.fromisoformat(self.due.get().strip())
                     except ValueError:
-                        messagebox.showwarning("날짜 확인", "반납 예정일을 YYYY-MM-DD 형식으로 입력하세요.")
+                        messagebox.showwarning("날짜 확인", "달력에서 반납 예정일을 다시 선택하세요.")
                         return
                     note = f"반납 예정일 {due} {note}".strip()
             elif mat_selection in self.transaction_choices or not mat_rows.empty:
@@ -1259,23 +1282,20 @@ class InoutViewMixin:
             else:
                 # [NEW] Ask to register new material instead of just showing error
                 confirm = messagebox.askyesno("신규 자재", f"'{pure_mat_name}'은(는) 등록되지 않은 자재입니다. 신규 자재로 등록하고 진행할까요?")
-                if confirm:
-                    mat_id = self.register_new_material(pure_mat_name)
-                else:
+                if not confirm:
                     return
-                if not mat_id:
-                    return
+                register = True
+                mat_id = None
             
-            old_materials = self.materials_df.copy(deep=True)
-            old_transactions = self.transactions_df.copy(deep=True)
-            # Update Warehouse in materials_df
             warehouse = str(self.cb_warehouse.get()).strip()
-            if warehouse:
-                # Type-safe assignment
-                if '창고' in self.materials_df.columns:
-                    mask = self.materials_df['MaterialID'] == mat_id
-                    if mask.any():
-                        self.materials_df.loc[mask, '창고'] = warehouse
+            site = self.cb_trans_site.get().strip() if hasattr(self, 'cb_trans_site') else ''
+            key = (mat_id, t_type, qty, warehouse, site, user, note)
+            previous = getattr(self, '_last_manual_transaction', None)
+            if previous and previous[0] == key and time.monotonic() - previous[1] < 60:
+                if not messagebox.askyesno('중복 입출고 확인',
+                        f'방금 같은 내용으로 저장했습니다.\n{mat_selection} · {action} · {qty:g}\n한 건 더 저장할까요?',
+                        parent=self.root, default='no'):
+                    return
             
             # Create transaction record
             new_trans = {
@@ -1285,15 +1305,24 @@ class InoutViewMixin:
                 'Quantity': qty if t_type == 'IN' else -qty,
                 'Note': note,
                 'User': user,
-                'Site': self.cb_trans_site.get() if hasattr(self, 'cb_trans_site') else '',
+                'Site': site,
                 '차량번호': '',
                 '주행거리': '',
                 '차량점검': '',
                 '차량비고': ''
             }
             
+            old_materials = self.materials_df.copy(deep=True)
+            old_transactions = self.transactions_df.copy(deep=True)
             try:
-                # Add to dataframe
+                if register:
+                    mat_id = self.register_new_material(pure_mat_name, persist=False)
+                    if not mat_id:
+                        raise ValueError('신규 자재를 등록하지 못했습니다.')
+                    new_trans['MaterialID'] = mat_id
+                if warehouse and '창고' in self.materials_df.columns:
+                    mask = self.materials_df['MaterialID'] == mat_id
+                    self.materials_df.loc[mask, '창고'] = warehouse
                 self.transactions_df = pd.concat([self.transactions_df, pd.DataFrame([new_trans])], ignore_index=True)
                 # Save all data (force sync)
                 if not self.save_data(require_primary=True):
@@ -1304,12 +1333,13 @@ class InoutViewMixin:
                 messagebox.showerror("입출고 저장 실패", f"{save_err}\n원본 기록을 복원했으며 입력 내용은 유지됩니다.", parent=self.root)
                 return
             
-            # Check if it was really added (for debug feedback)
-            last_count = len(self.transactions_df)
+            saved = True
+            self._last_manual_transaction = ((mat_id, *key[1:]), time.monotonic())
             
             # Refresh views
             self.update_stock_view()
-            self.update_transaction_view()
+            if self.update_transaction_view() is False:
+                raise RuntimeError('입출고 목록을 표시하지 못했습니다.')
             self.update_material_combo() 
             
             # Auto-save site/user to lists
@@ -1324,12 +1354,9 @@ class InoutViewMixin:
                 self.users.sort()
                 self.save_tab_config()
             
-            # Success feedback
-            messagebox.showinfo("완료", f"{pure_mat_name} {t_type} 처리되었습니다.\n(전체 기록 수: {last_count}개)")
-            
             # Clear UI fields
             self.ent_qty.delete(0, tk.END)
-            self.due.delete(0, tk.END)
+            self.due.variable.set('')
             self.on_material_selected()
             self.ent_note.delete(0, tk.END)
             if hasattr(self, 'ent_user') and hasattr(self.ent_user, 'set'):
@@ -1339,44 +1366,52 @@ class InoutViewMixin:
             
             if hasattr(self, 'cb_warehouse'): self.cb_warehouse.set('')
             if hasattr(self, 'cb_trans_site'): self.cb_trans_site.set('')
+            messagebox.showinfo('입출고 저장 완료', f'{pure_mat_name} · {action} · {qty:g}\n현장 {site or "미지정"}  ·  창고 {warehouse or "미지정"}', parent=self.root)
+            return True
             
         except Exception as e:
+            if saved:
+                messagebox.showwarning('입출고 저장 완료',
+                    f'저장은 완료됐지만 화면 갱신에 실패했습니다. 다시 저장하지 말고 내역을 새로고침하세요.\n{e}', parent=self.root)
+                return True
             import traceback
             error_details = traceback.format_exc()
             self.show_error_dialog("저장 오류", f"기록 저장 중 기술적인 오류가 발생했습니다:\n{e}\n\n상세 정보:\n{error_details}")
         
-        # Ensure view is updated regardless
-        self.update_transaction_view()
 
     def update_transaction_view(self):
         """Unified transaction view that combines manual stock transactions and site usage."""
         getattr(self, "_history_tab_cache", {}).pop("inout", None)
         try:
-            # 0. Helper Functions (Global normalize_id is now used)
-            def _f(val):
-                if val is None or pd.isna(val): return 0.0
-                try: 
-                    s = str(val).replace(',', '').strip()
-                    return float(s) if s else 0.0
-                except: return 0.0
-                
-            def _q_str(val):
-                try:
-                    v = abs(float(str(val).replace(',', '').strip()))
-                    return f"{v:g}" if v > 0 else ""
-                except: return ""
-
             # 1. Clear existing view
             self.inout_tree.delete(*self.inout_tree.get_children())
             self._history_equipment = {}
             
             # 2. Prepare Transaction Records
             df_trans = pd.DataFrame()
-            active_ids = []
+            active_ids = set()
+            materials = {}
             if not self.materials_df.empty and 'MaterialID' in self.materials_df.columns:
-                # Get list of MaterialIDs that are NOT deleted (Active != 0)
-                active_mask = (self.materials_df.get('Active', 1) != 0)
-                active_ids = [self.normalize_id(x) for x in self.materials_df[active_mask]['MaterialID'].dropna().tolist()]
+                # Keep first-match semantics for legacy duplicate IDs. Rebuild on every refresh.
+                for material in self.materials_df.to_dict('records'):
+                    mid = self.normalize_id(material['MaterialID'])
+                    if not mid:
+                        continue
+                    materials.setdefault(mid, material)
+                    active = material.get('Active', 1)
+                    if pd.isna(active) or active != 0:
+                        active_ids.add(mid)
+
+            def material_details(mid):
+                if not mid or mid.lower() in ('0', 'none'):
+                    return '', {}
+                info = materials.get(mid)
+                if info is None:
+                    if self.materials_df.empty:
+                        return self.get_material_name_only(mid), self.get_material_info(mid)
+                    return f'(미등록) {mid}', {}
+                name = info.get('품목명', '')
+                return ('' if pd.isna(name) else str(name).strip()), info
                 
             if not self.transactions_df.empty:
                 df_trans = self.transactions_df.copy()
@@ -1404,7 +1439,6 @@ class InoutViewMixin:
                 if 'EntryTime' in df_daily.columns:
                     df_daily['Date'] = df_daily['Date'].fillna(pd.to_datetime(df_daily['EntryTime'], errors='coerce'))
                 
-            print(f"DEBUG: update_transaction_view - TRANS: {len(df_trans)}, DAILY: {len(df_daily)}")
             def _f(val):
                 if val is None or pd.isna(val): return 0.0
                 try: 
@@ -1418,10 +1452,10 @@ class InoutViewMixin:
                 
             # Add Transaction rows (Source: TRANS)
             if not df_trans.empty:
-                for idx, row in df_trans.iterrows():
+                for idx, row in zip(df_trans.index, df_trans.itertuples(index=False, name=None)):
+                    row = dict(zip(df_trans.columns, row))
                     mat_id = self.normalize_id(row.get('MaterialID'))
-                    mat_name = self.get_material_name_only(mat_id)
-                    mat_info = self.get_material_info(mat_id)
+                    mat_name, mat_info = material_details(mat_id)
                     
                     is_con = self._is_consumable_material(mat_name, '')
                     mat_col = mat_name if is_con else "-"
@@ -1457,7 +1491,8 @@ class InoutViewMixin:
 
             # Add Daily Usage rows (Source: DAILY)
             if not df_daily.empty:
-                for idx, row in df_daily.iterrows():
+                for idx, row in zip(df_daily.index, df_daily.itertuples(index=False, name=None)):
+                    row = dict(zip(df_daily.columns, row))
                     # [FLEXIBLE] Extract usage with multiple fallback names
                     u_val = _f(row.get('Usage', row.get('검사량', row.get('수량', row.get('Quantity', 0)))))
                     f_val = _f(row.get('FilmCount', row.get('매수', 0)))
@@ -1475,8 +1510,7 @@ class InoutViewMixin:
 
                     method_val = str(row.get('검사방법', '')).strip().upper()
                     mat_id = self.normalize_id(row.get('MaterialID'))
-                    mat_name = self.get_material_name_only(mat_id) if mat_id else ""
-                    mat_info = self.get_material_info(mat_id) if mat_id else {}
+                    mat_name, mat_info = material_details(mat_id)
                     
                     # Extract Equipment from DailyUsage
                     eq_name = str(row.get('장비명', '')).strip()
@@ -1549,9 +1583,11 @@ class InoutViewMixin:
                     })
             
             if not unified_rows:
+                if hasattr(self, 'trans_count'):
+                    self.trans_count.configure(text='입출고 내역 없음')
                 return
                 
-            df_unified = pd.DataFrame(unified_rows)
+            df_unified = all_records = pd.DataFrame(unified_rows)
             
             # Apply Filters
             # Material / Equipment Filter
@@ -1584,7 +1620,7 @@ class InoutViewMixin:
                 self._site_filter_busy = True
                 try:
                     s_current = self.cb_trans_filter_site.get()
-                    s_vals = sorted(df_unified['Site'].dropna().astype(str).unique().tolist())
+                    s_vals = sorted(all_records['Site'].dropna().astype(str).unique().tolist())
                     self.cb_trans_filter_site['values'] = ["전체"] + [v for v in s_vals if v.strip()]
                     if s_current: self.cb_trans_filter_site.set(s_current)
                     else: self.cb_trans_filter_site.set("전체")
@@ -1595,13 +1631,13 @@ class InoutViewMixin:
                 try:
                     m_current = self.cb_trans_filter_mat.get()
                     # Get display names for all MaterialIDs in the unified set
-                    unique_mat_ids = df_unified['MaterialID'].dropna().unique()
+                    unique_mat_ids = all_records['MaterialID'].dropna().unique()
                     m_vals = [self.get_material_display_name(mid) for mid in unique_mat_ids]
-                    for eq in df_unified['장비명'].dropna().unique():
+                    for eq in all_records['장비명'].dropna().unique():
                         eq_s = str(eq).strip()
                         if eq_s and eq_s != '-':
                             m_vals.append(eq_s)
-                    for pm in df_unified['품목명'].dropna().unique():
+                    for pm in all_records['품목명'].dropna().unique():
                         pm_s = str(pm).strip()
                         if pm_s and pm_s != '-':
                             m_vals.append(pm_s)
@@ -1629,9 +1665,16 @@ class InoutViewMixin:
                 self.inout_tree['displaycolumns'] = ('날짜', '현장', '구분', '품목명', '장비명', '수량', '세척제', '침투제', '현상제', '백색페인트', '흑색자분', '비고')
 
             # Sort and display
+            if hasattr(self, 'trans_search'):
+                from site_apps.central.src.views.table_search import search_rows
+                df_unified = search_rows(df_unified, self.trans_search.get(), (
+                    'Date', 'Site', 'Type', '품목명', '장비명', 'SN', '규격', 'Warehouse', 'User', 'Note', '차량번호'
+                ), self.get_material_display_name)
             df_sorted = df_unified.sort_values(by='Date', ascending=False)
             
-            for idx, row in df_sorted.iterrows():
+            shown = 0
+            for values in df_sorted.itertuples(index=False, name=None):
+                row = dict(zip(df_sorted.columns, values))
                 try:
                     # Robust date formatting with fallback for NaT
                     if pd.isna(row['Date']):
@@ -1685,13 +1728,23 @@ class InoutViewMixin:
                         fee_str
                     ), tags=(str(row.get('OrigIdx', '')), row.get('Source', 'TRANS')))
                     self._history_equipment[item] = parts
+                    shown += 1
 
 
                 except Exception as e:
                     print(f"Row Display Error: {e}")
                     continue
                     
+            if shown != len(df_sorted):
+                if hasattr(self, 'trans_count'):
+                    self.trans_count.configure(text=f'표시 실패 {len(df_sorted)-shown:,}건 · 새로고침 필요')
+                return False
+            if hasattr(self, 'trans_count'):
+                self.trans_count.configure(text=f'검색 결과 {shown:,} / {len(all_records):,}건' if shown
+                                           else '검색 결과 없음')
         except Exception as e:
+            if hasattr(self, 'trans_count'):
+                self.trans_count.configure(text='조회 실패')
             import traceback
             error_details = traceback.format_exc()
             print(f"Unified Transaction View Error: {e}\n{error_details}")

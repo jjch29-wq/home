@@ -316,24 +316,28 @@ def _on_daily_usage_resize_impl(self, event):
 
 
 def _on_main_window_resize_impl(self, event):
-    """Handle main window resize to maintain all sash ratios"""
-    try:
-        # Only process for actual window resize, not widget events
-        if event.widget == self.root:
-            # Check if daily usage tab exists and has saved ratio
-            if hasattr(self, 'daily_usage_paned') and hasattr(self, 'tab_config') and 'daily_usage_sash_ratio' in self.tab_config:
-                self.root.after(100, self._ensure_daily_usage_sash_visibility)
-            
-            # Check if inout tab exists and has saved ratio
-            if hasattr(self, 'inout_paned') and hasattr(self, 'tab_config') and 'inout_sash_ratio' in self.tab_config:
-                self.root.after(100, self._ensure_inout_sash_visibility)
+    """Restore pane positions once after a burst of root geometry events."""
+    if event.widget is not self.root:
+        return
+    size = (event.width, event.height)
+    if getattr(self, '_last_root_size', None) == size:
+        return
+    self._last_root_size = size
+    pending = getattr(self, '_resize_panes_job', None)
+    if pending is not None:
+        self.root.after_cancel(pending)
 
-            # Check if monthly usage tab exists
-            if hasattr(self, 'monthly_paned'):
-                self.root.after(100, self._ensure_monthly_sash_visibility)
-                
-    except Exception as e:
-        print(f"Error handling main window resize: {e}")
+    def restore():
+        self._resize_panes_job = None
+        config = getattr(self, 'tab_config', {})
+        if hasattr(self, 'daily_usage_paned') and 'daily_usage_sash_ratio' in config:
+            self._ensure_daily_usage_sash_visibility()
+        if hasattr(self, 'inout_paned') and 'inout_sash_ratio' in config:
+            self._ensure_inout_sash_visibility()
+        if hasattr(self, 'monthly_paned'):
+            self._ensure_monthly_sash_visibility()
+
+    self._resize_panes_job = self.root.after(100, restore)
 
 
 def on_daily_usage_tree_select_impl(self, event):
@@ -393,11 +397,11 @@ _HISTORY_TAB_INPUTS = {
         ("ent_daily_start_date", "ent_daily_end_date", "cb_daily_filter_site",
          "cb_daily_filter_company", "cb_daily_filter_material", "cb_daily_filter_equipment",
          "cb_daily_filter_worker", "cb_daily_filter_vehicle", "cb_daily_filter_shift",
-         "cb_daily_filter_method"),
+         "cb_daily_filter_method", "daily_search"),
     ),
     "inout": (
         ("transactions_df", "daily_usage_df", "materials_df"),
-        ("cb_trans_filter_mat", "cb_trans_filter_site", "cb_trans_filter_vehicle"),
+        ("cb_trans_filter_mat", "cb_trans_filter_site", "cb_trans_filter_vehicle", "trans_search"),
     ),
     "budget": (
         ("daily_usage_df", "materials_df", "budget_df"),
@@ -541,6 +545,31 @@ def on_closing_impl(self):
             parent=self.root,
         )
         return
+    drafts = []
+    if getattr(work_log, '_log_baseline', None) is not None:
+        if getattr(work_log, '_active_editor_state', None):
+            work_log._commit_active_cell_editor()
+        if work_log._capture_log_input() != work_log._log_baseline:
+            drafts.append('작업/감독일보')
+    if (getattr(self, '_budget_baseline', None) is not None
+            and getattr(self, '_budget_loaded_site', '') != '전체'
+            and self._capture_budget_input() != self._budget_baseline):
+        drafts.append('실행예산서')
+    recovery = getattr(self, 'daily_recovery', None)
+    can_keep = recovery is not None and all(
+        any(form.ready and form.title == title for form in recovery.forms) for title in drafts)
+    if drafts and not messagebox.askyesno(
+            '저장하지 않은 변경 사항',
+            '다음 화면에 저장하지 않은 내용이 있습니다.\n\n' + '\n'.join(drafts)
+            + ('\n\n임시저장 후 종료할까요? 다음에 화면을 열 때 복구할 수 있습니다.'
+               if can_keep else '\n\n변경 내용을 버리고 종료할까요?')
+            + '\n계속 작성하려면 ‘아니요’를 선택하세요.',
+            parent=self.root, default=messagebox.NO):
+        return
+    if recovery is not None and not recovery.flush_all():
+        if not messagebox.askyesno('임시저장 실패',
+                '최근 입력을 임시저장하지 못했습니다. 그래도 종료할까요?', parent=self.root, default='no'):
+            return
     _cancel_tab_config_save(self)
     if work_log is not None and hasattr(work_log, 'capture_visible_sash_before_close'):
         work_log.capture_visible_sash_before_close()
@@ -553,6 +582,8 @@ def on_closing_impl(self):
         except Exception:
             pass
     self.is_ready = False  # 프로그램 종료 중 발생하는 UI 이벤트가 설정을 덮어쓰는 것 방지
+    if recovery is not None:
+        recovery.stop()
     self.root.destroy()
 
 

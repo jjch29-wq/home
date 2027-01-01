@@ -225,8 +225,24 @@ class BatchReportsTests(unittest.TestCase):
             return found
 
         combos = find_widgets(win, ttk.Combobox)
-        self.assertEqual(len(combos), 1)
-        scope_box = combos[0]
+        from datetime import date
+        from tkcalendar import DateEntry
+        year, period, scope_box = combos
+        created = find_widgets(win, DateEntry)[0]
+        buttons = {w.cget('text'): w for w in find_widgets(win, ttk.Button)}
+        self.assertEqual((year.get(), period.get()), ('2026년', '12월'))
+        buttons['월말'].invoke()
+        buttons['▶'].invoke()
+        self.assertEqual((year.get(), period.get()), ('2027년', '01월'))
+        self.assertEqual(created.get_date(), date(2026, 12, 31))
+        buttons['◀'].invoke()
+        self.assertEqual((year.get(), period.get()), ('2026년', '12월'))
+        year.set('2028년')
+        period.current(1)
+        buttons['월말'].invoke()
+        self.assertEqual(created.get_date(), date(2028, 2, 29))
+        buttons['오늘'].invoke()
+        self.assertEqual(created.get_date(), date.today())
         self.assertEqual(scope_box.get(), batch.DAILY_SCOPES['month'])
         checks = find_widgets(win, ttk.Checkbutton)
         # Row 1..4 have (xlsx, pdf) = 8 checkbuttons; daily is row 3 -> indices 4 (xlsx), 5 (pdf)

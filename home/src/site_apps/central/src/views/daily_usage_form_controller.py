@@ -235,6 +235,21 @@ def setup_daily_usage_query_tab_impl(self):
     self.daily_usage_tree = ttk.Treeview(list_frame, columns=columns, show='headings',
                                           yscrollcommand=vsb.set, xscrollcommand=hsb.set)
 
+    from site_apps.central.src.views.table_search import add_search
+    search_box = ttk.Frame(date_row)
+    self.daily_search = add_search(search_box, self.daily_usage_tree, self.update_daily_usage_view)
+    def fit_search(event):
+        needed = sum(w.winfo_reqwidth() + 10 for w in date_row.winfo_children())
+        if event.width < needed:
+            if search_box.pack_info().get('side') != 'bottom':
+                search_box.pack_forget()
+                search_box.pack(side='bottom', before=date_row.winfo_children()[0], anchor='w')
+        elif search_box.pack_info().get('side') != 'right':
+            search_box.pack_forget()
+            search_box.pack(side='right')
+    search_box.pack(side='right')
+    date_row.bind('<Configure>', fit_search, add='+')
+
     # Define display columns - 목적에 최적화된 추천 기본 컬럼 (원가 세부항목 대신 단가·검사금액으로 통합)
     visible_defaults = ['날짜', '메모', '구분', '검사방법', '품목명', '수량', '단위', '단가', '검사비', '작업자', '작업시간', 'OT금액', '장비명', '업체명', '비고']
     self.daily_usage_tree['displaycolumns'] = visible_defaults
@@ -328,36 +343,6 @@ def setup_daily_usage_query_tab_impl(self):
     # Loading is explicit; keep double-click available for the note viewer.
     self.daily_usage_tree.bind('<Return>', self._on_daily_usage_select)
 
-    # Optimize treeview scroll region to prevent unnecessary scrollbars
-    def optimize_treeview_scroll_region():
-        try:
-            if hasattr(self, 'daily_usage_tree'):
-                self.daily_usage_tree.update_idletasks()
-
-                # Get treeview content dimensions
-                total_items = len(self.daily_usage_tree.get_children())
-                if total_items > 0:
-                    # Calculate approximate content height
-                    item_height = 25  # Approximate height per row
-                    content_height = total_items * item_height + 50  # Add some padding
-
-                    # Get treeview dimensions
-                    tree_width = self.daily_usage_tree.winfo_width()
-                    tree_height = self.daily_usage_tree.winfo_height()
-
-                    # Set scroll region to content size if smaller than treeview
-                    if content_height < tree_height:
-                        self.daily_usage_tree.configure(yscrollcommand=(0, 0, tree_width, content_height))
-                        print(f"Treeview scroll region optimized: (0, 0, {tree_width}, {content_height})")
-                    else:
-                        # Use full treeview dimensions
-                        self.daily_usage_tree.configure(yscrollcommand=(0, 0, tree_width, tree_height))
-                        print(f"Treeview scroll region set to full size: (0, 0, {tree_width}, {tree_height})")
-        except Exception as e:
-            print(f"Error optimizing treeview scroll region: {e}")
-
-    # Apply optimization after a short delay
-    self.root.after(500, optimize_treeview_scroll_region)
 
 
 def _show_daily_usage_note_impl(self, event):
@@ -984,6 +969,7 @@ def clear_daily_usage_form_all_impl(self, keep_date=False, keep_workers=False):
 
 
 def add_daily_usage_entry_impl(self, action='review'):
+    saved_count = 0
     if hasattr(self, 'inspection_batch') and self.inspection_batch.plans:
         if action == 'edit':
             messagebox.showwarning('목록 확인', '작업 목록을 저장하거나 비운 뒤 기존 기록을 수정하세요.')
@@ -1087,6 +1073,9 @@ def add_daily_usage_entry_impl(self, action='review'):
             self._recover_combobox_interaction()
             return
         if saved_count > 0:
+            recovery = getattr(self, 'daily_recovery', None)
+            if recovery is not None:
+                recovery.reset()
             # [SMART VISIBILITY] Adjust filters to ensure the NEW record is visible
             try:
                 current_start = self.ent_daily_start_date.get_date()
@@ -1148,19 +1137,21 @@ def add_daily_usage_entry_impl(self, action='review'):
             for key in list(getattr(self, 'memos', {}).keys()):
                 self.remove_box(key)
 
+            if recovery is not None:
+                recovery.reset()
             self.update_daily_usage_view()
             self.update_recent_entries_view()
             self.refresh_inquiry_filters()
             self.update_stock_view()
 
-            # [NEW] Scroll to the bottom to see new entries
-            if hasattr(self, 'daily_usage_tree'):
-                self.daily_usage_tree.yview_moveto(1.0)
-
-            messagebox.showinfo("성공", f"{saved_count}건의 기록이 안전하게 저장되었습니다.")
+            messagebox.showinfo("일일기록 저장 완료", f"{date_val:%Y-%m-%d} · {site}\n{saved_count}건을 저장했습니다.", parent=self.root)
             self._recover_combobox_interaction()
     except Exception as e:
-        messagebox.showerror("오류", f"기록 저장 중 오류 발생: {e}")
+        if saved_count:
+            messagebox.showwarning('일일기록 저장 완료',
+                f'{saved_count}건은 저장됐지만 화면 갱신에 실패했습니다. 다시 저장하지 말고 조회해 주세요.\n{e}', parent=self.root)
+        else:
+            messagebox.showerror("저장 실패", f"기록을 저장하지 못했습니다.\n{e}")
         self._recover_combobox_interaction()
 
 
@@ -1426,8 +1417,7 @@ def _set_inout_session_data_impl(self, data):
     self.cb_type.set(trans.get('type', 'OUT'))
     self.cb_type.set({'IN': '입고', 'OUT': '출고'}.get(self.cb_type.get(), self.cb_type.get()))
     self.on_material_selected()
-    self.due.delete(0, tk.END)
-    self.due.insert(0, trans.get('due', ''))
+    self.due.variable.set(trans.get('due', ''))
     self.ent_qty.delete(0, tk.END); self.ent_qty.insert(0, trans.get('qty', ''))
     self.cb_trans_site.set(trans.get('site', ''))
     self.cb_warehouse.set(trans.get('warehouse', ''))

@@ -120,8 +120,10 @@ def photo_findings(history, month, comparisons, history_path):
     return sorted(issues)
 
 
-def collect_overview(data, month, sources):
+def collect_overview(data, month, sources, *, metrics=None):
     sections = {}
+    if metrics is not None:
+        metrics.clear()
 
     def add(key, title, unit, lines, target):
         items = list(lines)
@@ -129,6 +131,11 @@ def collect_overview(data, month, sources):
 
     def failed(key, title, error, target):
         sections[key] = (title, '조회 실패', [str(error)], target, True)
+
+    def failed_pnl(error):
+        failed('unbilled', '일보 저장 후 기성 미반영', error, 'pnl')
+        failed('rates', '기성 단가·규격 확인', error, 'pnl')
+        failed('cost', '원가·작업자 확인', error, 'pnl')
 
     try:
         history, daily, materials, budgets, settings, vehicles, config, salaries, expected = sources(data, strict=True)
@@ -147,7 +154,7 @@ def collect_overview(data, month, sources):
         failed('photos', '공정사진 확인', exc, 'log')
         failed('inspection', '검사 실적', exc, 'inspection')
         failed('claims', '일보·기성 수량 대조', exc, 'billing')
-        failed('cost', '기성·원가', exc, 'pnl')
+        failed_pnl(exc)
     else:
         try:
             add('claims', '일보·기성 수량 대조', '건', compare_claims(history, config, month), 'billing')
@@ -183,7 +190,9 @@ def collect_overview(data, month, sources):
             report = build_pnl_report(history=history, daily_usage_df=daily, materials_df=materials,
                                       budget_df=budgets, settings_df=settings, vehicles=vehicles,
                                       billing_config=config, base_salaries=salaries, expected_quantities=expected,
-                                      include_unlogged_days=True, target_ym=month)
+                                      include_indirect=False, include_unlogged_days=True, target_ym=month)
+            if metrics is not None:
+                metrics.update(report['summary'])
             checks = review_issues(report, month)
             add('unbilled', '일보 저장 후 기성 미반영', '일',
                 (day for day, kind, _, _ in checks if kind == '감독일보' and day in saved), 'pnl')
@@ -193,7 +202,16 @@ def collect_overview(data, month, sources):
                 (f'{day}  ·  {kind}  ·  {reason}' for day, kind, reason, _ in checks
                  if kind not in ('감독일보', '기성 단가')), 'pnl')
         except Exception as exc:
-            failed('cost', '기성·원가', exc, 'pnl')
+            failed_pnl(exc)
+
+        # Preserve actual findings, failures and the existing batch warning policy.
+        if not days and not saved:
+            for key in ('log', 'claims', 'inspection', 'photos', 'unbilled', 'rates', 'cost'):
+                if key in sections and not sections[key][-1]:
+                    title, _, _, target, warn = sections[key]
+                    sections[key] = (title, '자료 없음',
+                                     ['조회 월의 일일 사용량과 저장된 작업일보가 없어 점검할 수 없습니다.'],
+                                     target, warn)
 
     try:
         path = monthly_output(month)
@@ -213,5 +231,6 @@ def collect_overview(data, month, sources):
         add('stock', '현재 재고·30일 내 예상', '품목', items, 'stock')
         add('ledger', '입출고·사용 이력 확인', '건', entries, 'stock')
     except Exception as exc:
-        failed('stock', '재고·입출고', exc, 'stock')
+        failed('stock', '현재 재고·30일 내 예상', exc, 'stock')
+        failed('ledger', '입출고·사용 이력 확인', exc, 'stock')
     return sections

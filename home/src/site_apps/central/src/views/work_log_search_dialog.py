@@ -119,13 +119,13 @@ def open_history_search_dialog(self):
     month_ago_dt = today_dt - timedelta(days=30)
 
     start_date_entry = DateEntry(row1, width=11, background='darkblue', foreground='white',
-                                 date_pattern='yyyy-mm-dd', year=month_ago_dt.year,
+                                 date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', year=month_ago_dt.year,
                                  month=month_ago_dt.month, day=month_ago_dt.day)
     start_date_entry.pack(side="left", padx=4)
 
     ttk.Label(row1, text="~").pack(side="left")
     end_date_entry = DateEntry(row1, width=11, background='darkblue', foreground='white',
-                               date_pattern='yyyy-mm-dd', year=today_dt.year,
+                               date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', year=today_dt.year,
                                month=today_dt.month, day=today_dt.day)
     end_date_entry.pack(side="left", padx=4)
 

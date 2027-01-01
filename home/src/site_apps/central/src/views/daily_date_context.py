@@ -1,4 +1,5 @@
 """Switch the daily entry date without carrying the previous job forward."""
+from datetime import date, timedelta
 from tkinter import messagebox
 
 
@@ -36,6 +37,15 @@ def has_daily_input(app):
                for i in range(1, 11))
 
 
+def move_daily_date(app, days):
+    current = app.ent_daily_date.get_date()
+    target = current + timedelta(days=days) if days else date.today()
+    if current == target:
+        return True
+    app.ent_daily_date.set_date(target)
+    return change_daily_date(app)
+
+
 def change_daily_date(app, force=False):
     selected = app.ent_daily_date.get_date()
     previous = getattr(app, '_last_daily_date', None)
@@ -44,7 +54,7 @@ def change_daily_date(app, force=False):
     if has_daily_input(app) and not messagebox.askyesno(
             '작업 날짜 변경',
             '입력 내용과 등록할 작업 목록을 비우고 날짜를 변경할까요?\n'
-            '저장된 기록은 유지됩니다. 작성 중인 내용은 사라집니다.', parent=app.root):
+            '저장된 기록은 유지됩니다. 작성 중인 내용은 사라집니다.', parent=app.root, default=messagebox.NO):
         if previous is not None:
             app.ent_daily_date.set_date(previous)
         return False
@@ -74,6 +84,9 @@ def change_daily_date(app, force=False):
         batch.reset_job_fields()
     app._last_daily_date = selected
     app._daily_recent_date_filter = selected
+    recovery = getattr(app, 'daily_recovery', None)
+    if recovery is not None:
+        recovery.reset()
     status = getattr(app, 'daily_save_status', None)
     if status is not None:
         status.config(text=f'{selected:%Y-%m-%d} · 새 작업 입력')

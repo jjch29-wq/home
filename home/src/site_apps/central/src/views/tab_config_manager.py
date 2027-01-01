@@ -445,7 +445,10 @@ class TabConfigMixin:
             if not hasattr(self, 'tab_config'):
                 self.tab_config = {}
                 
-            if os.path.exists(self.config_path):
+            from site_apps.central.src.views.daily_recovery import start_recovery
+            if not os.path.exists(self.config_path):
+                start_recovery(self)
+            else:
                 self.tab_config = load_runtime_json(self.config_path)
                 
                 config = self.tab_config
@@ -1160,6 +1163,7 @@ class TabConfigMixin:
                             except Exception as e:
                                 print(f"[STARTUP] View refresh error: {e}")
                                 
+                            start_recovery(self)
                             print("APP READY: State restoration complete.")
                         except Exception as startup_err:
                             print(f"[CRITICAL STARTUP ERROR] {startup_err}")

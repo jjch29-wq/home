@@ -1318,12 +1318,8 @@ class PMIReportApp(PhotoLogMixin, ReportSheetStylerMixin, NDTReportRunnersMixin,
         if not target_date:
             target_date = datetime.datetime.now().strftime("%Y-%m-%d")
 
-        input_date = simpledialog.askstring(
-            "중앙지사 일보 데이터 불러오기",
-            "불러올 작업 일자를 입력하세요 (YYYY-MM-DD):",
-            initialvalue=target_date,
-            parent=self.root
-        )
+        from site_apps.central.src.views.date_controls import DayDialog
+        input_date = DayDialog(self.root, "불러올 작업 일자 선택", target_date).result
         if not input_date:
             return
         target_date = input_date.strip()

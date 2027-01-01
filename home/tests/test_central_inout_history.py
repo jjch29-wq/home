@@ -26,6 +26,24 @@ class HistoryTabReuseTests(unittest.TestCase):
         self.app.cb_daily_filter_site.get.return_value = '전체'
         self.app.cb_trans_filter_site.get.return_value = '전체'
 
+    def test_resize_events_share_one_pending_restore(self):
+        app = self.app
+        app.root = Mock()
+        app.monthly_paned = Mock()
+        app._ensure_monthly_sash_visibility = Mock()
+        jobs = {}
+        def schedule(delay, callback):
+            jobs[callback] = delay
+            return callback
+        app.root.after.side_effect = schedule
+        app.root.after_cancel.side_effect = jobs.pop
+        for width in (800, 820, 840, 840):
+            self.controller._on_main_window_resize_impl(app, SimpleNamespace(widget=app.root, width=width, height=600))
+        self.assertEqual(len(jobs), 1)
+        next(iter(jobs))()
+        app._ensure_monthly_sash_visibility.assert_called_once()
+        self.assertIsNone(app._resize_panes_job)
+
     def test_startup_and_query_tab_share_render_until_filter_changes(self):
         app = self.app
         app.refresh_inquiry_filters = Mock()

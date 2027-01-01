@@ -69,9 +69,13 @@ class WorkLogSafetyTests(unittest.TestCase):
                 os.utime(path, (version + 2, version + 2))
                 return result
 
-            with patch.object(json, 'dumps', side_effect=serialize_then_change):
-                with self.assertRaisesRegex(OSError, '다른 곳에서 작업일보를 변경'):
-                    self.ns['save_history'](app, {'2026-10-23': {'remarks': 'draft'}})
+            # Only this save may simulate the other writer. Background JSON
+            # serialization in unrelated tests must never truncate this fixture.
+            writer = Mock(side_effect=serialize_then_change)
+            self.ns['json'] = SimpleNamespace(dumps=writer)
+            with self.assertRaisesRegex(OSError, '다른 곳에서 작업일보를 변경'):
+                self.ns['save_history'](app, {'2026-10-23': {'remarks': 'draft'}})
+            writer.assert_called_once()
             self.assertEqual(path.read_text(encoding='utf-8'), newer)
             self.assertEqual(list(path.parent.glob('*.tmp')), [])
             self.messages.showerror.assert_called_once()

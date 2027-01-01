@@ -17,8 +17,10 @@ def setup_monthly_usage_tab_impl(self):
     display_frame.pack(expand=True, fill='both', padx=10, pady=10)
     
     # Filter controls
-    filter_frame = ttk.Frame(display_frame)
-    filter_frame.pack(fill='x', padx=5, pady=5)
+    from site_apps.central.src.views.desktop_theme import toolbar_groups
+    filters = ttk.Frame(display_frame)
+    filters.pack(fill='x', padx=5, pady=5)
+    filter_frame, method_frame = toolbar_groups(filters)
     
     ttk.Label(filter_frame, text="🗓️ 연도:").pack(side='left', padx=(5, 2))
     current_year = datetime.datetime.now().year
@@ -43,12 +45,13 @@ def setup_monthly_usage_tab_impl(self):
     btn_site_mgr_monthly.place(in_=self.cb_filter_site_monthly, relx=1.0, x=-18, rely=0.5, anchor='e', width=16, height=16)
     
     # [NEW] 특정 검사방법 필터 (전체, RT, PAUT, MT, PT)
-    ttk.Label(filter_frame, text="🔬 검사방법:").pack(side='left', padx=(5, 2))
+    filter_frame = method_frame
+    ttk.Label(filter_frame, text="검사방법").pack(side='left', padx=(5, 2))
     self.cb_filter_method_monthly = ttk.Combobox(filter_frame, values=['전체', 'RT', 'PAUT', 'MT', 'PT'], width=9)
     self.cb_filter_method_monthly.pack(side='left', padx=(0, 5))
     self.cb_filter_method_monthly.set('전체')
 
-    ttk.Label(filter_frame, text="📦 자재명:").pack(side='left', padx=(5, 2))
+    ttk.Label(filter_frame, text="자재명").pack(side='left', padx=(5, 2))
     self.cb_filter_material_monthly = ttk.Combobox(filter_frame, width=25)
     self.cb_filter_material_monthly.pack(side='left', padx=(0, 5))
     self.cb_filter_material_monthly.set('전체')
@@ -58,13 +61,13 @@ def setup_monthly_usage_tab_impl(self):
         cb.bind("<<ComboboxSelected>>", lambda e: self.update_monthly_usage_view())
         cb.bind("<Return>", lambda e: self.update_monthly_usage_view())
 
-    btn_filter = ttk.Button(filter_frame, text="🔍 조회", command=lambda: self.update_monthly_usage_view(force=True), style="Primary.TButton")
+    btn_filter = ttk.Button(filter_frame, text="조회", width=7, command=lambda: self.update_monthly_usage_view(force=True), style="Primary.TButton")
     btn_filter.pack(side='left', padx=6)
     
-    btn_export = ttk.Button(filter_frame, text="📊 엑셀 내보내기", command=self.export_monthly_usage_history, style="Action.TButton")
+    btn_export = ttk.Button(filter_frame, text="엑셀 내보내기", command=self.export_monthly_usage_history, style="Action.TButton")
     btn_export.pack(side='left', padx=4)
 
-    btn_popout = ttk.Button(filter_frame, text="🗗 팝업창 분리", command=self.open_detached_monthly_usage_view, style="Info.TButton")
+    btn_popout = ttk.Button(filter_frame, text="새 창에서 열기", command=self.open_detached_monthly_usage_view, style="Info.TButton")
     btn_popout.pack(side='left', padx=4)
     
     # Use a PanedWindow to allow resizing between main tree and summaries
@@ -227,7 +230,7 @@ def setup_monthly_usage_tab_impl(self):
 
     # [NEW] 공사탭 특별근무 자동 입력 버튼
     btn_apply_frame = ttk.Frame(worker_frame)
-    btn_apply_frame.pack(fill='x', pady=3)
+    btn_apply_frame.pack(side='bottom', fill='x', before=self.worker_summary_tree, pady=3)
     ttk.Button(btn_apply_frame,
                text="📋 사후원가 특별근무에 적용",
                command=self.apply_worker_shift_hours_to_budget,
@@ -293,13 +296,9 @@ def update_monthly_usage_view_impl(self, force=False):
                 p_tree.delete(item)
     
     # Create a copy of daily usage data and extract year/month from Date column
-    df = self.daily_usage_df.copy()
-    # [CRITICAL] Normalize columns to ensure detection (matched_pairs) matches data lookups
-    df.columns = [str(c).strip().replace(' ', '') for c in df.columns]
-    
-    # Normalize column names - remove ALL types of whitespace using regex
     import re
-    df.columns = [re.sub(r'\s+', '', str(c)) for c in df.columns]
+    from site_apps.central.src.services.data_loader import normalize_and_coalesce_columns
+    df = normalize_and_coalesce_columns(self.daily_usage_df)
     
     df['Year'] = pd.to_datetime(df['Date'], errors='coerce').dt.year
     df['Month'] = pd.to_datetime(df['Date'], errors='coerce').dt.month
@@ -920,7 +919,7 @@ def update_monthly_usage_view_impl(self, force=False):
         # RTK columns
         rtk_totals = [total_rtk_center, total_rtk_density, total_rtk_marking, total_rtk_film, total_rtk_handling, total_rtk_customer, total_rtk_code, total_rtk_other]
         rtk_col_names_m = ['센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '코드적용 부적합', '기타', 'RTK총계']
-        for i, col in enumerate(rtk_col_names_m[:7]):
+        for i, col in enumerate(rtk_col_names_m[:-1]):
             if not is_active_m(rtk_totals[i]): monthly_hide.add(col)
         rtk_sum = sum(rtk_totals)
         if not is_active_m(rtk_sum): monthly_hide.add('RTK총계')
@@ -981,17 +980,10 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
 
     # --- Populate Site Summary ---
     # Include MaterialID in grouping and add relevant NDT/Cost fields to aggregation
-    site_agg_dict = {
-        '검사비': 'sum',
-        '출장비': 'sum',
-        '제경비': 'sum',
-        '기술료': 'sum',
-        '환산물량': 'sum',
-        '재료비': 'sum',
-        '인건비': 'sum',
-        'Usage': 'sum',
-        '검사량': 'sum'
-    }
+    # Older daily records may omit cost columns. Aggregate only recorded fields.
+    site_agg_dict = {key: 'sum' for key in (
+        '검사비', '출장비', '제경비', '기술료', '환산물량', '재료비', '인건비', 'Usage', '검사량'
+    ) if key in df.columns}
 
     # Add RTK fields for RT매수 calculation
     rtk_fields = ['RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크', 'RTK_취급부주의', 'RTK_고객불만', 'RTK_코드적용 부적합', 'RTK_기타']
@@ -1185,7 +1177,8 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
             f"{tot_site_black_mag:.1f}" if is_active(tot_site_black_mag) else '',
             f"{tot_site_white_paint:.1f}" if is_active(tot_site_white_paint) else '',
             '', '', '', '', # 침투제, 세척제, 현상제, 형광침투제
-            '', '', '', '', '', '', '', # RTK 세부
+            *(f"{value:.1f}" if is_active(value) else ''
+              for value in site_summary.reindex(columns=rtk_fields, fill_value=0).sum()),
             f"{tot_site_rtk:.1f}" if is_active(tot_site_rtk) else ''
         )
         self.site_summary_tree.insert('', tk.END, values=total_site_vals, tags=('total',))

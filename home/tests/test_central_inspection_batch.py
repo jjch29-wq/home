@@ -444,6 +444,36 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(app.ndt_rep_qty_var.get(), '6')
             self.assertEqual(app.ent_daily_test_amount.get(), '78')
 
+    def test_focus_out_preserves_precision(self):
+        from site_apps.central.src.views.daily_usage_view import format_inspection_decimal
+        for raw, expected in [('1.6802', '1.6802'), ('1234567.0900', '1,234,567.0900'),
+                              ('1,001.25', '1,001.25'), ('', ''), ('abc', 'abc')]:
+            field = Field(raw)
+            format_inspection_decimal(SimpleNamespace(widget=field))
+            self.assertEqual(field.get(), expected)
+
+    def test_missing_fields_are_listed_and_first_error_gets_focus(self):
+        app = fixture()
+        app.cb_daily_site = Field('중앙지사')
+        app.daily_entry_notebook = Mock()
+        app.ent_daily_test_amount.focus_set = Mock()
+        app.ent_daily_unit_price.focus_set = Mock()
+        batch = InspectionBatch.__new__(InspectionBatch)
+        batch.app, batch.plans, batch.editing = app, [], None
+        app.ent_daily_test_amount.set('')
+        app.ent_daily_unit_price.set('')
+        with patch('site_apps.central.src.inspection_batch.messagebox') as dialogs:
+            batch.add()
+            self.assertIn('검사량, 단가', dialogs.showwarning.call_args.args[1])
+            app.daily_entry_notebook.select.assert_called_with(0)
+            app.ent_daily_test_amount.focus_set.assert_called_once()
+            app.ent_daily_test_amount.set('1.6802')
+            app.ent_daily_unit_price.set('-1')
+            batch.add()
+            app.ent_daily_unit_price.focus_set.assert_called_once()
+            self.assertEqual(app.ent_daily_test_amount.get(), '1.6802')
+            self.assertEqual(batch.plans, [])
+
     def test_staging_three_methods_keeps_each_job_and_clears_next_quantity(self):
         app = fixture()
         app.cb_daily_site = Field('중앙지사')

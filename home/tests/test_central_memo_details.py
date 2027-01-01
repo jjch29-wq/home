@@ -11,6 +11,15 @@ from site_apps.central.src.views.memo_details import daily_memo_lookup, record_n
 
 
 class MemoDetailsTests(unittest.TestCase):
+    def test_equal_instants_keep_separate_local_dates_and_no_stale_cache(self):
+        frame = pd.DataFrame({
+            'Date': [pd.Timestamp('2026-12-31 15:00Z'), pd.Timestamp('2027-01-01 00:00+09:00')],
+            'DailyMemo': ['전월', '금월'],
+        })
+        self.assertEqual(daily_memo_lookup(frame), {('2026-12-31', ''): '전월', ('2027-01-01', ''): '금월'})
+        frame.at[0, 'DailyMemo'] = ''
+        self.assertEqual(daily_memo_lookup(frame), {('2027-01-01', ''): '금월'})
+
     def test_date_site_lookup_preserves_full_text_and_deduplicates(self):
         frame = pd.DataFrame([
             {'Date': '2026-10-23', 'Site': 'A', 'DailyMemo': 'first\nsecond'},

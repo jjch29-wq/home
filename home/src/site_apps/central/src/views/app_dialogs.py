@@ -124,7 +124,7 @@ class AppDialogsMixin:
             if self.save_material_edits(mat_id, new_data) is not False:
                 edit_win.destroy()
             
-        btn_save = ttk.Button(main_frame, text="변경사항 저장", command=on_save)
+        btn_save = ttk.Button(main_frame, text="변경사항 저장", style="Action.TButton", command=on_save)
         btn_save.grid(row=len(fields), column=0, columnspan=2, pady=20)
 
 
@@ -808,13 +808,13 @@ class AppDialogsMixin:
 
         search_ent.bind("<Return>", lambda e: add_item())
         ttk.Button(btn_frame, text="추가", command=add_item).pack(side='left', padx=5, expand=True)
-        ttk.Button(btn_frame, text="수정", command=edit_item).pack(side='left', padx=5, expand=True)
-        ttk.Button(btn_frame, text="삭제", command=delete_item).pack(side='left', padx=5, expand=True)
+        ttk.Button(btn_frame, text="수정", style="Warning.TButton", command=edit_item).pack(side='left', padx=5, expand=True)
+        ttk.Button(btn_frame, text="삭제", style="Danger.TButton", command=delete_item).pack(side='left', padx=5, expand=True)
         
         if config_key == 'materials':
-            ttk.Button(btn_frame, text="📦 재고 일괄 등록", command=bulk_register_to_stock).pack(side='left', padx=5, expand=True)
+            ttk.Button(btn_frame, text="📦 재고 일괄 등록", style="Action.TButton", command=bulk_register_to_stock).pack(side='left', padx=5, expand=True)
             
-        ttk.Button(btn_frame, text="닫기", command=on_close).pack(side='left', padx=5, expand=True)
+        ttk.Button(btn_frame, text="닫기", style="Secondary.TButton", command=on_close).pack(side='left', padx=5, expand=True)
 
 
     def open_equipment_management_dialog(self):
@@ -989,7 +989,7 @@ class AppDialogsMixin:
             btn_f = ttk.Frame(add_win)
             btn_f.pack(pady=10)
             ttk.Button(btn_f, text="확인", command=save_new, width=10).pack(side='left', padx=5)
-            ttk.Button(btn_f, text="취소", command=add_win.destroy, width=10).pack(side='left', padx=5)
+            ttk.Button(btn_f, text="취소", style="Secondary.TButton", command=add_win.destroy, width=10).pack(side='left', padx=5)
             
             add_win.bind('<Return>', lambda e: save_new())
 
@@ -1050,17 +1050,17 @@ class AppDialogsMixin:
             
             btn_f = ttk.Frame(edit_win)
             btn_f.pack(pady=10)
-            ttk.Button(btn_f, text="저장", command=save_edit, width=10).pack(side='left', padx=5)
-            ttk.Button(btn_f, text="취소", command=edit_win.destroy, width=10).pack(side='left', padx=5)
+            ttk.Button(btn_f, text="저장", style="Action.TButton", command=save_edit, width=10).pack(side='left', padx=5)
+            ttk.Button(btn_f, text="취소", style="Secondary.TButton", command=edit_win.destroy, width=10).pack(side='left', padx=5)
             
             edit_win.bind('<Return>', lambda e: save_edit())
 
         ttk.Button(btn_frame, text="◀ 가져오기", command=add_from_stock).pack(side='left', padx=5, expand=True, fill='x')
         ttk.Button(btn_frame, text="➕ 직접추가", command=add_equip).pack(side='left', padx=5, expand=True, fill='x')
-        ttk.Button(btn_frame, text="✏️ 수정", command=edit_equip).pack(side='left', padx=5, expand=True, fill='x')
-        ttk.Button(btn_frame, text="❌ 삭제", command=delete_equip).pack(side='left', padx=5, expand=True, fill='x')
+        ttk.Button(btn_frame, text="✏️ 수정", style="Warning.TButton", command=edit_equip).pack(side='left', padx=5, expand=True, fill='x')
+        ttk.Button(btn_frame, text="❌ 삭제", style="Danger.TButton", command=delete_equip).pack(side='left', padx=5, expand=True, fill='x')
 
-        ttk.Button(main_frame, text="닫기", command=dlg.destroy).pack(pady=10)
+        ttk.Button(main_frame, text="닫기", style="Secondary.TButton", command=dlg.destroy).pack(pady=10)
 
 
     def open_material_search_dialog(self, target_form='transaction'):
@@ -1268,7 +1268,7 @@ class AppDialogsMixin:
                 messagebox.showinfo("수정 완료", "자재 정보가 업데이트되었습니다.", parent=edit_win)
                 edit_win.destroy()
 
-            ttk.Button(edit_win, text="변경사항 저장", command=save_edit).pack(pady=10)
+            ttk.Button(edit_win, text="변경사항 저장", style="Action.TButton", command=save_edit).pack(pady=10)
 
         def add_new_material():
             """Small dialog to add a missing material quickly"""
@@ -1336,7 +1336,7 @@ class AppDialogsMixin:
                 messagebox.showinfo("완료", f"'{data['name']}' 자재가 성공적으로 등록되었습니다.", parent=add_win)
                 add_win.destroy()
 
-            ttk.Button(add_win, text="등록 완료", command=save_new).pack(pady=10)
+            ttk.Button(add_win, text="등록 완료", style="Action.TButton", command=save_new).pack(pady=10)
 
         search_var.trace_add("write", refresh_list)
         tree.bind('<Double-1>', on_select)
@@ -1345,9 +1345,9 @@ class AppDialogsMixin:
         btn_frame = ttk.Frame(main_frame)
         btn_frame.pack(pady=10)
         ttk.Button(btn_frame, text="✅ 선택 완료", command=on_select, width=15).pack(side='left', padx=5)
-        ttk.Button(btn_frame, text="✏️ 정보 수정", command=edit_material, width=15).pack(side='left', padx=5)
-        ttk.Button(btn_frame, text="➕ 직접 등록", command=add_new_material, width=15).pack(side='left', padx=5)
-        ttk.Button(btn_frame, text="취소", command=dlg.destroy, width=10).pack(side='left', padx=5)
+        ttk.Button(btn_frame, text="✏️ 정보 수정", style="Warning.TButton", command=edit_material, width=15).pack(side='left', padx=5)
+        ttk.Button(btn_frame, text="➕ 직접 등록", style="Action.TButton", command=add_new_material, width=15).pack(side='left', padx=5)
+        ttk.Button(btn_frame, text="취소", style="Secondary.TButton", command=dlg.destroy, width=10).pack(side='left', padx=5)
 
 
     def open_edit_daily_usage_dialog(self):
@@ -1775,5 +1775,5 @@ class AppDialogsMixin:
 
         btn_save_edit = ttk.Button(btn_frame, text="수정사항 저장", style='Big.TButton', command=save_edits)
         btn_save_edit.pack(side='right', padx=10)
-        ttk.Button(btn_frame, text="취소", command=edit_win.destroy).pack(side='right', padx=10)
+        ttk.Button(btn_frame, text="취소", style="Secondary.TButton", command=edit_win.destroy).pack(side='right', padx=10)
 

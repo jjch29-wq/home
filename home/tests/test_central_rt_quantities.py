@@ -4,12 +4,12 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch, mock_open
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'home/src'))
 from site_apps.central.src.rt_quantities import paut_key, paut_retest_length, rt_counts, film_grades, sync_rt_widgets, corrected_rt_history, rt_result
-from site_apps.central.src.rt_quantities import resolve_rt_row, widget_rt_values, retest_parent, default_rt_copy, effective_section_info
+from site_apps.central.src.rt_quantities import resolve_rt_row, retest_parent, default_rt_copy, effective_section_info
 
 
 class Field:
@@ -274,16 +274,8 @@ class RtQuantitiesTests(unittest.TestCase):
         ))
 
     def test_native_daily_save_records_rt_or_3_and_rt_re_1_and_keeps_photos(self):
-        source = ROOT / 'home/src/site_apps/central/src/daily_work_log_tab.py'
-        tree = ast.parse(source.read_text(encoding='utf-8'))
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DailyWorkLogTab')
-        methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
-                   ('_rt_context', '_validate_rt_rows', 'get_current_data', 'save_current_history', '_capture_log_input')]
-        namespace = {'rt_counts': rt_counts, 'sync_rt_widgets': sync_rt_widgets, 'messagebox': Mock(),
-                     'widget_rt_values': widget_rt_values, 'resolve_rt_row': resolve_rt_row}
-        module = ast.Module(body=[ast.ClassDef(name='App', bases=[], keywords=[], body=methods, decorator_list=[])], type_ignores=[])
-        exec(compile(ast.fix_missing_locations(module), '<actual daily save>', 'exec'), namespace)
-        app = namespace['App']()
+        from site_apps.central.src.daily_work_log_tab import DailyWorkLogTab
+        app = DailyWorkLogTab.__new__(DailyWorkLogTab)
         app.ndt_grid_entries = [widgets() for _ in range(45)]
         app.date_entry = Field('2026-10-19')
         app.weather_entry = Field('맑음')
@@ -294,8 +286,9 @@ class RtQuantitiesTests(unittest.TestCase):
         app._validate_hot_rows = Mock(return_value=True)
         app.load_history = lambda: {'2026-10-19': {'process_photos': [{'file': 'photo.jpg'}]}}
         app.save_history = Mock()
-        with patch('builtins.open', mock_open()):
+        with patch('site_apps.central.src.sync_google_sheet.push_work_log_async') as push:
             app.save_current_history()
+        push.assert_called_once()
         saved = app.save_history.call_args.args[0]['2026-10-19']
         self.assertEqual(len(saved['ndt_results']), 45)
         self.assertEqual(saved['ndt_results'][0]['RT_OR'], '3')

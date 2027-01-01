@@ -1289,13 +1289,13 @@ def export_weekly_report_impl(self):
     ttk.Label(frame1, text="시작일 (월):").grid(row=1, column=0, padx=5, pady=5)
     start_cal = DateEntry(frame1, width=12, background='darkblue',
                           foreground='white', borderwidth=2,
-                          date_pattern='yyyy-mm-dd', year=monday.year, month=monday.month, day=monday.day)
+                          date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', year=monday.year, month=monday.month, day=monday.day)
     start_cal.grid(row=1, column=1, padx=5, sticky='w')
 
     ttk.Label(frame1, text="종료일 (일):").grid(row=2, column=0, padx=5, pady=5)
     end_cal = DateEntry(frame1, width=12, background='darkblue',
                         foreground='white', borderwidth=2,
-                        date_pattern='yyyy-mm-dd', year=sunday.year, month=sunday.month, day=sunday.day)
+                        date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', year=sunday.year, month=sunday.month, day=sunday.day)
     end_cal.grid(row=2, column=1, padx=5, sticky='w')
 
     frame2 = ttk.Frame(top)
