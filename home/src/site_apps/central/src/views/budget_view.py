@@ -22,22 +22,66 @@ def setup_budget_tab_impl(self):
     kpi_frame = tk.Frame(self.tab_budget, background="#ffffff", highlightthickness=1, highlightbackground="#e5e7eb")
     kpi_frame.pack(fill='x', padx=10, pady=(5, 0))
 
+    self.budget_kpi_mode = tk.StringVar(value='planned')
+    mode_frame = tk.Frame(kpi_frame, background="#f8fafc", padx=10, pady=6)
+    mode_frame.pack(side='left', fill='y')
+    tk.Label(mode_frame, text="요약 기준", font=("Malgun Gothic", 8, "bold"),
+             background="#f8fafc", foreground="#475569").pack(anchor='w', pady=(0, 2))
+
+    def _on_kpi_mode_changed():
+        mode = self.budget_kpi_mode.get()
+        if hasattr(self, 'detail_notebook') and self.detail_notebook.winfo_exists():
+            target_idx = 1 if mode == 'actual' else 0
+            try:
+                if self.detail_notebook.index('current') != target_idx:
+                    self.detail_notebook.select(target_idx)
+            except tk.TclError:
+                pass
+        if hasattr(self, '_update_budget_kpis'):
+            self._update_budget_kpis()
+
+    btn_row = tk.Frame(mode_frame, background="#f8fafc")
+    btn_row.pack(anchor='w')
+    for mode_val, mode_label in (('planned', '사전원가'), ('actual', '사후원가')):
+        rb = tk.Radiobutton(
+            btn_row,
+            text=mode_label,
+            value=mode_val,
+            variable=self.budget_kpi_mode,
+            command=_on_kpi_mode_changed,
+            font=("Malgun Gothic", 9, "bold"),
+            background="#f8fafc",
+            activebackground="#e2e8f0",
+            foreground="#1e293b",
+            selectcolor="#dbeafe",
+            indicatoron=False,
+            padx=8,
+            pady=3,
+            relief='groove',
+            bd=1,
+            cursor='hand2',
+        )
+        rb.pack(side='left', padx=(0, 4))
+    tk.Frame(kpi_frame, width=1, background="#e5e7eb").pack(side='left', fill='y', pady=8)
+
     kpis = [
-        ("계약금액", "lbl_kpi_rev", "#374151"),
-        ("실행원가", "lbl_kpi_cost", "#374151"),
-        ("영업이익", "lbl_kpi_profit", "#10b981"),
-        ("이익률", "lbl_kpi_margin", "#10b981")
+        ("계약금액(사전)", "lbl_kpi_rev_title", "lbl_kpi_rev", "#374151"),
+        ("실행원가(사전)", "lbl_kpi_cost_title", "lbl_kpi_cost", "#374151"),
+        ("영업이익(사전)", "lbl_kpi_profit_title", "lbl_kpi_profit", "#10b981"),
+        ("이익률(사전)", "lbl_kpi_margin_title", "lbl_kpi_margin", "#10b981"),
     ]
 
-    for i, (label, attr, color) in enumerate(kpis):
-        f = tk.Frame(kpi_frame, background="#ffffff")
-        f.pack(side='left', expand=True, fill='both', pady=10)
+    for i, (label, title_attr, attr, color) in enumerate(kpis):
         if i > 0:
             tk.Frame(kpi_frame, width=1, background="#e5e7eb").pack(side='left', fill='y', pady=10)
+        f = tk.Frame(kpi_frame, background="#ffffff")
+        f.pack(side='left', expand=True, fill='both', pady=10)
 
-        tk.Label(f, text=label, font=("Malgun Gothic", 9), background="#ffffff", foreground="#6b7280").pack()
+        lbl_title = tk.Label(f, text=label, font=("Malgun Gothic", 9), background="#ffffff", foreground="#6b7280")
+        lbl_title.pack()
         lbl_val = tk.Label(f, text="0원", font=("Malgun Gothic", 12, "bold"), background="#ffffff", foreground=color)
         lbl_val.pack()
+        setattr(self, title_attr, lbl_title)
         setattr(self, attr, lbl_val)
 
     # Fixed Button Frame [NEW]
@@ -266,7 +310,16 @@ def setup_budget_tab_impl(self):
 
     self.tab_planned = make_detail_tab('사전예산 상세 (Planned)')
     self.tab_actual = make_detail_tab('사후원가(실적) 상세 (Actuals)')
-    self.detail_notebook.bind('<<NotebookTabChanged>>', refresh_summary)
+    def _on_detail_tab_changed(event=None):
+        refresh_summary(event)
+        if hasattr(self, 'budget_kpi_mode'):
+            target_mode = 'actual' if self.detail_notebook.index('current') == 1 else 'planned'
+            if self.budget_kpi_mode.get() != target_mode:
+                self.budget_kpi_mode.set(target_mode)
+            if hasattr(self, '_update_budget_kpis'):
+                self._update_budget_kpis()
+
+    self.detail_notebook.bind('<<NotebookTabChanged>>', _on_detail_tab_changed)
     for name, entry in self.budget_widgets.items():
         if name.startswith(('ent_budget_diff_', 'cb_')) or name.endswith(('_period', '_note')):
             continue
@@ -2031,10 +2084,10 @@ def _update_budget_kpis_impl(self, flush=True):
             mar = (prof / rev * 100) if rev > 0 else 0.0
             _set_val(f'{prefix}profit', prof)
             _set_val(f'{prefix}margin', mar, True)
-            return rev, lab, mat, exp, out, prof, mar
+            return rev, lab, mat, exp, out, tc, prof, mar
 
-        p_r, p_l, p_m, p_e, p_o, p_p, p_mg = _calc_profit('ent_budget_')
-        a_r, a_l, a_m, a_e, a_o, a_p, a_mg = _calc_profit('ent_budget_actual_')
+        p_r, p_l, p_m, p_e, p_o, p_tc, p_p, p_mg = _calc_profit('ent_budget_')
+        a_r, a_l, a_m, a_e, a_o, a_tc, a_p, a_mg = _calc_profit('ent_budget_actual_')
 
         _set_val('ent_budget_diff_revenue', p_r - a_r)
         _set_val('ent_budget_diff_unit_price', _get_val('ent_budget_unit_price') - _get_val('ent_budget_actual_unit_price'))
@@ -2046,10 +2099,24 @@ def _update_budget_kpis_impl(self, flush=True):
         _set_val('ent_budget_diff_margin', p_mg - a_mg, True)
 
         if hasattr(self, 'lbl_kpi_rev'):
-            self.lbl_kpi_rev.config(text=f"{p_r:,.0f}원")
-            self.lbl_kpi_cost.config(text=f"{p_l+p_m+p_e+p_o:,.0f}원")
-            self.lbl_kpi_profit.config(text=f"{p_p:,.0f}원", foreground="#ef4444" if p_p < 0 else "#10b981")
-            self.lbl_kpi_margin.config(text=f"{p_mg:.1f}%", foreground="#ef4444" if p_mg < 0 else "#10b981")
+            is_actual = hasattr(self, 'budget_kpi_mode') and self.budget_kpi_mode.get() == 'actual'
+            if is_actual:
+                titles = ('매출금액(사후)', '실행원가(사후)', '영업이익(사후)', '이익률(사후)')
+                k_rev, k_cost, k_profit, k_margin = a_r, a_tc, a_p, a_mg
+            else:
+                titles = ('계약금액(사전)', '실행원가(사전)', '영업이익(사전)', '이익률(사전)')
+                k_rev, k_cost, k_profit, k_margin = p_r, p_tc, p_p, p_mg
+            for attr, title in zip(
+                ('lbl_kpi_rev_title', 'lbl_kpi_cost_title', 'lbl_kpi_profit_title', 'lbl_kpi_margin_title'),
+                titles,
+            ):
+                lbl = getattr(self, attr, None)
+                if lbl is not None:
+                    lbl.config(text=title)
+            self.lbl_kpi_rev.config(text=f"{k_rev:,.0f}원")
+            self.lbl_kpi_cost.config(text=f"{k_cost:,.0f}원")
+            self.lbl_kpi_profit.config(text=f"{k_profit:,.0f}원", foreground="#ef4444" if k_profit < 0 else "#10b981")
+            self.lbl_kpi_margin.config(text=f"{k_margin:.1f}%", foreground="#ef4444" if k_margin < 0 else "#10b981")
         if flush:
             self.root.update_idletasks()
     except Exception as e:
