@@ -70,4 +70,71 @@ class BudgetHistoryTests(unittest.TestCase):
         self.app.clear_budget_form.assert_not_called()
         self.site.set.assert_called_with('previous')
 
+    def test_budget_kpi_bar_switches_between_planned_and_actual(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+        from site_apps.central.src.views.budget_view import _update_budget_kpis_impl
+
+        class Field:
+            def __init__(self, value=''):
+                self.value = str(value)
+                self.state = 'normal'
+            def get(self): return self.value
+            def cget(self, key): return self.state if key == 'state' else ''
+            def config(self, **kw):
+                if 'state' in kw: self.state = kw['state']
+            def delete(self, *_): self.value = ''
+            def insert(self, _, text): self.value = str(text)
+
+        class Label:
+            def __init__(self):
+                self.text = ''
+                self.foreground = ''
+            def config(self, **kw):
+                if 'text' in kw: self.text = kw['text']
+                if 'foreground' in kw: self.foreground = kw['foreground']
+
+        app = SimpleNamespace(
+            root=Mock(),
+            budget_kpi_mode=SimpleNamespace(get=lambda: mode[0]),
+            ent_budget_revenue=Field('288,268,000'),
+            ent_budget_unit_price=Field('0'),
+            ent_budget_labor=Field('100,000,000'),
+            ent_budget_material=Field('30,000,000'),
+            ent_budget_expense=Field('16,068,035'),
+            ent_budget_outsource=Field('0'),
+            ent_budget_profit=Field(''),
+            ent_budget_margin=Field(''),
+            ent_budget_actual_revenue=Field('0'),
+            ent_budget_actual_unit_price=Field('150,000,000'),
+            ent_budget_actual_labor=Field('60,000,000'),
+            ent_budget_actual_material=Field('20,000,000'),
+            ent_budget_actual_expense=Field('10,000,000'),
+            ent_budget_actual_outsource=Field('0'),
+            ent_budget_actual_profit=Field(''),
+            ent_budget_actual_margin=Field(''),
+            expense_detail_widget=SimpleNamespace(
+                lbl_grand_total_cost=SimpleNamespace(cget=lambda _: '170,899,602원')
+            ),
+            lbl_kpi_rev_title=Label(), lbl_kpi_cost_title=Label(),
+            lbl_kpi_profit_title=Label(), lbl_kpi_margin_title=Label(),
+            lbl_kpi_rev=Label(), lbl_kpi_cost=Label(),
+            lbl_kpi_profit=Label(), lbl_kpi_margin=Label(),
+        )
+        mode = ['planned']
+        _update_budget_kpis_impl(app, flush=False)
+        self.assertEqual(app.lbl_kpi_rev_title.text, '계약금액(사전)')
+        self.assertEqual(app.lbl_kpi_rev.text, '288,268,000원')
+        self.assertEqual(app.lbl_kpi_cost.text, '170,899,602원')
+        self.assertEqual(app.lbl_kpi_profit.text, '117,368,398원')
+        self.assertEqual(app.lbl_kpi_margin.text, '40.7%')
+
+        mode[0] = 'actual'
+        _update_budget_kpis_impl(app, flush=False)
+        self.assertEqual(app.lbl_kpi_rev_title.text, '매출금액(사후)')
+        self.assertEqual(app.lbl_kpi_rev.text, '150,000,000원')
+        self.assertEqual(app.lbl_kpi_cost.text, '90,000,000원')
+        self.assertEqual(app.lbl_kpi_profit.text, '60,000,000원')
+        self.assertEqual(app.lbl_kpi_margin.text, '40.0%')
+
 if __name__=='__main__': unittest.main()
