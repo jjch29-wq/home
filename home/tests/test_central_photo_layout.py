@@ -261,6 +261,66 @@ class PhotoLayoutTest(unittest.TestCase):
                     self.assertEqual(left.to.row, anchor.to.row)
                     self.assertEqual(left._from.rowOff, anchor._from.rowOff)
                     self.assertEqual(left.to.rowOff, anchor.to.rowOff)
+                    # Left photo spans B:I (0-based 1..9), right spans L:W (11..23), leaving J:K gutter (2 cols)
+                    self.assertEqual((left._from.col, left.to.col), (1, 9))
+                    self.assertEqual((anchor._from.col, anchor.to.col), (11, 23))
+            # Visible vertical gaps between photo rows (offsets 17 and 38 from image_row 612) are 36pt (~10.6mm)
+            self.assertEqual(checked.row_dimensions[612 + 17].height, 36.0)
+            self.assertEqual(checked.row_dimensions[612 + 38].height, 36.0)
+
+    def test_weld_defect_page_spacing_expands_when_sparse_and_stays_compact_when_crowded(self):
+        from openpyxl.worksheet.pagebreak import Break
+        manager = MonthlyReportManager('unused.xlsx')
+
+        # Sparse 4.0 page (like current 4 RT + 10 PAUT welders)
+        sheet = openpyxl.Workbook().active
+        sheet.cell(104, 6, '4.0 용접결함,불량율 현황')
+        for r in range(100, 106):
+            sheet.row_dimensions[r].height = 14.25
+        sheet.row_dimensions[106].height = 2.0  # top gap
+        sheet.cell(107, 2, '1.0 용접사별 불량현황')
+        sheet.row_dimensions[107].height = 16.5
+        sheet.cell(108, 3, '1.1 방사선투과검사 불량율')
+        sheet.row_dimensions[108].height = 16.5
+        sheet.row_dimensions[109].height = 45.0
+        sheet.row_dimensions[110].height = 25.15
+        for idx, r in enumerate(range(111, 115), 1):
+            sheet.cell(r, 2, f'W-2026-A-0{idx}')
+            sheet.row_dimensions[r].height = 22.15
+        sheet.cell(115, 2, '총계')
+        sheet.row_dimensions[115].height = 22.15
+        for r in range(116, 127):
+            sheet.row_dimensions[r].height = 2.0  # 11 * 2 = 22pt gap
+        sheet.cell(127, 3, '1.2 위상배열초음파탐상검사 불량율')
+        sheet.row_dimensions[127].height = 17.25
+        sheet.row_dimensions[128].height = 45.0
+        sheet.row_dimensions[129].height = 25.15
+        for idx, r in enumerate(range(130, 140), 1):
+            sheet.cell(r, 2, f'W-2026-B-{idx:02d}')
+            sheet.row_dimensions[r].height = 22.15
+        sheet.cell(140, 2, '총계')
+        sheet.row_dimensions[140].height = 22.15
+        sheet.row_breaks.append(Break(id=145))
+
+        self.assertTrue(manager._balance_weld_defect_page_spacing(sheet))
+        self.assertAlmostEqual(sheet.row_dimensions[106].height, 18.0, places=1)
+        mid_gap = sum(sheet.row_dimensions[r].height for r in range(116, 127))
+        self.assertAlmostEqual(mid_gap, 36.0, places=1)
+        self.assertEqual(sheet.row_dimensions[111].height, 27.0)
+        self.assertEqual(sheet.row_dimensions[140].height, 27.0)
+
+        # Crowded 4.0 page already near capacity must NOT expand
+        crowded = openpyxl.Workbook().active
+        crowded.cell(104, 6, '4.0 용접결함,불량율 현황')
+        crowded.row_dimensions[106].height = 2.0
+        crowded.cell(107, 2, '1.0 용접사별 불량현황')
+        for r in range(108, 150):
+            crowded.cell(r, 2, f'W-2026-C-{r}')
+            crowded.row_dimensions[r].height = 22.15
+        crowded.row_breaks.append(Break(id=150))
+        self.assertFalse(manager._balance_weld_defect_page_spacing(crowded))
+        self.assertEqual(crowded.row_dimensions[106].height, 2.0)
+        self.assertEqual(crowded.row_dimensions[110].height, 22.15)
 
 
 if __name__ == '__main__':

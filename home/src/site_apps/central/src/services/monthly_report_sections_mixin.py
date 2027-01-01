@@ -1261,17 +1261,20 @@ class MonthlyReportSectionsMixin:
                     continue
 
                 photo_slots = (
-                    ('C', layout['image_row'], 3, 10, layout['image_row'] + 16),
-                    ('L', layout['image_row'], 12, 20, layout['image_row'] + 16),
-                    ('C', layout['image_row'] + 21, 3, 10, layout['image_row'] + 37),
-                    ('L', layout['image_row'] + 21, 12, 20, layout['image_row'] + 37),
-                    ('C', layout['image_row'] + 42, 3, 10, layout['image_row'] + 58),
-                    ('L', layout['image_row'] + 42, 12, 20, layout['image_row'] + 58),
+                    ('B', layout['image_row'], 2, 9, layout['image_row'] + 16),
+                    ('L', layout['image_row'], 12, 23, layout['image_row'] + 16),
+                    ('B', layout['image_row'] + 21, 2, 9, layout['image_row'] + 37),
+                    ('L', layout['image_row'] + 21, 12, 23, layout['image_row'] + 37),
+                    ('B', layout['image_row'] + 42, 2, 9, layout['image_row'] + 58),
+                    ('L', layout['image_row'] + 42, 12, 23, layout['image_row'] + 58),
                 )
 
-                # C:J and L:T center the ledger inside the B:W document frame.
-                # Their pixel widths differ by only three pixels; column K is
-                # retained as a consistent gutter between the two photos.
+                # B:I (379px) and L:W (388px) align flush with the B:W report header
+                # and leave J:K (54px, ~9-10mm) as a balanced center gutter.
+                empty_border = Border()
+                for gutter_row in range(layout['image_row'], layout['image_row'] + 59):
+                    for gutter_col in (10, 11):
+                        ws.cell(row=gutter_row, column=gutter_col).border = copy.copy(empty_border)
 
                 # dynamically copy styles from the second row to the third row
                 import copy
@@ -1287,7 +1290,12 @@ class MonthlyReportSectionsMixin:
                     if source_r in ws.row_dimensions:
                         ws.row_dimensions[target_r].height = ws.row_dimensions[source_r].height
 
-                # Hide gaps so that the 3rd row fits exactly onto one A4 page
+                # Hide extra spacer rows and set visible row gaps (offsets 17, 38) to 36pt (~10.6mm)
+                # so vertical spacing between photo rows matches the horizontal J:K gutter 1:1.
+                for visible_gap in (17, 38):
+                    gap_dim = ws.row_dimensions[layout['image_row'] + visible_gap]
+                    gap_dim.hidden = False
+                    gap_dim.height = 36.0
                 for gap_offset in [18, 19, 20, 39, 40, 41, 61, 62]:
                     ws.row_dimensions[layout['image_row'] + gap_offset].hidden = True
 
@@ -1314,11 +1322,11 @@ class MonthlyReportSectionsMixin:
                 for mr in new_merges:
                     ws.merge_cells(start_row=mr[0], start_column=mr[1], end_row=mr[2], end_column=mr[3])
 
-                # Center the two-column ledger within the B:W document frame
-                # and use part of the former bottom whitespace for the photos.
-                # A modest four-percent height increase keeps the page inside
-                # its existing manual boundary while improving vertical balance.
-                default_row_height = ws.sheet_format.defaultRowHeight or 15
+                # Expand the three photo-row heights by 1.20x (with 36pt ~10.6mm
+                # vertical gaps) so the 3-row ledger fills down to a ~15mm bottom
+                # margin matching the ~13-15mm top header margin without overflowing.
+                default_row_height = float(ws.sheet_format.defaultRowHeight or 15)
+                height_factor = 1.20
                 for frame_offset in (0, 21, 42):
                     frame_start = layout['image_row'] + frame_offset
                     frame_end = frame_start + 15
@@ -1328,7 +1336,7 @@ class MonthlyReportSectionsMixin:
                             or default_row_height
                         )
                         ws.row_dimensions[frame_row].height = (
-                            float(current_height) * 1.04
+                            float(current_height) * height_factor
                         )
 
                 for index, photo in enumerate(page_photos):

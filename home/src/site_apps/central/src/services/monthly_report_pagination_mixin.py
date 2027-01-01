@@ -2844,6 +2844,112 @@ class MonthlyReportPaginationMixin:
             compacted += 1
         return compacted
 
+    def _balance_weld_defect_page_spacing(self, ws, target_capacity=910.0):
+        """Give the 4.0 defect page breathing room when sparse, shrinking automatically as welders grow."""
+        sheet_width = ws.max_column
+        section_rows = []
+        for row in range(1, ws.max_row + 1):
+            row_text = ''.join(
+                str(ws.cell(row=row, column=col).value or '')
+                for col in range(1, min(sheet_width, 23) + 1)
+            )
+            compact = ''.join(row_text.split())
+            if '4.0' in compact and '용접' in compact and '불량' in compact:
+                section_rows.append(row)
+        if not section_rows:
+            return False
+        section_row = section_rows[-1]
+        header_start = max(1, section_row - 4)
+
+        breaks = sorted(int(brk.id) for brk in ws.row_breaks.brk)
+        later_breaks = [break_id for break_id in breaks if break_id >= section_row]
+        page_end = later_breaks[0] if later_breaks else min(ws.max_row, section_row + 60)
+
+        default = float(ws.sheet_format.defaultRowHeight or 15)
+
+        def row_h(r):
+            dim = ws.row_dimensions[r]
+            return 0.0 if dim.hidden else float(dim.height if dim.height is not None else default)
+
+        def row_compact(r):
+            return ''.join(
+                str(ws.cell(row=r, column=col).value or '')
+                for col in range(1, min(sheet_width, 23) + 1)
+            ).replace(' ', '').replace('\n', '')
+
+        # Reserve 20pt for the post-pass top spacer inserted above non-NDT headers.
+        current_total = sum(row_h(r) for r in range(header_start, page_end + 1)) + 20.0
+        free = max(0.0, float(target_capacity) - current_total)
+        if free <= 0.0:
+            return False
+
+        # 1. Top gap between the 4.0 header box and '1.0 용접사별 불량현황'
+        title_10 = next(
+            (r for r in range(section_row + 1, min(page_end + 1, section_row + 8))
+             if '1.0용접사별' in row_compact(r)),
+            None,
+        )
+        if title_10 is not None:
+            top_gap_rows = [
+                r for r in range(section_row + 2, title_10)
+                if not row_compact(r) and not ws.row_dimensions[r].hidden
+            ]
+            if top_gap_rows:
+                cur_top_gap = sum(row_h(r) for r in top_gap_rows)
+                add_top = min(free, max(0.0, 18.0 - cur_top_gap))
+                if add_top > 0:
+                    per = add_top / len(top_gap_rows)
+                    for r in top_gap_rows:
+                        ws.row_dimensions[r].height = round(row_h(r) + per, 2)
+                    free -= add_top
+
+        # 2. Gap between Table 1.1 '총계' and Table 1.2 heading
+        title_12 = next(
+            (r for r in range(section_row + 1, page_end + 1)
+             if row_compact(r).startswith('1.2') and ('불량' in row_compact(r))),
+            None,
+        )
+        total_11 = None
+        if title_12 is not None:
+            for r in range(title_12 - 1, section_row, -1):
+                c = row_compact(r)
+                if c.startswith('총계') or c.startswith('TOTAL'):
+                    total_11 = r
+                    break
+        if total_11 is not None and title_12 is not None and free > 0:
+            mid_gap_rows = [
+                r for r in range(total_11 + 1, title_12)
+                if not row_compact(r) and not ws.row_dimensions[r].hidden
+            ]
+            if mid_gap_rows:
+                cur_mid_gap = sum(row_h(r) for r in mid_gap_rows)
+                add_mid = min(free, max(0.0, 36.0 - cur_mid_gap))
+                if add_mid > 0:
+                    per = add_mid / len(mid_gap_rows)
+                    for r in mid_gap_rows:
+                        ws.row_dimensions[r].height = round(row_h(r) + per, 2)
+                    free -= add_mid
+
+        # 3. Expand welder data + 총계 rows moderately (up to 27pt) when space permits.
+        if free > 0:
+            data_rows = []
+            for r in range(section_row + 1, page_end + 1):
+                if ws.row_dimensions[r].hidden:
+                    continue
+                first_val = str(ws.cell(row=r, column=2).value or '').strip()
+                if not first_val:
+                    continue
+                if first_val in {'총계', 'TOTAL'} or first_val.upper().startswith('W-'):
+                    data_rows.append(r)
+            if data_rows:
+                per_row_add = free / len(data_rows)
+                for r in data_rows:
+                    cur = row_h(r)
+                    target_h = min(27.0, cur + per_row_add)
+                    if target_h > cur:
+                        ws.row_dimensions[r].height = round(target_h, 2)
+        return True
+
     def _fit_photo_page_trailing_rows(self, ws):
         """Prevent a trailing photo-frame spacer from printing alone."""
         print_rows = [int(r) for r in re.findall(r'\$?[A-Z]+\$?(\d+)', str(ws.print_area or ''))]

@@ -885,7 +885,7 @@ class DailyWorkLogTab(ttk.Frame):
             }
         # 좁은 분할 화면에서도 검사 길이의 소수 넷째 자리까지 표시한다.
         qty_widths = {'전일누계': 9, '금일작업': 9, '총누계': 9,
-                      '예상량': 6, '공정률': 6, '불량': 5, '불량률': 5}
+                      '예상량': 6, '공정률': 6, '불량': 8, '불량률': 6}
         for row_idx, (method, spec) in enumerate(self.qty_rows, start=1):
             ttk.Label(mid_frame, text=method).grid(row=row_idx, column=0, padx=1, pady=2)
             ttk.Label(mid_frame, text=spec).grid(row=row_idx, column=1, padx=1, pady=2)
