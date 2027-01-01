@@ -49,6 +49,21 @@ def setup_daily_usage_query_tab_impl(self):
     self.ent_daily_end_date.pack(side='left', padx=5)
     self.ent_daily_end_date.set_date(datetime.datetime.now())
 
+    def _select_month(previous):
+        today = datetime.date.today()
+        end = today.replace(day=1) - datetime.timedelta(days=1) if previous else today
+        start = end.replace(day=1)
+        self.ent_daily_start_date.set_date(start)
+        self.ent_daily_end_date.set_date(end)
+        self.update_daily_usage_view()
+
+    for label, previous in [('이번 달', False), ('지난달', True)]:
+        ttk.Button(date_row, text=label, width=8, command=lambda value=previous: _select_month(value)).pack(
+            side='left', padx=3)
+
+    search_box = ttk.Frame(date_row)
+    search_box.pack(side='right', padx=4)
+
     # --- Row 2: Search Filters ---
     filter_row = ttk.Frame(filter_frame)
     filter_row.pack(fill='x', pady=2)
@@ -117,9 +132,9 @@ def setup_daily_usage_query_tab_impl(self):
 
     ttk.Label(filter_row, text="검사방법:").pack(side='left', padx=(5, 2))
     from site_apps.central.src.power_inspection_log import catalog_path
-    profile = self.site_profile
+    profile = getattr(self, 'site_profile', None)
     methods = ["전체", "PAUT", "RT", "MT", "PT"]
-    if profile.site_type == "annual_contract" and catalog_path(profile).is_file():
+    if profile is not None and profile.site_type == "annual_contract" and catalog_path(profile).is_file():
         methods.extend(("UT", "ECT"))
     self.cb_daily_filter_method = ttk.Combobox(filter_row, width=8, state="readonly", values=methods)
     self.cb_daily_filter_method.pack(side='left', padx=2)
@@ -199,6 +214,9 @@ def setup_daily_usage_query_tab_impl(self):
     columns += ('메모',)
     self.daily_usage_tree = ttk.Treeview(list_frame, columns=columns, show='headings', selectmode='extended',
                                           yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+
+    from site_apps.central.src.views.table_search import add_search
+    self.daily_search = add_search(search_box, self.daily_usage_tree, self.update_daily_usage_view)
 
     def update_bulk_date_count(_event):
         tree = self.daily_usage_tree

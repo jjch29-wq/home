@@ -7,18 +7,6 @@ from site_apps.central.src.services.report_materials import numeric
 from site_apps.central.src.services.ot_calculator import ot_breakdown
 from site_apps.central.src.vehicle_records import format_vehicle_numbers
 
-
-def contractor_price_travel_remark(price, unit='', travel=0):
-    notes = [f'단가 {price:,.0f}원/{unit}' if unit else f'단가 {price:,.0f}원'] if price else []
-    if travel:
-        notes.append(f'출장비 {travel:,.0f}원')
-    return '\n'.join(notes)
-
-
-def requires_multiline_cell(column, line_count, shared, value_count):
-    return (column == 'Q' and line_count > 1) or (not shared and value_count > 1)
-
-
 class DailyWorkReportManager:
     def __init__(self, template_path):
         self.template_path = template_path
@@ -86,6 +74,11 @@ class DailyWorkReportManager:
 
         wb = openpyxl.load_workbook(self.template_path)
         sheet = wb.active
+        # The shared C 401 template originated from the Lotte site and still
+        # carries that worksheet tab name.  Never expose another site's name
+        # in a Central report.
+        if str(data.get('site', '') or '').strip() == '중앙지사':
+            sheet.title = '중앙지사'
         mapping = custom_mapping if custom_mapping else self.default_mapping
 
         from openpyxl.cell.cell import Cell as RealCell
@@ -163,6 +156,7 @@ class DailyWorkReportManager:
                         data['inspector'] = clean_n.strip()
                         break
 
+        c401 = data.get('c401_inspection_section', False)
         gen_map = mapping.get('general', {})
         car_text = format_vehicle_numbers(data.get('car_no', ''))
         car_row = sheet[gen_map.get('car_no') or 'N9'].row
@@ -173,15 +167,26 @@ class DailyWorkReportManager:
             val_key = 'inspector' if key == 'inspector_n8' else key
             val = data.get(val_key, '')
             if (key == 'company' and data.get('c401_inspection_section')
-                    and not data.get('company_is_contractor')
                     and data.get('site') == '중앙지사' and val in ('', '한국지역난방공사')):
                 val = '한국지역난방공사 중앙지사'
             if key == 'car_no':
                 val = car_text
             if key == 'inspection_item' and not val:
                 continue
+            if c401 and key == 'project_name' and val and '\n' not in val:
+                if ' 비파괴검사' in val:
+                    val = val.replace(' 비파괴검사', '\n비파괴검사', 1)
+                else:
+                    spaces = [i for i, char in enumerate(val) if char == ' ']
+                    if spaces:
+                        split_at = min(spaces, key=lambda i: abs(i - len(val) / 2))
+                        val = f'{val[:split_at]}\n{val[split_at + 1:]}'
             safe_write(gen_map.get(key), val,
-                       shrink_to_fit=data.get('c401_inspection_section', False) and key in ('company', 'project_name'))
+                       shrink_to_fit=c401 and key == 'company')
+            if c401 and key == 'project_name' and gen_map.get(key):
+                project_cell = sheet[gen_map[key]]
+                if not isinstance(project_cell, MergedCell):
+                    project_cell.font = black_font
             if key == 'car_no' and gen_map.get(key):
                 car_cell = sheet[gen_map[key]]
                 if isinstance(car_cell, MergedCell):
@@ -207,7 +212,6 @@ class DailyWorkReportManager:
 
         # 2. Methods (Dynamic Offset)
         methods_data = data.get('methods', {})
-        c401 = data.get('c401_inspection_section', False)
         if c401:
             groups = {}
             for key, item in methods_data.items():
@@ -220,7 +224,7 @@ class DailyWorkReportManager:
             report_rows = []
             for method in order:
                 items = groups.get(method, [{}])
-                report_rows.extend([(method, items)] if method in ('PAUT', 'MT')
+                report_rows.extend([(method, items)] if method == 'PAUT'
                                    else [(method, [item]) for item in items])
         else:
             report_rows = list(methods_data.items())
@@ -262,58 +266,40 @@ class DailyWorkReportManager:
                 safe_write(f"{c_clear}{r_clear}", "")
 
         if c401:
-            for col, heading in zip('BEHKNQ', ('검사방법', '규격', '단위', '검사량', '금액', '비고')):
+            for row in (12, *method_base_rows):
+                quantity_border = copy(sheet[f'K{row}'].border)
+                free_cell(sheet, row, 8)
+                free_cell(sheet, row, 11)
+                sheet[f'J{row}'].border = quantity_border
+                sheet.merge_cells(f'H{row}:I{row}')
+                sheet.merge_cells(f'J{row}:M{row}')
+            for col, heading in zip('BEHJNQ', ('검사방법', '규격', '단위', '검사량', '금액', '비고')):
                 safe_write(f'{col}12', heading, is_bold=True)
         method_line_counts = {}
         for r, (m_name, entry) in zip(method_base_rows, report_rows):
             if c401:
                 portions = []
                 for m in entry:
-                    amount = m.get('total')
-                    remark = ''
+                    amount = f"{m['total']:,.0f}원" if 'total' in m else ''
+                    remark = f"단가 {m['price']:,.0f}원" if m.get('price') else ''
                     quantity = m.get('qty')
                     unit = m.get('unit', '')
-                    if data.get('company_is_contractor'):
-                        travel = numeric(m.get('travel'))
-                        price = numeric(m.get('price'))
-                        if amount is not None:
-                            amount = numeric(amount) - travel
-                        remark = contractor_price_travel_remark(price, unit, travel)
                     if unit.upper() == 'M' and m.get('points') and quantity is not None:
                         quantity = f"{m['points']:g} POINT / {quantity:.10g} M"
                     portions.append((m.get('spec', ''), unit, quantity, amount, remark))
                 safe_write(f'B{r}', m_name, shrink_to_fit=True)
-                remark_line_counts = [remark.count('\n') + 1 for *_, remark in portions]
-                line_count = sum(remark_line_counts)
-                for col, values in zip('EHKNQ', zip(*portions)):
-                    shared = col in 'EHQ' and all(value == values[0] for value in values)
-                    if col == 'E' and m_name == 'MT' and data.get('company_is_contractor'):
-                        shared = len(values) == 1
-                    # A single contractor item can still have a two-line remark
-                    # (base unit price + travel expense). Keep the explicit line
-                    # break instead of shrinking both notes into one tiny line.
-                    multiline = requires_multiline_cell(col, line_count, shared, len(values))
+                for col, values in zip('EHJNQ', zip(*portions)):
+                    shared = col in 'EH' and all(value == values[0] for value in values)
+                    multiline = len(values) > 1 and not shared
                     if multiline:
-                        lines = ['' if v is None else f'{v:,.0f}원' if col == 'N' else str(v)
-                                 for v in values]
-                        if col in 'EKN':
-                            lines = [line + '\n' * (count - 1) for line, count in zip(lines, remark_line_counts)]
-                        value = '\n'.join(lines)
+                        value = '\n'.join('' if v is None else str(v) for v in values)
                     else:
                         value = values[0]
-                    if col == 'E' and shared and isinstance(value, str):
-                        kinds = value.split(', ')
-                        if len(kinds) > 1 and all(kind in ('GEAR', 'PINION', 'SHAFT') for kind in kinds):
-                            value = '\n'.join(kinds)
-                            multiline = True
-                            line_count = max(line_count, len(kinds))
-                    safe_write(f'{col}{r}', value, is_currency=col == 'N' and not multiline,
-                               shrink_to_fit=not multiline)
+                    safe_write(f'{col}{r}', value, shrink_to_fit=not multiline)
                     if multiline:
-                        font_size = 7 if col == 'E' and m_name == 'MT' and data.get('company_is_contractor') else 8
-                        sheet[f'{col}{r}'].font = Font(name='맑은 고딕', size=font_size)
-                method_line_counts[r] = line_count
-                sheet[f'K{r}'].number_format = 'General'
+                        sheet[f'{col}{r}'].font = Font(name='맑은 고딕', size=8)
+                method_line_counts[r] = len(entry)
+                sheet[f'J{r}'].number_format = 'General'
             else:
                 m = entry
                 safe_write(f'B{r}', m.get('label', m_name)); safe_write(f'E{r}', m.get('unit', ''))
@@ -351,7 +337,7 @@ class DailyWorkReportManager:
             rtk_cols = {'센터미스': 4, '농도': 6, '마킹미스': 8, '필름마크': 10, '취급부주의': 12, '고객불만': 14, '기타': 16}
             if c401:
                 rtk_cols.update({'코드적용 부적합': 16, '기타': 18})
-                labels = {'농도': '농도\n(현상불량)', '코드적용 부적합': '코드적용\n부적합'}
+                labels = {'센터미스': '센터\n미스', '농도': '농도\n(현상불량)', '코드적용 부적합': '코드적용\n부적합'}
                 header_align = Alignment(horizontal='center', vertical='center', wrap_text=True)
                 for row, first_label in ((rtk_label_row, 'RTK원인'), (target_r, 'RTK수량')):
                     for col in range(2, 20):
@@ -362,7 +348,9 @@ class DailyWorkReportManager:
                     write_cell(sheet, row, 2, first_label, black_font, header_align)
                 for category, col in rtk_cols.items():
                     label_font = Font(name='맑은 고딕', size=8, color='FF000000') if category == '농도' else black_font
-                    write_cell(sheet, rtk_label_row, col, labels.get(category, category), label_font, header_align)
+                    label_align = (Alignment(horizontal='center', vertical='center', shrink_to_fit=True)
+                                   if category == '고객불만' else header_align)
+                    write_cell(sheet, rtk_label_row, col, labels.get(category, category), label_font, label_align)
                 write_cell(sheet, rtk_label_row, 19, '총계', black_font, header_align)
                 sheet.row_dimensions[rtk_label_row].height = 30
             for kor, col_idx in rtk_cols.items():
@@ -752,12 +740,13 @@ class DailyWorkReportManager:
         detail_header = "검사 상세 (PAD 세부내역)\n" if pad_details else "검사 상세\n"
         detail_text = detail_header + "\n".join(inspection_lines) if inspection_lines else ""
         memo_text = str(data.get('note', '') or '').strip()
+        if c401:
+            # REP records carry this automatic prefix even when the memo is empty.
+            memo_text = '\n'.join(line for line in memo_text.splitlines()
+                                  if line.strip() != '(재검사 기록)').strip()
         if pad_details and memo_text.startswith('[PAD 세부내역]'):
             memo_text = ""
-        ndt_memo = str(data.get('ndt_diameter_memo', '') or '').strip()
-        if ndt_memo and ndt_memo in memo_text:
-            ndt_memo = ''
-        note_text = "\n\n".join(text for text in (detail_text, memo_text, ndt_memo) if text)
+        note_text = "\n\n".join(text for text in (detail_text, memo_text) if text)
         if note_text:
             start_cell = sheet.cell(row=note_range_start, column=2)
             start_cell.value = note_text
@@ -834,6 +823,14 @@ class DailyWorkReportManager:
                         sheet.unmerge_cells(m_range.coord)
                 sheet.merge_cells(start_row=r, start_column=4, end_row=r, end_column=7)
             except: pass
+            safe_write(f'H{r}', "CAN")
+            m_d = {}
+            for syn in synonyms.get(m_key, []):
+                m_d = data.get('materials', {}).get(syn)
+                if m_d: break
+            if m_d:
+                safe_write(f'K{r}', '-'); safe_write(f'M{r}', numeric(m_d.get('used', 0)))
+                safe_write(f'O{r}', numeric(m_d.get('in', 0)))
 
         thin = Side(style='thin')
         for r in range(41 + base_shift, 53 + total_offset):
@@ -851,16 +848,12 @@ class DailyWorkReportManager:
             cell = sheet.cell(row=r, column=4); cell.value = display_name
             cell.font = Font(name='맑은 고딕', size=9)
             cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=False)
+            safe_write(f'H{r}', "CAN")
             m_d = {}
             for syn in synonyms.get(m_key, []):
                 m_d = data.get('materials', {}).get(syn)
                 if m_d: break
-            units = (m_d or {}).get('units', {})
-            safe_write(f'H{r}', next(iter(units)) if len(units) == 1 else ("혼합" if units else "CAN"))
-            if units:
-                used = ' / '.join(f'{qty:g} {unit}' for unit, qty in sorted(units.items())) if len(units) > 1 else numeric(m_d['used'])
-                safe_write(f'M{r}', used, shrink_to_fit=True)
-            elif m_d:
+            if m_d:
                 safe_write(f'K{r}', '-'); safe_write(f'M{r}', numeric(m_d.get('used', 0)))
                 safe_write(f'O{r}', numeric(m_d.get('in', 0)))
 
@@ -1072,8 +1065,7 @@ class DailyWorkReportManager:
         if c401:
             # The two O/T blocks each span nine columns with matching merge boundaries.
             # Give the company name room for eight Hangul characters at 7.5 pt.
-            widths = (5, 6, 3, 4, 6, 4, 5, 4, 5) if data.get('company_is_contractor') else (6, 7, 3, 3, 5, 3, 5, 4, 6)
-            for left, right, width in zip('BCDEFGHIJ', 'KLMNOPQRS', widths):
+            for left, right, width in zip('BCDEFGHIJ', 'KLMNOPQRS', (6, 7, 3.5, 1.5, 5, 3, 5, 4, 6)):
                 slim_widths[left] = slim_widths[right] = width
         body_pixels = 190 / 25.4 * 96
         original_pixels = sum(width * 7 + 5 for width in slim_widths.values())
@@ -1190,8 +1182,8 @@ class DailyWorkReportManager:
             sheet['B5'].alignment = Alignment(horizontal='left', vertical='bottom')
 
             sheet.merge_cells('M2:M5')
-            sheet['M2'] = '결\n재'
-            sheet['M2'].font = Font(name='맑은 고딕', size=9)
+            sheet['M2'] = '결\n\n재'
+            sheet['M2'].font = Font(name='맑은 고딕', size=10)
             sheet['M2'].alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
             for first, last, label in (('N', 'O', '담 당'), ('P', 'Q', '검 토'), ('R', 'S', '승 인')):
                 sheet.merge_cells(f'{first}2:{last}2')

@@ -26,7 +26,7 @@ def collect_rt_quality(records, site, start, end):
     """Filter by site and date. Split material rows share the same save timestamp."""
     operations = {}
     for position, record in enumerate(records.to_dict('records')):
-        if _text(record.get('Site', record.get('현장'))).casefold() != site.strip().casefold():
+        if _text(record.get('Site', record.get('현장'))) != site:
             continue
         timestamp = pd.to_datetime(record.get('Date', record.get('날짜')), errors='coerce')
         if pd.isna(timestamp):
@@ -38,7 +38,7 @@ def collect_rt_quality(records, site, start, end):
         kind = _text(record.get('검사구분')).upper()
         original = 0 if kind == 'REP' else (
             numeric(record.get('원본매수')) or numeric(record.get('Usage', record.get('검사량'))))
-        retest = numeric(record.get('RTK_재검사')) or numeric(record.get('재검사매수'))
+        retest = numeric(record.get('RTK_재검사'))
         causes = [numeric(record.get(f'RTK_{cause}')) or numeric(record.get(cause)) for cause in CAUSES]
         counts = [original, retest, *causes]
         if not any(counts):
@@ -156,7 +156,7 @@ def show_rt_quality_export(app, parent):
     entries = []
     for row, label, day in ((1, '시작일', 1), (2, '종료일', date.day)):
         ttk.Label(dialog, text=label).grid(row=row, column=0, padx=12, pady=4)
-        entry = DateEntry(dialog, date_pattern='yyyy-mm-dd', year=date.year, month=date.month, day=day)
+        entry = DateEntry(dialog, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', year=date.year, month=date.month, day=day)
         entry.grid(row=row, column=1, padx=12, pady=4)
         entries.append(entry)
 

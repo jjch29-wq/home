@@ -650,6 +650,7 @@ def save_data_impl(self, require_primary=True):
     import tempfile
     import hashlib
     import logging
+    from site_apps.central.src.services.inventory_backup import read_current, snapshot
     logger = logging.getLogger(__name__)
     stage = 'preflight'
     def version(path):
@@ -786,12 +787,23 @@ def save_data_impl(self, require_primary=True):
         with pd.ExcelWriter(temp_path, engine='openpyxl') as writer:
             for sheet, frame in write_frames.items():
                 frame.to_excel(writer, sheet_name=sheet, index=False)
+        stage = 'backup'
+        previous = read_current(target)
+        if previous is not None:
+            if hashlib.sha256(previous).hexdigest() != baseline[1]:
+                raise RuntimeError('저장 준비 중 원본이 변경되었습니다. 최신 자료를 다시 불러와 주세요.')
+            try:
+                snapshot(target, previous)
+            except OSError as exc:
+                raise RuntimeError(f'이전 자료를 백업하지 못했습니다. 백업 폴더 권한과 디스크 용량을 확인하세요.\n{exc}') from exc
+        with open(temp_path, 'rb') as stream:
+            saved_bytes = stream.read()
+        saved_version = hashlib.sha256(saved_bytes).hexdigest()
         stage = 'replace-primary'
         for attempt in range(3):
             try:
                 if baseline != (target, version(target)):
                     raise RuntimeError('저장 준비 중 원본이 변경되어 덮어쓰기를 중단했습니다. 최신 자료를 다시 불러와 주세요.')
-                saved_version = version(temp_path)
                 os.replace(temp_path, target)
                 temp_path = None
                 self._inventory_version = (target, saved_version)
@@ -804,6 +816,12 @@ def save_data_impl(self, require_primary=True):
                 except OSError as error:
                     logger.warning('Inventory saved; mtime refresh failed (%s)', type(error).__name__)
                 self._monthly_view_dirty = True
+                self._inventory_backup_failed = False
+                try:
+                    snapshot(target, saved_bytes)
+                except Exception:
+                    self._inventory_backup_failed = True
+                    logger.warning('Inventory saved; latest snapshot failed', exc_info=True)
                 return True
             except PermissionError:
                 if attempt < 2:

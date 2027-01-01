@@ -169,6 +169,31 @@ def sync_rt_widgets(row, from_details=False, all_rows=None):
         row[key].insert(0, str(value))
 
 
+def paut_key(size, shift):
+    if size >= 300:
+        spec = '300A이상'
+    elif size == 250:
+        spec = '250A'
+    elif 125 <= size <= 150:
+        spec = '150A~125A'
+    elif size <= 100:
+        spec = '100A이하'
+    else:
+        spec = '200A'
+    return 'PAUT_' + spec + ('-야간' if shift == '야간' else '')
+
+
+def paut_retest_length(length, joint):
+    # A repaired joint can pass. Count its measured length, never the original weld.
+    if not re.search(r'\dR\d*$', str(joint or '').strip().upper()):
+        return 0
+    try:
+        metres = float(str(length).replace(',', ''))
+    except ValueError:
+        return 0
+    return metres if math.isfinite(metres) and metres > 0 else 0
+
+
 def corrected_rt_history(history):
     """Recalculate report quantities in memory; never rewrite historical source files."""
     result = deepcopy(history)
@@ -194,10 +219,30 @@ def corrected_rt_history(history):
                     previous_joints[joint].append(normalized)
     previous = {}
     previous_rejected = {}
+    paut_rejected = defaultdict(float)
     for day in days:
         data = result[day]
         rt_rows = [row for row in data.get('ndt_results', []) if str(row.get('검사방법', '')).strip().upper() == 'RT']
         quantities = data.get('qty_data', {})
+        for row in data.get('ndt_results', []):
+            if str(row.get('검사방법', '')).strip().upper() != 'PAUT':
+                continue
+            length = paut_retest_length(row.get('PAUT'), row.get('Joint No.'))
+            if length or row.get('결과') == '불합격':
+                size = re.search(r'\d+', str(row.get('관경', '')))
+                key = paut_key(int(size.group()) if size else 0, str(row.get('근무구분', '')).strip())
+                paut_rejected[key] += length
+                paut_rejected['PAUT_소계'] += length
+        for key, rejected_length in paut_rejected.items():
+            if key not in quantities:
+                continue
+            values = quantities[key]
+            try:
+                total = float(str(values.get('총누계') or 0).replace(',', ''))
+            except ValueError:
+                total = 0
+            values['불량'] = f'{rejected_length:.4f}' if rejected_length else ''
+            values['불량률'] = f'{rejected_length / total * 100:.1f}' if total and rejected_length else ''
         if rt_rows:
             totals = {}
             rejected = {}

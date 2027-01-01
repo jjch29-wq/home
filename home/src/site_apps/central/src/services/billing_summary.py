@@ -15,13 +15,41 @@ def iter_summary_groups(work_summary):
 
 
 def applied_inspection_supply(company_summaries):
-    total = 0
-    for work_summary in company_summaries.values():
-        for _unit, keys in iter_summary_groups(work_summary):
+    return sum(applied_group_amounts(company_summaries).values())
+
+
+def applied_group_amounts(company_summaries):
+    """Keep work-category bands visible while truncating by base company and unit."""
+    displayed = []
+    for company_name, work_summary in company_summaries.items():
+        base_company = company_name.rsplit(' [', 1)[0] if company_name.endswith(']') else company_name
+        for unit, keys in iter_summary_groups(work_summary):
             subtotal = sum(work_summary[key]["calculated_amt"] for key in keys)
-            applied = abs(subtotal) // 1000 * 1000
-            total += -applied if subtotal < 0 else applied
-    return total
+            base_applied = int(subtotal / 1000) * 1000
+            displayed.append({
+                'key': (company_name, unit),
+                'pool': (base_company, unit),
+                'subtotal': subtotal,
+                'applied': base_applied,
+                'remainder': subtotal - base_applied,
+            })
+
+    pools = defaultdict(list)
+    for row in displayed:
+        pools[row['pool']].append(row)
+    for rows in pools.values():
+        pooled_subtotal = sum(row['subtotal'] for row in rows)
+        pooled_applied = int(pooled_subtotal / 1000) * 1000
+        delta_steps = int((pooled_applied - sum(row['applied'] for row in rows)) / 1000)
+        if delta_steps > 0:
+            ordered = sorted(rows, key=lambda row: row['remainder'], reverse=True)
+            for row in ordered[:delta_steps]:
+                row['applied'] += 1000
+        elif delta_steps < 0:
+            ordered = sorted(rows, key=lambda row: row['remainder'])
+            for row in ordered[:abs(delta_steps)]:
+                row['applied'] -= 1000
+    return {row['key']: row['applied'] for row in displayed}
 
 
 def build_company_summaries(records, history, contracts):
@@ -114,8 +142,8 @@ def build_company_summaries(records, history, contracts):
             remaining -= quantity
             joint = str(detail.get('Joint No.', '')).strip()
             detail_id = (date, str(detail.get('구간', '')), str(detail.get('라인번호', '')), joint or index)
-            work_cat = str(detail.get('공사구분', '') or record.get('work_category', '')).strip()
             target_comp = comp if comp != '미지정' else explicit_company
+            work_cat = str(detail.get('공사구분', '') or record.get('work_category', '')).strip()
             if work_cat and target_comp != '미지정':
                 target_comp = f"{target_comp} [{work_cat}]"
             add(target_comp,

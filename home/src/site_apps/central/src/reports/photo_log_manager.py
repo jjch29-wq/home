@@ -72,7 +72,8 @@ class PhotoLogMixin:
         ttk.Entry(info_frame, textvariable=self.photo_report_no, width=1).grid(row=3, column=1, sticky='ew', padx=5, pady=2)
 
         tk.Label(info_frame, text="검사 일자:").grid(row=4, column=0, sticky='w', pady=2)
-        ttk.Entry(info_frame, textvariable=self.photo_inspect_date, width=1).grid(row=4, column=1, sticky='ew', padx=5, pady=2)
+        from site_apps.central.src.views.date_controls import OptionalDate
+        OptionalDate(info_frame, '검사 일자 선택', self.photo_inspect_date).grid(row=4, column=1, sticky='ew', padx=5, pady=2)
 
         tk.Label(info_frame, text="로고 파일:").grid(row=5, column=0, sticky='w', pady=2)
         logo_f = tk.Frame(info_frame)

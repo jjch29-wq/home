@@ -5,6 +5,7 @@
 - 중복 저장을 방지하기 위해 EntryTime 및 (Date, User, 검사방법, 수량, 관경) 복합키를 검증합니다.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -21,7 +22,9 @@ from typing import Dict, List, Optional, Tuple, Any
 
 import pandas as pd
 from .runtime_profile import is_development, disabled_sync_result
+from .runtime_config import resolve_runtime_config
 from .data_sync import get_external_data_root, get_business_data_dir
+from .services.work_handoff import save_origin
 
 logger = logging.getLogger("central_sync")
 
@@ -78,6 +81,18 @@ def _atomic_output(target: Path, copy_existing=False, expected_version=None):
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _inventory_output(target: Path, *, expected_version, copy_existing=False):
+    """Record only the workbook this sync actually committed."""
+    with _atomic_output(target, copy_existing=copy_existing,
+                        expected_version=expected_version) as temporary:
+        yield temporary
+        # Hash the closed workbook before replacement so a later writer's
+        # bytes cannot be attributed to this PC.
+        digest = hashlib.sha256(temporary.read_bytes()).hexdigest()
+    save_origin(target, digest)
 
 
 def _save_sync_state(inventory_path: Path, cloud_entry_times: set) -> None:
@@ -169,8 +184,19 @@ def fetch_records_from_web_app(web_app_url: str) -> Tuple[List[str], List[Dict[s
         headers={"User-Agent": "Central-Office-PC/1.0"}
     )
 
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    last_err = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except (TimeoutError, OSError) as err:
+            last_err = err
+            if attempt == 0 and "timed out" in str(err).lower():
+                continue
+            raise
+    else:
+        raise last_err
 
     if data.get("status") != "success":
         raise RuntimeError(f"클라우드 API 반환 오류: {data.get('detail', 'Unknown error')}")
@@ -210,7 +236,7 @@ def _sync_content_key(row):
             return ''
     quantity = next((row.get(k) for k in ('Usage', '검사량', '수량')
                      if number(row.get(k)) not in ('', '0', 'nan')), 0)
-    return repr((text('Date').split()[0], text('Site'), text('User'),
+    return repr((text('Date').partition(' ')[0], text('Site'), text('User'),
                  text('검사방법').upper(), number(quantity), text('관경(Inch)'),
                  text('장비명'), number(row.get('단가', 0))))
 
@@ -343,7 +369,7 @@ def sync_records_to_excel(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = backup_dir / f"Material_Inventory_pre_sync_{timestamp}.xlsx"
     shutil.copy2(target_path, backup_path)
-    with _atomic_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
+    with _inventory_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
         for sheet_name, df in all_sheets.items():
             df.to_excel(writer, sheet_name=sheet_name, index=False)
 
@@ -362,6 +388,8 @@ def clean_record_for_json(record: Dict[str, Any]) -> Dict[str, Any]:
     """DataFrame 레코드를 JSON 직렬화 안전한 딕셔너리로 변환"""
     cleaned = {}
     for k, v in record.items():
+        if k == "_PendingPcEdit":
+            continue
         if pd.isna(v) or v is None:
             cleaned[k] = ""
         elif isinstance(v, (datetime, pd.Timestamp)):
@@ -406,7 +434,7 @@ def push_record_to_web_app(
                 target_url,
                 json=payload,
                 headers={"User-Agent": "Central-Office-PC/1.0"},
-                timeout=15,
+                timeout=40,
                 allow_redirects=True
             )
             data = resp.json()
@@ -420,7 +448,7 @@ def push_record_to_web_app(
                 headers={"User-Agent": "Central-Office-PC/1.0", "Content-Type": "application/json"},
                 method="POST"
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=40) as resp:
                 data = json.loads(resp.read().decode('utf-8'))
         logger.info(f"중앙지사 구글 시트 Push 성공 ({action}): {data.get('message', '')}")
         return data
@@ -475,6 +503,18 @@ def push_batch_to_web_app(
     for u in (updates or []):
         u_time = str(u.get("EntryTime", "")).split(".")[0].strip()
         res_upd = push_record_to_web_app(u, action="update", original_entry_time=u_time, web_app_url=target_url)
+        # Some deployed Apps Script versions cannot resolve ClientRequestID even
+        # though the fetched cloud row contains it. Retry the same known cloud
+        # row by EntryTime, but never turn a failed update into a blind insert.
+        detail = str(res_upd.get("message") or res_upd.get("detail") or "")
+        if (res_upd.get("status") != "success"
+                and "수정할 일보 내역을 찾을 수 없습니다" in detail
+                and _client_request_id(u)):
+            by_time = dict(u)
+            by_time["ClientRequestID"] = ""
+            res_upd = push_record_to_web_app(
+                by_time, action="update", original_entry_time=u_time, web_app_url=target_url
+            )
         if res_upd.get("status") == "success":
             updated_cnt += 1
         else:
@@ -500,6 +540,96 @@ def push_batch_to_web_app(
             else f"동기화 완료 (추가: {saved_cnt}건, 수정: {updated_cnt}건, 삭제: {deleted_cnt}건)"
         )
     }
+
+
+def record_for_cloud_update(local_record, cloud_record):
+    """Address an update with the identifier that actually exists in cloud."""
+    update = dict(local_record)
+    cloud_entry_time = cloud_record.get("EntryTime")
+    if cloud_entry_time is not None and not pd.isna(cloud_entry_time):
+        update["EntryTime"] = cloud_entry_time
+    cloud_client_id = _client_request_id(cloud_record)
+    # Never send a stale local ID. An empty ID intentionally makes the web app
+    # fall back to the cloud row's EntryTime.
+    update["ClientRequestID"] = cloud_client_id
+    return update
+
+def mark_pc_edit(original, edited):
+    """Keep the edit intent in the same atomic workbook save as the row."""
+    if not _client_request_id(original):
+        return
+    if pd.notna(edited.get("Usage")):
+        edited["수량"] = edited["검사량"] = edited["Usage"]
+    pending = original.get("_PendingPcEdit")
+    before = json.loads(pending) if isinstance(pending, str) and pending else {}
+    old = clean_record_for_json(original)
+    for key, value in clean_record_for_json(edited).items():
+        if key in ("EntryTime", "입력시간", "ClientRequestHash", "ClientRequestID"):
+            continue
+        if value != old.get(key, ""):
+            before.setdefault(key, old.get(key, ""))
+    if before:
+        edited["_PendingPcEdit"] = json.dumps(before, ensure_ascii=False)
+
+
+def _flush_pc_edits(local_rows, cloud_rows, target_url, previous):
+    def comparable(key, value):
+        if pd.isna(value) or value == "":
+            return ""
+        if key == "Date":
+            try:
+                return pd.Timestamp(value).date().isoformat()
+            except (TypeError, ValueError):
+                return str(value).strip()
+        try:
+            return format(float(str(value).replace(",", "")), ".12g")
+        except ValueError:
+            return str(value).strip()
+
+    confirmed_count = 0
+    for row in local_rows:
+        pending = row.get("_PendingPcEdit")
+        if not isinstance(pending, str) or not pending:
+            continue
+        uid = _client_request_id(row)
+        matches = [r for r in cloud_rows if _client_request_id(r) == uid]
+        if not uid or sum(_client_request_id(r) == uid for r in local_rows) != 1:
+            raise ValueError("수정할 PC 작업 ID를 확인하세요.")
+        if not matches and "ID:" + uid not in previous:
+            continue  # New PC job, not yet uploaded.
+        if len(matches) != 1:
+            raise ValueError("모바일 원본이 삭제되었거나 작업 ID가 중복됩니다. PC 수정을 보존했습니다.")
+        remote = matches[0]
+        update = dict(remote)
+        fields = json.loads(pending)
+        for key, initial in fields.items():
+            if key not in remote or key not in row:
+                continue
+            current = comparable(key, remote[key])
+            desired = comparable(key, row[key])
+            if current == desired:
+                continue
+            if current != comparable(key, initial) and key in ("Date", "Usage", "Note", "검사구분"):
+                raise ValueError(f"모바일에서도 {key} 값이 변경되어 수정을 보류했습니다.")
+            update[key] = row[key]
+        if update != remote:
+            result = push_record_to_web_app(update, action="update",
+                original_entry_time=remote["EntryTime"], web_app_url=target_url)
+            if result.get("status") != "success":
+                raise RuntimeError(result.get("message") or "모바일 수정 전송 실패")
+            confirmed = [r for r in fetch_records_from_web_app(target_url)[1]
+                         if _client_request_id(r) == uid]
+            if len(confirmed) != 1:
+                raise RuntimeError(f"모바일 수정 확인 실패: 해당 작업 ID가 {len(confirmed)}건입니다.")
+            mismatches = [k for k in fields if k in update and k in row
+                          and comparable(k, confirmed[0].get(k)) != comparable(k, update[k])]
+            if mismatches:
+                raise RuntimeError(f"모바일 수정 확인 실패 ({remote['EntryTime']}): {', '.join(mismatches)}")
+            remote.update(confirmed[0])
+        row["_PendingPcEdit"] = ""
+        confirmed_count += 1
+    return confirmed_count
+
 
 def two_way_reconcile_with_web_app(
     inventory_path: Optional[Path] = None,
@@ -541,6 +671,8 @@ def two_way_reconcile_with_web_app(
         if any(key.startswith("ID:") for key in previous_cloud_times) and "ClientRequestID" not in headers:
             raise ValueError("모바일 응답에 작업 ID 열이 없어 기존 기록을 보호하기 위해 동기화를 중단했습니다.")
 
+        edits_applied = _flush_pc_edits(local_rows, cloud_rows, target_url, previous_cloud_times)
+
         def get_keys(r):
             entry_time = _normalized_entry_time(r.get('EntryTime'))
             time_key = f"TIME:{entry_time}" if entry_time else None
@@ -553,7 +685,7 @@ def two_way_reconcile_with_web_app(
             # must never be treated as edits merely because seconds coincide.
             def identity(row):
                 return tuple('' if pd.isna(row.get(k)) else str(row.get(k, '')).strip()
-                             for k in ('Site', 'User', '검사방법')) + (str(row.get('Date', '')).split()[0],)
+                             for k in ('Site', 'User', '검사방법', '검사구분')) + (str(row.get('Date', '')).split()[0],)
             return identity(left) == identity(right)
 
         def matching_record(record, candidates):
@@ -628,7 +760,7 @@ def two_way_reconcile_with_web_app(
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 shutil.copy2(target_path, backup_dir / f"Material_Inventory_pre_mobile_delete_{timestamp}.xlsx")
-                with _atomic_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
+                with _inventory_output(target_path, expected_version=inventory_version) as temporary, pd.ExcelWriter(temporary, engine="openpyxl") as writer:
                     for sheet_name, frame in all_sheets.items():
                         frame.to_excel(writer, sheet_name=sheet_name, index=False)
                 applied["deleted_count"] = mobile_deleted_count
@@ -645,8 +777,8 @@ def two_way_reconcile_with_web_app(
 
         # A. 구글 시트의 변경사항 -> PC 엑셀로 동기화 (신규 추가: Pull / 수정 갱신: Pull-Update)
         to_pull = []
-        excel_modified = False
-        updated_count = 0
+        excel_modified = bool(edits_applied)
+        updated_count = edits_applied
 
         def _norm_val(val):
             if pd.isna(val) or val is None:
@@ -715,7 +847,7 @@ def two_way_reconcile_with_web_app(
             with pd.ExcelFile(target_path) as ef:
                 all_sheets = {sheet: ef.parse(sheet) for sheet in ef.sheet_names}
             all_sheets["DailyUsage"] = pd.DataFrame(local_rows)
-            with _atomic_output(target_path, copy_existing=True, expected_version=inventory_version) as temporary:
+            with _inventory_output(target_path, copy_existing=True, expected_version=inventory_version) as temporary:
                 with pd.ExcelWriter(temporary, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
                     all_sheets["DailyUsage"].to_excel(writer, sheet_name="DailyUsage", index=False)
             applied["updated_count"] = updated_count
@@ -739,7 +871,13 @@ def two_way_reconcile_with_web_app(
                     to_push_saves.append(r)
                 continue
 
-            if tk not in cloud_keys:
+            if _client_request_id(r) and ck in cloud_keys and not any(
+                    _client_request_id(peer) == _client_request_id(r) for peer in cloud_groups.get(tk, [])):
+                # An existing ID must never be inserted again under a different timestamp.
+                sync_conflicts += 1
+                continue
+            if tk not in cloud_keys or (_client_request_id(r) and ck not in cloud_keys
+                    and all(_client_request_id(peer) for peer in cloud_groups.get(tk, []))):
                 to_push_saves.append(r)
             else:
                 # 존재하는 행: 주요 필드 수정 여부 비교
@@ -759,7 +897,7 @@ def two_way_reconcile_with_web_app(
                     if is_modified:
                         has_unique_id = bool(_client_request_id(r) and _client_request_id(r) == _client_request_id(cr))
                         if has_unique_id or len(cloud_groups.get(tk, [])) == 1:
-                            to_push_updates.append(r)
+                            to_push_updates.append(record_for_cloud_update(r, cr))
                         else:
                             sync_conflicts += 1
                 else:
@@ -895,11 +1033,20 @@ def _client_request_id(row):
     return ""
 
 
-def inventory_deletion_key(row):
+def _legacy_row_key(row):
+    return "ROW:" + _normalized_entry_time(row.get("EntryTime")) + "|" + _sync_content_key(row)
+
+
+def inventory_deletion_key(row, daily=None):
     client_id = _client_request_id(row)
     if client_id:
         return f"ID:{client_id}"
-    return _normalized_entry_time(row.get("EntryTime"))
+    stamp = _normalized_entry_time(row.get("EntryTime"))
+    if stamp and daily is not None:
+        same = daily[daily["EntryTime"].map(_normalized_entry_time) == stamp]
+        if len(same) > 1:
+            return _legacy_row_key(row)
+    return stamp
 
 
 def _deletion_keys(rows):
@@ -918,7 +1065,8 @@ def _inventory_entry_times(inventory):
     daily = pd.read_excel(inventory, sheet_name="DailyUsage")
     if daily.empty and "EntryTime" not in daily:
         return set()
-    return set(_deletion_keys(daily.to_dict("records")))
+    rows = daily.to_dict("records")
+    return set(_deletion_keys(rows)) | {_legacy_row_key(r) for r in rows if not _client_request_id(r)}
 
 
 def _validate_pending_deletes_across_inventories(inventories):
@@ -930,6 +1078,53 @@ def _validate_pending_deletes_across_inventories(inventories):
         for other in inventories:
             if other != inventory and deleted and deleted & _inventory_entry_times(other):
                 raise RuntimeError("다른 재고 사본에 삭제 대상 기록이 남아 있어 동기화를 보류했습니다.")
+
+
+def _resolve_legacy_delete(inventory, key, cloud, web_app_url):
+    # A timestamp alone cannot distinguish the deleted row from its replacement.
+    stamp = key[4:].split("|", 1)[0]
+    def group(rows):
+        return [r for r in rows if _normalized_entry_time(r.get("EntryTime")) == stamp]
+
+    local = group(pd.read_excel(inventory, sheet_name="DailyUsage").to_dict("records"))
+    remote = group(cloud)
+    if any(_client_request_id(r) for r in local + remote) or len(remote) > 1 or len(local) > 1:
+        raise RuntimeError(f"Ambiguous mobile records: {stamp}")
+    if local and _legacy_row_key(local[0]) == key:
+        raise RuntimeError(f"Deleted row still present: {stamp}")
+    if not remote:
+        if local:
+            raise RuntimeError(f"Cannot verify mobile replacement: {stamp}")
+        return
+    if local and _legacy_row_key(remote[0]) == _legacy_row_key(local[0]):
+        return  # Already applied, including retry after a lost response.
+    if _legacy_row_key(remote[0]) != key:
+        raise RuntimeError(f"Mobile record changed: {stamp}")
+    if not local:
+        result = push_delete_to_web_app(stamp, web_app_url=web_app_url)
+    else:
+        survivor = local[0]
+        for field in ("Date", "Site", "User", "검사방법", "검사품명", "업체명", "규격", "장비명"):
+            left, right = ("" if pd.isna(v) else str(v).strip()
+                           for v in (survivor.get(field), remote[0].get(field)))
+            if field == "Date":
+                left, right = left[:10], right[:10]
+            if left != right:
+                raise RuntimeError(f"Different jobs at {stamp}")
+        update = dict(remote[0])
+        for field in ("Usage", "Note", "검사량", "검사비", "환산물량", "재료비", "인건비", "제경비", "기술료", "수량"):
+            if field in survivor and pd.notna(survivor[field]):
+                update[field] = survivor[field]
+        if "PAD(" in str(survivor.get("Note")) and pd.notna(survivor.get("Usage")):
+            update["수량"] = survivor["Usage"]
+        if _legacy_row_key(update) != _legacy_row_key(survivor):
+            raise RuntimeError(f"Different job details at {stamp}")
+        result = push_record_to_web_app(update, action="update", original_entry_time=stamp, web_app_url=web_app_url)
+    if result.get("status") != "success":
+        raise RuntimeError(result.get("message") or "Mobile replacement failed")
+    actual = group(fetch_records_from_web_app(web_app_url)[1])
+    if list(map(_legacy_row_key, actual)) != list(map(_legacy_row_key, local)):
+        raise RuntimeError(f"Mobile replacement not confirmed: {stamp}")
 
 
 def _flush_pending_deletes(inventory, web_app_url):
@@ -944,7 +1139,9 @@ def _flush_pending_deletes(inventory, web_app_url):
         raise ValueError("모바일 응답에 작업 ID 열이 없어 삭제 요청을 보관했습니다.")
     cloud_times = Counter(_deletion_keys(cloud))
     for entry_time in sorted(pending):
-        if entry_time not in local_times and entry_time in cloud_times:
+        if entry_time.startswith("ROW:"):
+            _resolve_legacy_delete(inventory, entry_time, cloud, web_app_url)
+        elif entry_time not in local_times and entry_time in cloud_times:
             if cloud_times[entry_time] != 1:
                 raise RuntimeError(f"같은 입력 시각의 모바일 기록이 여러 건입니다: {entry_time}")
             if entry_time.startswith("ID:"):
@@ -1037,6 +1234,209 @@ def _sync_all_central_sources() -> Dict[str, Any]:
         "last_success_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S") if mobile_synced and not errors else "",
         "message": summary_msg
     }
+
+
+_WORK_LOG_SIZE_LENGTH = {
+    '1100A': 3.511,  '1000A': 3.1919, '900A': 2.8727, '850A': 2.7131,
+    '800A':  2.5535, '750A':  2.3939, '700A': 2.2343, '650A': 2.0747,
+    '600A':  1.9151, '550A':  1.7555, '500A': 1.5959, '450A': 1.4363,
+    '400A':  1.2767, '350A':  1.1172, '300A': 1.0006, '250A': 0.8401,
+    '200A':  0.6795, '150A':  0.519,  '125A': 0.4392, '100A': 0.3591,
+    '80A':   0.2799, '65A':   0.2397, '50A':  0.1901, '40A':  0.1527,
+    '32A':   0.1341, '25A':   0.1068, '20A':  0.0855,
+}
+
+
+def _classify_paut_material_key(pipe_num: int) -> str:
+    if pipe_num >= 300:
+        return "PAUT_300A 이상"
+    if pipe_num == 250:
+        return "PAUT_250A"
+    if pipe_num == 200:
+        return "PAUT_200A"
+    if pipe_num >= 125:
+        return "PAUT_150A-125A"
+    return "PAUT_100A 이하"
+
+
+def build_work_log_sync_records(date_str: str, day_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Convert a PC daily work log day entry into grouped billing/filter records for GAS WorkLogSync."""
+    import re
+    from .services.ndt_calculator import calculate_billing
+
+    ndt_rows = (day_data or {}).get("ndt_results") or []
+    if not ndt_rows:
+        return []
+
+    mat_costs: Dict[str, Any] = {}
+    labor_costs: Dict[str, Any] = {}
+    legacy_cfg = Path(__file__).resolve().parent / "config.json"
+    cfg_file = resolve_runtime_config("config.json", legacy_cfg)
+    if cfg_file.exists():
+        try:
+            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+            mat_costs = cfg.get("MATERIAL_COST") or {}
+            labor_costs = cfg.get("LABOR_COST") or {}
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError) as error:
+            logger.warning("Billing config could not be loaded (%s)", type(error).__name__)
+
+    grouped: Dict[Tuple[str, str, str, str, str, str], Dict[str, Any]] = {}
+    for row in ndt_rows:
+        if not isinstance(row, dict):
+            continue
+        method = str(row.get("검사방법") or "").strip().upper()
+        if method not in ("PAUT", "RT", "MT", "PT", "UT"):
+            continue
+        company = str(row.get("업체") or "").strip() or "한국지역난방공사"
+        section = str(row.get("구간") or "").strip()
+        line_no = str(row.get("라인번호") or "").strip()
+        work_time = "야간" if "야간" in str(row.get("근무구분") or "") else "일반"
+        spec_str = str(row.get("규격") or "").strip()
+
+        pipe_match = re.search(r"(\d+)\s*A", line_no, re.IGNORECASE) or re.search(r"(\d+)\s*A", spec_str, re.IGNORECASE)
+        pipe_num = int(pipe_match.group(1)) if pipe_match else 0
+        pipe_key = f"{pipe_num}A" if pipe_num else ""
+
+        if method == "RT":
+            try:
+                qty = float(str(row.get("RT_OR") or "0").replace(",", "") or 0)
+            except ValueError:
+                qty = 0.0
+            unit = "매"
+            mat_key = 'RT_3 1/3 x 6"' if "6" in spec_str else 'RT_3 1/3 x 12"'
+        else:
+            qty = 0.0
+            work_cat = str(row.get("작업구분") or "").strip()
+            if work_cat == "핫태핑":
+                try:
+                    from .hot_tapping import inspection_length
+                    qty = float(inspection_length(row))
+                except Exception:
+                    qty = 0.0
+            if qty <= 0 and pipe_key in _WORK_LOG_SIZE_LENGTH:
+                qty = _WORK_LOG_SIZE_LENGTH[pipe_key]
+            if qty <= 0:
+                try:
+                    qty = float(str(row.get("검사량") or "0").replace(",", "") or 0)
+                except ValueError:
+                    qty = 0.0
+            unit = "M"
+            if method == "PAUT":
+                mat_key = _classify_paut_material_key(pipe_num or 300)
+            elif method == "MT":
+                mat_key = "MT_MT"
+            elif method == "PT":
+                mat_key = "PT_PT"
+            else:
+                mat_key = f"{method}_{pipe_key or 'STD'}"
+
+        if qty <= 0 and not section and not line_no:
+            continue
+
+        key = (company, section, line_no, method, work_time, mat_key)
+        bucket = grouped.get(key)
+        if bucket is None:
+            loc_parts = ["[열수송관] 중앙지사"]
+            if section:
+                loc_parts.append(section)
+            if line_no:
+                loc_parts.append(line_no)
+            bucket = {
+                "date": date_str,
+                "company": company,
+                "section": section,
+                "line_no": line_no,
+                "ndt_type": method,
+                "work_time": work_time,
+                "material_type": mat_key,
+                "qty": 0.0,
+                "unit": unit,
+                "unit_price": 0,
+                "subtotal": 0,
+                "loc": " / ".join(loc_parts),
+            }
+            grouped[key] = bucket
+        bucket["qty"] += qty
+
+    results: List[Dict[str, Any]] = []
+    for bucket in grouped.values():
+        qty_val = round(bucket["qty"], 4)
+        bucket["qty"] = qty_val
+        if mat_costs and labor_costs and bucket["ndt_type"] in ("PAUT", "RT", "MT", "PT"):
+            try:
+                calc = calculate_billing(
+                    quantity=qty_val,
+                    adjusted_quantity=qty_val,
+                    material_key=bucket["material_type"],
+                    ndt_type=bucket["ndt_type"],
+                    location="열배관",
+                    work_time=bucket["work_time"],
+                    material_costs=mat_costs,
+                    labor_costs=labor_costs,
+                    overhead_rate=1.1,
+                    technical_fee_rate=0.2,
+                )
+                bucket["unit_price"] = int(calc.get("unit_price") or 0)
+                bucket["subtotal"] = int(calc.get("supply_amount") or round(qty_val * bucket["unit_price"]))
+            except Exception:
+                pass
+        results.append(bucket)
+    return results
+
+
+def push_work_log_to_web_app(
+    date_str: str,
+    day_data: Dict[str, Any],
+    web_app_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Push a PC daily work log day (section/line_no/qty/billing) to GAS WorkLogSync."""
+    if is_development():
+        return disabled_sync_result()
+    url = (web_app_url or "").strip()
+    if not url:
+        url = str(load_sync_config().get("web_app_url") or "").strip()
+    if not url:
+        return {"status": "skipped", "message": "Google 웹 앱 URL이 설정되지 않았습니다."}
+
+    records = build_work_log_sync_records(date_str, day_data)
+    payload = json.dumps(
+        {"action": "sync_work_log", "date": date_str, "records": records},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "Central-Office-PC/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=40) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return {"status": "ok", "raw": raw[:200]}
+
+
+def push_work_log_async(date_str: str, day_data: Dict[str, Any]) -> None:
+    """Fire-and-forget background push of PC work log to mobile GAS WorkLogSync."""
+    if is_development():
+        return
+    from threading import Thread
+    from copy import deepcopy
+
+    snapshot = deepcopy(day_data)
+
+    def _worker():
+        try:
+            push_work_log_to_web_app(date_str, snapshot)
+        except Exception as exc:
+            logger.debug("WorkLogSync background push skipped/failed: %s", exc)
+
+    Thread(target=_worker, daemon=True).start()
+
 
 if __name__ == "__main__":
     import sys

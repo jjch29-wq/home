@@ -626,6 +626,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         # 프로필 재고 모드 적용 (shared: 회사 공용 재고 공유 / isolated: 프로필 전용 재고)
         self.db_path = resolve_inventory_path(self.site_profile, self.db_path)
 
+        from site_apps.central.src.views.inventory_backup import startup_restore
+        startup_restore(self.root, self.db_path)
+
         # db_path 확정
         
         self.sites = [] # Initialize site list
@@ -685,6 +688,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.hidden_sites = ["초안", "롯데현장"]  # [NEW] Default hidden sites as requested
         
         self.load_data()
+        if getattr(self, '_inventory_load_failed', False):
+            from site_apps.central.src.views.inventory_backup import startup_restore
+            if startup_restore(self.root, self.db_path, load_failed=True):
+                self.load_data()
         
         # Centralized list of Carestream films for suggestions
         self.carestream_films = [
@@ -1186,14 +1193,25 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         if not hasattr(self, "_inventory_path_status"):
             return
         path = os.path.abspath(self.db_path)
+        problem = ''
         if getattr(self, "_inventory_load_failed", False):
+            problem = '재고 불러오기 실패'
             path += " (불러오기 실패)"
         elif not os.path.isfile(path):
+            problem = '재고 파일 없음'
             path += " (파일 없음)"
         self._inventory_path_status.set(path)
         sync = getattr(self, "_last_sync_success_at", "") or "기록 없음"
         save = getattr(self, "_inventory_save_status", "이번 실행에서 저장 기록 없음")
-        self._operating_data_status.set(f"마지막 동기화 성공  {sync}    |    재고 저장  {save}")
+        backup = '    |    최신 백업 실패 · 자료 백업에서 재시도' if getattr(self, '_inventory_backup_failed', False) else ''
+        self._operating_data_status.set(f"마지막 동기화 성공  {sync}    |    재고 저장  {save}{backup}")
+        if hasattr(self, '_inventory_indicator'):
+            if not problem and save.startswith('실패'):
+                problem = '재고 저장 실패'
+            self._inventory_indicator.configure(
+                text=problem or '재고 경로',
+                foreground='#972433' if problem else '#18568B',
+            )
             
     def get_base_salaries(self, *args, **kwargs):
         from site_apps.central.src.models.worker_model import get_base_salaries_impl
@@ -1261,8 +1279,21 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self._operating_data_status = tk.StringVar(master=status)
         path_row = ttk.Frame(status)
         path_row.pack(fill='x')
-        ttk.Label(path_row, text="재고 경로").pack(side='left', padx=(0, 8))
+        self._inventory_indicator = ttk.Label(path_row, text="재고 경로", font=('Malgun Gothic', 10, 'bold'))
+        self._inventory_indicator.pack(side='left', padx=(0, 8))
         ttk.Entry(path_row, textvariable=self._inventory_path_status, state='readonly').pack(side='left', fill='x', expand=True)
+        if self.site_profile.is_central:
+            from site_apps.central.src.views.work_overview import open_overview
+            ttk.Button(
+                path_row,
+                text="업무 현황 · 월 마감",
+                style="Primary.TButton",
+                command=lambda: open_overview(self),
+            ).pack(side='right', padx=(8, 0))
+        from site_apps.central.src.views.desktop_theme import add_navigation
+        from site_apps.central.src.views.inventory_backup import add_backup_menu
+        add_navigation(path_row, self)
+        add_backup_menu(path_row, self)
         ttk.Label(
             path_row,
             text=self.site_profile.status_badge(),
@@ -1322,6 +1353,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             self.tab_ndt_billing = ttk.Frame(self.notebook)
             self.notebook.add(self.tab_ndt_billing, text='기성 정산 (NDT)')
             self._load_tab_on_first_map(self.tab_ndt_billing, self.setup_ndt_billing_tab, show_loading=True)
+
+        # Tab 8.5: Central Daily PnL Dashboard (중앙지사 전용 손익 대시보드)
+        if self.site_profile.is_central:
+            pnl_page = ttk.Frame(self.notebook)
+            self.notebook.add(pnl_page, text='손익 대시보드')
+            self._load_tab_on_first_map(
+                pnl_page,
+                lambda page=pnl_page: self._initialize_pnl_dashboard_tab(page),
+                show_loading=True,
+            )
 
         # Tab 9: Project Execution Budget (공사실행예산서)
         if self.site_profile.is_tab_enabled('budget'):
@@ -2325,6 +2366,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         from site_apps.central.src.views.budget_view import export_budget_sales_status_impl
         return export_budget_sales_status_impl(self, *args, **kwargs)
 
+    def _initialize_pnl_dashboard_tab(self, parent):
+        from site_apps.central.src.views.pnl_dashboard_tab import PnLDashboardTab
+        self.tab_pnl_dashboard = PnLDashboardTab(parent, main_app=self)
+        self.tab_pnl_dashboard.pack(fill='both', expand=True)
+
     def setup_ndt_billing_tab(self):
         from site_apps.central.src.power_billing_view import PowerBillingView, design_path
 
@@ -2342,6 +2388,13 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         # Embed the NDT Calculator as a frame inside this tab
         self.ndt_calculator = NDTCalculatorTab(self.tab_ndt_billing, main_app=self)
         self.ndt_calculator.pack(fill='both', expand=True)
+        from site_apps.central.src.views.claim_balance import open_balance
+        ttk.Button(
+            ctrl_frame,
+            text='회차 비교 · 미청구 물량',
+            style='Primary.TButton',
+            command=lambda: open_balance(self.ndt_calculator),
+        ).pack(side='right', padx=6)
 
     def open_detached_ndt_billing_view(self):
         """기성 정산(NDT) 탭을 별도의 팝업창으로 엽니다."""
@@ -2360,7 +2413,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         
         self.detached_windows['ndt_billing'] = {'window': popup}
         
+        popup_bar = ttk.Frame(popup)
+        popup_bar.pack(fill='x', padx=8, pady=(6, 0))
         popup_calc = NDTCalculatorTab(popup, main_app=self)
+        from site_apps.central.src.views.claim_balance import open_balance
+        ttk.Button(
+            popup_bar,
+            text='회차 비교 · 미청구 물량',
+            style='Primary.TButton',
+            command=lambda: open_balance(popup_calc),
+        ).pack(side='right')
         popup_calc.pack(fill='both', expand=True, padx=5, pady=5)
 
     def setup_budget_tab(self):
@@ -4219,6 +4281,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             for combo in filter_combos:
                 if combo is not None and hasattr(combo, 'set'):
                     combo.set('전체')
+            if hasattr(self, 'daily_search'):
+                self.daily_search.delete(0, tk.END)
             
             # 3. Refresh View
             self.update_daily_usage_view()

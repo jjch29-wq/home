@@ -1,4 +1,6 @@
 import openpyxl
+from zipfile import BadZipFile
+from site_apps.central.src.services.monthly_template import validate_layout
 from openpyxl.styles import Alignment, Border, Side, Font, PatternFill
 from openpyxl.cell.cell import Cell, MergedCell
 import os
@@ -14,51 +16,44 @@ from collections import defaultdict
 import re
 from time import perf_counter
 
+from site_apps.central.src.reference_data import (
+    DEFAULT_SUPERSEDED_WELDER_IDS,
+    DEFAULT_WELDER_NAMES,
+    load_reference_data,
+    reference_data_path,
+)
 from site_apps.central.src.services.monthly_report_pagination_mixin import MonthlyReportPaginationMixin
 from site_apps.central.src.services.monthly_report_sections_mixin import MonthlyReportSectionsMixin
 
+def _natural_key(value):
+    return tuple(int(part) if i % 2 else part
+                 for i, part in enumerate(re.split(r'(\d+)', value.casefold())))
+
+
+class ReportCancelled(Exception):
+    """The operator chose to review the work log before creating a file."""
+
+
 class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMixin):
+    @staticmethod
+    def _ndt_order(group, joint=None):
+        company, section, line, _, _, shift = group
+        section = re.sub(r'^sec(?:tion)?\.?\s*(?=\d)', '', section, flags=re.I)
+        base = (company, not section, _natural_key(section), _natural_key(line))
+        shift_order = {'주간': 0, '야간': 1}.get(shift, 2)
+        if joint is None:
+            return (*base, shift_order)
+        series = {'S': 0, 'R': 1}.get(joint[:1].upper(), 2)
+        return (*base, series, _natural_key(joint), shift_order)
+
     # Worksheet row-height points, including the common document header.
-    # The cumulative continuation pages need headroom for Excel's print fit.
-    NDT_PAGE_HEIGHT = 990.0
-    CUMULATIVE_NDT_PAGE_HEIGHT = 940.0
-    WELDER_NAMES = {
-        'W-2024-A-03': '김진철',
-        'W-2026-A-03': '김충환',
-        'W-2024-A-33': '김태웅',
-        'W-2023-A-27': '박은식',
-        'W-2024-A-31': '배준형',
-        'W-2026-A-04': '서병오',
-        'W-2026-A-05': '선성문',
-        'W-2024-A-46': '신상원',
-        'W-2026-A-06': '이신희',
-        'W-2023-A-25': '이종군',
-        'W-2024-A-32': '이진우',
-        'W-2024-A-28': '임황제',
-        'W-2023-A-28': '하선종',
-        'W-2024-A-01': '허동욱',
-        'W-2026-A-07': '황규창',
-        'W-2026-A-08': '황성철',
-        'W-2024-A-47': '황수인',
-        'W-2024-A-30': '임범철',
-        'W-2024-A-07': '강성엽',
-        'W-2024-A-10': '박상길',
-        'W-2024-A-44': '정경훈',
-        'W-2023-A-34': '강대용',
-        'W-2024-A-29': '이정철',
-        'W-2024-A-17': '이두월',
-        'W-2024-A-15': '이정규',
-        'W-2024-A-12': '송명섭',
-        'W-2024-A-09': '김영기',
-        'W-2024-A-08': '김병규',
-        'W-2024-A-05': '이일재',
-        'W-2026-A-10': '임범준',
-        'W-2024-A-04': '주정용',
-        'W-2026-A-02': '이봉준',
-        'W-2026-A-09': '김종필',
-        'W-2024-A-22': '김영준',
-        'W-2024-A-36': '노정래',
-    }
+    # Excel fit-to-width split the November V70 sheet after 958.25 pt.
+    # Leave a body row of clearance for both monthly and cumulative output.
+    NDT_PAGE_HEIGHT = 940.0
+    WELDER_NAMES = dict(DEFAULT_WELDER_NAMES)
+    # 갱신 재발급으로 만료된 구 용접사 번호: 과거 이력/보고서 성명 조회용으로 WELDER_NAMES에는 유지하되
+    # 신규 작업일보 드롭다운 선택 목록에서는 제외한다.
+    SUPERSEDED_WELDER_IDS = DEFAULT_SUPERSEDED_WELDER_IDS
 
     def __init__(self, template_path):
         self.template_path = template_path
@@ -82,9 +77,49 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         thin = Side(style='thin')
         self.border_thin = Border(left=thin, right=thin, top=thin, bottom=thin)
 
+    @staticmethod
+    def _is_paut_retest(row):
+        """Use the recorded inspection type, then legacy shift and joint suffix."""
+        from site_apps.central.src.rt_quantities import retest_parent
+        kind = str(row.get('검사구분') or '').strip().upper()
+        if kind in ('ORI', '본검사'):
+            return False
+        if kind in ('REP', '재검사', '재검'):
+            return True
+        shift = str(row.get('근무구분') or '').strip()
+        return (shift == '재검' or
+                (not shift and str(row.get('규격') or '').strip().endswith('재검')) or
+                bool(retest_parent(row.get('Joint No.'))))
+
+    def _monthly_quantities(self, history, valid_dates, target_ym):
+        """1.1 always uses the selected month, even for cumulative detail reports."""
+        summary = {}
+        seen_this_month = set()
+        for date in valid_dates:
+            current = date[:7] == target_ym
+            for key, values in history[date].get('qty_data', {}).items():
+                if key not in summary:
+                    summary[key] = {'전월누계': '0', '금월작업': 0.0}
+                item = summary[key]
+                if current:
+                    if key not in seen_this_month:
+                        opening = values.get('전일누계')
+                        if opening not in (None, '', '-'):
+                            item['전월누계'] = opening
+                        seen_this_month.add(key)
+                    item['금월작업'] += self._safe_float(values.get('금일작업'))
+                elif values.get('총누계') not in (None, ''):
+                    item['전월누계'] = values['총누계']
+                item['예상량'] = values.get('예상량') or item.get('예상량', '')
+                item['총누계'] = values.get('총누계', item.get('총누계', '0'))
+                item['공정률'] = values.get('공정률', '')
+                item['불량'] = self._safe_float(values.get('불량'))
+                item['불량률'] = values.get('불량률', '')
+        return summary
+
     def generate_report(self, history_path, target_ym, output_path, doc_num="01",
                         create_date=None, owner_report_path=None,
-                        report_scope="month", progress=None):
+                        report_scope="month", progress=None, confirm_checks=None, cross_checks=None):
 
         started = perf_counter()
         last_stage = started
@@ -97,6 +132,16 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             last_stage = now
 
         self._history_path = history_path
+        ref_file = reference_data_path(history_path)
+        self._has_custom_reference_data = ref_file.exists()
+        ref_data = load_reference_data(history_path=history_path)
+        self.contract_info = dict(ref_data["contract_info"])
+        self.welder_names = dict(ref_data["welders"])
+        self.expected_quantities = dict(ref_data["expected_quantities"])
+        if self._has_custom_reference_data and (
+            not doc_num or doc_num == "월간용역진도보고서 01호"
+        ):
+            doc_num = self.contract_info.get("doc_num") or doc_num
 
         if create_date is None:
             from datetime import datetime
@@ -118,8 +163,11 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
 
         if progress is not None:
             progress("작업일보 집계 중…")
-        with open(history_path, 'r', encoding='utf-8') as f:
-            history_data = json.load(f)
+        with open(history_path, 'rb') as f:
+            history_source = f.read()
+        history_data = json.loads(history_source)
+        if not isinstance(history_data, dict) or any(not isinstance(v, dict) for v in history_data.values()):
+            raise ValueError('작업일보 이력 형식을 확인하세요.')
 
         # 1. 데이터 필터링 및 집계
         # 월간: 선택한 월의 자료만 포함한다. 전체 누적: 최초 기록부터
@@ -142,7 +190,6 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             return None
 
         # 집계 구조 (1.2 요약용: 업체+구간+라인+관경+규격별 그룹)
-        qty_summary = {}
         ndt_groups = {
             'PAUT': defaultdict(lambda: {'count': 0, 'qty': 0.0}),
             'MT': defaultdict(lambda: {'count': 0, 'qty': 0.0}),
@@ -174,24 +221,27 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             spec = re.sub(r'\s*[Xx×]\s*', ' X ', spec)
             return spec, shift
 
-        # 물량표(qty) 처리를 위해 시작일의 전일누계와 전체 금일작업 합산을 구함
-        from site_apps.central.src.rt_quantities import corrected_rt_history
-        history_data = corrected_rt_history(history_data)
-        first_day_data = history_data[target_dates[0]]
-        last_day_data = history_data[target_dates[-1]]
+        from site_apps.central.src.rt_quantities import corrected_rt_history, retest_parent
+        saved_history = {day: history_data[day] for day in valid_dates}
+        history_data = corrected_rt_history(saved_history)
+        qty_summary = self._monthly_quantities(history_data, valid_dates, target_ym)
+        if confirm_checks is not None:
+            from site_apps.central.src.services.report_checks import report_findings
+            if progress:
+                progress('검사 실적과 이월 수량 확인 중…')
+            issues, _overruns = report_findings(
+                history_data, valid_dates, target_ym, report_scope,
+                qty_summary, self.expected_quantities if self._has_custom_reference_data else {},
+                self._is_paut_retest, saved_history,
+            )
+            if cross_checks:
+                if progress:
+                    progress('추가 보고서 항목 확인 중…')
+                issues.extend(cross_checks(saved_history, target_ym, report_scope))
+            if issues and not confirm_checks(issues, target_dates[-1]):
+                raise ReportCancelled('생성을 취소했습니다. 기존 보고서는 유지됩니다.')
 
-        for key, val in first_day_data.get('qty_data', {}).items():
-            qty_summary[key] = {
-                '예상량': val.get('예상량', ''),
-                '전월누계': val.get('전일누계', '0'), # 월간 보고서이므로 첫날의 전일누계가 전월누계
-                '금월작업': 0.0,
-                '총누계': val.get('총누계', '0'),
-                '공정률': val.get('공정률', ''),
-                '불량': 0,
-                '불량률': ''
-            }
-
-        # 날짜별 금일작업 누적
+        # 상세 내역과 사진은 선택한 보고서 범위를 유지한다.
         for d in target_dates:
             day_data = history_data[d]
             # 월간 보고서는 해당 월 사진만 사용한다. 전체누적 보고서는
@@ -235,22 +285,13 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                             if matched_line:
                                 photo['location'] = matched_line
                     process_photos.append(photo)
-            for key, val in day_data.get('qty_data', {}).items():
-                if key not in qty_summary:
-                    qty_summary[key] = {'예상량': val.get('예상량', ''), '전월누계': '0', '금월작업': 0.0, '총누계': '0', '공정률': '', '불량': 0, '불량률': ''}
-
-                try:
-                    today_work = float(str(val.get('금일작업', '0')).replace(',', '') or 0)
-                    qty_summary[key]['금월작업'] += today_work
-                except ValueError:
-                    pass
-
             # NDT 결과 집계
             for row in day_data.get('ndt_results', []):
                 method = str(row.get('검사방법', '')).strip().upper()
                 if not method or method not in ndt_groups:
                     continue
 
+                paut_retest = False
                 if method == 'RT':
                     welder = str(row.get('용접사', '') or '').strip()
                     if welder:
@@ -258,7 +299,6 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                             rt_defects_by_welder[welder][defect_code] += 1
                         joint_no = str(row.get('Joint No.', '') or '').strip().upper()
                         film_count = self._rt_film_count(row)
-                        from site_apps.central.src.rt_quantities import retest_parent
                         if retest_parent(joint_no):
                             rt_retests_by_welder[welder] += film_count
                         elif joint_no:
@@ -266,9 +306,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 elif method == 'PAUT':
                     welder = str(row.get('용접사', '') or '').strip()
                     joint_no = str(row.get('Joint No.', '') or '').strip().upper()
+                    paut_retest = self._is_paut_retest(row)
                     inspection_length = self._safe_float(row.get('PAUT'))
                     if welder and inspection_length > 0:
-                        if joint_no.endswith('R1'):
+                        if paut_retest:
                             paut_retest_lengths_by_welder[welder] += inspection_length
                         elif joint_no:
                             paut_original_lengths_by_welder[welder] += inspection_length
@@ -291,21 +332,13 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                     qty_val, _ = rt_counts(row)
 
                 group_key = (company, section, line_no, size, spec, work_shift)
-                ndt_groups[method][group_key]['count'] += 1
-                if method == 'RT':
-                    from site_apps.central.src.rt_quantities import retest_parent
-                    group = ndt_groups[method][group_key]
-                    joint_str = str(row.get('Joint No.', '') or '').strip().upper()
-                    if retest_parent(joint_str):
-                        d_ori, d_re = 0, qty_val
-                        group['re'] = group.get('re', 0) + qty_val
-                    else:
-                        d_ori, d_re = qty_val, 0
-                        ndt_groups[method][group_key]['qty'] += qty_val
-                else:
-                    ndt_groups[method][group_key]['qty'] += qty_val
-                    d_ori = qty_val
-                    d_re  = 0.0
+                group = ndt_groups[method][group_key]
+                group['count'] += 1
+                reinspection = ((method == 'PAUT' and paut_retest) or
+                                (method == 'RT' and retest_parent(row.get('Joint No.'))))
+                d_ori, d_re = (0.0, qty_val) if reinspection else (qty_val, 0.0)
+                group['qty'] += d_ori
+                group['re'] = group.get('re', 0.0) + d_re
 
                 # 2.x 세부현황용: 개별 레코드 저장 (날짜 포함)
                 if (d_ori + d_re) > 0:
@@ -315,25 +348,15 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                         'ori': d_ori, 're': d_re, 'qty': qty_val
                     })
 
-        # 마지막 날의 총누계, 공정률, 누적 불량 및 불량률을 최종 반영
-        for key, val in last_day_data.get('qty_data', {}).items():
-            if key in qty_summary:
-                qty_summary[key]['총누계'] = val.get('총누계', '0')
-                qty_summary[key]['공정률'] = val.get('공정률', '')
-                try:
-                    qty_summary[key]['불량'] = float(
-                        str(val.get('불량', '0')).replace(',', '') or 0
-                    )
-                except ValueError:
-                    qty_summary[key]['불량'] = 0
-                if val.get('불량률'):
-                    qty_summary[key]['불량률'] = val.get('불량률', '')
-
         # 2. 엑셀 쓰기 준비
         if progress is not None:
             progress("엑셀 작성 중…")
         record_stage("이력 읽기 및 집계")
-        wb = openpyxl.load_workbook(self.template_path)
+        try:
+            wb = openpyxl.load_workbook(self.template_path)
+        except (BadZipFile, openpyxl.utils.exceptions.InvalidFileException, KeyError) as exc:
+            raise ValueError('양식을 열 수 없습니다. 암호가 없는 정상적인 .xlsx 파일을 선택해 주세요.') from exc
+        validate_layout(wb.active, self.table_markers)
         record_stage("양식 열기")
 
         # 엑셀 열 때 '명명된 범위' 복구 창이 뜨는 것을 방지하기 위해 불필요한 이름 정의 삭제
@@ -414,7 +437,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 data_items = [
                     (rec['key'], {'count': 1, 'joint_no': rec['joint_no'],
                                   'qty': rec['qty'], 'ori': rec['ori'], 're': rec['re']})
-                    for rec in ndt_details[method]
+                    for rec in sorted(
+                        ndt_details[method],
+                        key=lambda rec: self._ndt_order(rec['key'], rec['joint_no']),
+                    )
                 ]
             else:
                 data_items = []
@@ -423,8 +449,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 sub_qty = 0.0
                 sub_re = 0.0
 
-                # 업체명 기준으로 1차 정렬
-                sorted_groups = sorted(ndt_groups[method].items(), key=lambda x: str(x[0][0]))
+                sorted_groups = sorted(
+                    ndt_groups[method].items(),
+                    key=lambda x: self._ndt_order(x[0]),
+                )
 
                 for k, v in sorted_groups:
                     comp = k[0]
@@ -463,10 +491,9 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 from openpyxl.utils import get_column_letter
                 coord = f"{get_column_letter(sc)}{sr}:{get_column_letter(ec)}{er}"
                 overlaps = []
-                for m in list(ws.merged_cells.ranges):
-                    # Check for overlap
-                    if m.bounds[0] <= ec and m.bounds[2] >= sc and m.bounds[1] <= er and m.bounds[3] >= sr:
-                        if str(m) == coord:
+                for m in ws.merged_cells.ranges:
+                    if m.min_row <= er and m.max_row >= sr and m.min_col <= ec and m.max_col >= sc:
+                        if m.bounds == (sc, sr, ec, er):
                             return # Already perfectly merged
                         overlaps.append(m)
 
@@ -545,6 +572,8 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 tot_v = ori_v + re_v
 
                 def _fmt(v):
+                    if method in ('PAUT', 'MT', 'PT'):
+                        return f"{v:.4f}"
                     return f"{v:.4f}" if v % 1 != 0 else str(int(v))
 
                 _write_safe(current_row, 17, _fmt(ori_v) if ori_v > 0 else '')
@@ -716,44 +745,35 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
             if total_qty > 0:
                 from openpyxl.styles import Alignment as _Align
                 shrink_align = _Align(horizontal='center', vertical='center', shrink_to_fit=True)
+
+                def _fmt_total(v):
+                    if method in ('PAUT', 'MT', 'PT'):
+                        return f"{v:.4f}"
+                    return f"{v:.4f}" if v % 1 != 0 else str(int(v))
+
                 if method == 'PAUT':
                     safe_merge(total_row, 20, total_row, 21)
-                    _write_safe(total_row, 17, f"{total_ori:.4f}" if total_ori % 1 != 0 else str(int(total_ori)))
+                    _write_safe(total_row, 17, _fmt_total(total_ori))
                     ws.cell(row=total_row, column=17).alignment = shrink_align
                     if total_re > 0:
-                        _write_safe(total_row, 18, f"{total_re:.4f}" if total_re % 1 != 0 else str(int(total_re)))
+                        _write_safe(total_row, 18, _fmt_total(total_re))
                         ws.cell(row=total_row, column=18).alignment = shrink_align
-                    _write_safe(total_row, 20, f"{total_qty:.4f}" if total_qty % 1 != 0 else str(int(total_qty)))
+                    _write_safe(total_row, 20, _fmt_total(total_qty))
                     ws.cell(row=total_row, column=20).alignment = shrink_align
                 else:
-                    _write_safe(total_row, 17, f"{total_ori:.4f}" if total_ori % 1 != 0 else str(int(total_ori)))
+                    _write_safe(total_row, 17, _fmt_total(total_ori))
                     ws.cell(row=total_row, column=17).alignment = shrink_align
                     safe_merge(total_row, 18, total_row, 19)
                     if total_re > 0:
-                        _write_safe(
-                            total_row,
-                            18,
-                            f"{total_re:.4f}"
-                            if total_re % 1 != 0 else str(int(total_re)),
-                        )
+                        _write_safe(total_row, 18, _fmt_total(total_re))
                         ws.cell(row=total_row, column=18).alignment = shrink_align
                     safe_merge(total_row, 20, total_row, 21)
-                    _write_safe(
-                        total_row,
-                        20,
-                        f"{total_qty:.4f}"
-                        if total_qty % 1 != 0 else str(int(total_qty)),
-                    )
+                    _write_safe(total_row, 20, _fmt_total(total_qty))
                     ws.cell(row=total_row, column=20).alignment = shrink_align
                     if is_detail:
                         safe_merge(total_row, 18, total_row, 19)
                         if total_re > 0:
-                            _write_safe(
-                                total_row,
-                                18,
-                                f"{total_re:.4f}"
-                                if total_re % 1 != 0 else str(int(total_re)),
-                            )
+                            _write_safe(total_row, 18, _fmt_total(total_re))
                             ws.cell(row=total_row, column=18).alignment = shrink_align
 
             # When either a 1.2 summary table or a 2.x detail table overflows,
@@ -943,18 +963,19 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         ws.cell(row=qty_header_row, column=9).value = '\uc804\uc6d4 \ub204\uacc4'
         ws.cell(row=qty_header_row, column=11).value = '\uae08\uc6d4 \uc791\uc5c5'
         qty_start_row = self.table_markers['qty'] + 1
+        exp_map = getattr(self, 'expected_quantities', {})
         paut_spec_rows = [
-            ('PAUT_300A이상', '300A이상', '129'),
-            ('PAUT_300A이상-야간', '300A이상-야간', '624'),
-            ('PAUT_250A', '250A', '4'),
-            ('PAUT_250A-야간', '250A-야간', '1'),
-            ('PAUT_200A', '200A', '4'),
-            ('PAUT_200A-야간', '200A-야간', '2'),
-            ('PAUT_150A~125A', '150A~125A', '1'),
-            ('PAUT_150A~125A-야간', '150A~125A-야간', '1'),
-            ('PAUT_100A이하', '100A이하', '1'),
-            ('PAUT_100A이하-야간', '100A이하-야간', '1'),
-            ('PAUT_소계', '소계', '768'),
+            ('PAUT_300A이상', '300A이상', exp_map.get('PAUT_300A이상', '129')),
+            ('PAUT_300A이상-야간', '300A이상-야간', exp_map.get('PAUT_300A이상-야간', '624')),
+            ('PAUT_250A', '250A', exp_map.get('PAUT_250A', '4')),
+            ('PAUT_250A-야간', '250A-야간', exp_map.get('PAUT_250A-야간', '1')),
+            ('PAUT_200A', '200A', exp_map.get('PAUT_200A', '4')),
+            ('PAUT_200A-야간', '200A-야간', exp_map.get('PAUT_200A-야간', '2')),
+            ('PAUT_150A~125A', '150A~125A', exp_map.get('PAUT_150A~125A', '1')),
+            ('PAUT_150A~125A-야간', '150A~125A-야간', exp_map.get('PAUT_150A~125A-야간', '1')),
+            ('PAUT_100A이하', '100A이하', exp_map.get('PAUT_100A이하', '1')),
+            ('PAUT_100A이하-야간', '100A이하-야간', exp_map.get('PAUT_100A이하-야간', '1')),
+            ('PAUT_소계', '소계', exp_map.get('PAUT_소계', '768')),
         ]
         import copy as _copy
         rt_start_offset = next(
@@ -1025,6 +1046,12 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         for r_idx in range(qty_start_row, qty_start_row + len(qty_mapping)):
             ws.row_dimensions[r_idx].height = 12.4
 
+        # 외부 기준자료(central_reference_data.json)가 저장되어 있으면 예상량을 우선 반영한다.
+        if getattr(self, '_has_custom_reference_data', False):
+            for exp_key, exp_val in getattr(self, 'expected_quantities', {}).items():
+                if exp_key in qty_summary and exp_val:
+                    qty_summary[exp_key]['예상량'] = exp_val
+
         # [FIX] Dynamically recalculate subtotals (소계) to ensure accuracy even if daily JSON records are missing subtotal values
         paut_keys = ['PAUT_300A이상', 'PAUT_300A이상-야간', 'PAUT_250A', 'PAUT_250A-야간', 'PAUT_200A', 'PAUT_200A-야간', 'PAUT_150A~125A', 'PAUT_150A~125A-야간', 'PAUT_100A이하', 'PAUT_100A이하-야간', 'PAUT_불가']
         rt_keys = ['RT_150A~100A', 'RT_150A~100A-야간', 'RT_80A이하', 'RT_80A이하-야간', 'RT_불가']
@@ -1045,11 +1072,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                         qty_summary[sub_key]['금월작업'] += float(qty_summary[k].get('금월작업', 0))
                         total_expected += float(str(qty_summary[k].get('예상량', '0')).replace(',', '') or 0)
 
-                        # 전월은 '전월' 대신 '전일누계'에서 올 수 있음.
-                        prev_val = qty_summary[k].get('전월', '0')
-                        if prev_val == '0' and '전일누계' in qty_summary[k]:
-                            prev_val = qty_summary[k]['전일누계']
-                        total_prev += float(str(prev_val).replace(',', '') or 0)
+                        total_prev += self._safe_float(qty_summary[k].get('전월누계'))
 
                         total_accum += float(str(qty_summary[k].get('총누계', '0')).replace(',', '') or 0)
                         total_defect += float(str(qty_summary[k].get('불량', '0')).replace(',', '') or 0)
@@ -1074,6 +1097,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
 
 
         for key, r_idx in qty_mapping.items():
+            ws.cell(r_idx, 7).number_format = '0'
             if key in qty_summary:
                 data = qty_summary[key]
                 # 컬럼: 2:방법, 4:규격, 7:예상량, 9:전월누계, 11:금월작업, 13:총누계, 15:공정률, 17:불량, 19:불량률
@@ -1084,6 +1108,10 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 ws.cell(row=r_idx, column=15).value = data['공정률']
                 ws.cell(row=r_idx, column=17).value = self._format_num(data['불량'])
                 ws.cell(row=r_idx, column=19).value = data['불량률']
+                # Lengths are metres, RT quantities are film counts. Keep numeric cells.
+                quantity_format = '0' if key.startswith('RT_') else '0.0000'
+                for col in (9, 11, 13, 17):
+                    ws.cell(r_idx, col).number_format = quantity_format
 
         # 사용자 요청: 관경/규격 축소, 단위/비고 확장
         ws.column_dimensions['C'].width = 4.0   # 순번
@@ -1121,6 +1149,12 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         def apply_outer_borders(start_r, end_r):
             # Preserve all internal thin lines and replace only the four
             # perimeter edges with one consistent medium outline.
+            right_anchors = {}
+            for merged in ws.merged_cells.ranges:
+                if merged.min_col <= 23 <= merged.max_col:
+                    for mr in range(max(start_r, merged.min_row), min(end_r, merged.max_row) + 1):
+                        right_anchors[mr] = (merged.min_row, merged.min_col)
+
             for r in range(start_r, end_r + 1):
                 lc = ws.cell(row=r, column=2)
                 left_border = copy.copy(lc.border)
@@ -1131,6 +1165,16 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                 right_border = copy.copy(rc.border)
                 right_border.right = copy.copy(medium)
                 rc.border = right_border
+                # Remarks columns are merged horizontally (U:W in 1.1 summary,
+                # V:W in 1.2+ detail tables).  Excel and _repair_merged_right_borders
+                # persist the perimeter from the merged range's actual anchor cell,
+                # so styling W alone (or a hardcoded column) reverts to thin.
+                if type(rc).__name__ == 'MergedCell':
+                    anchor_row, anchor_col = right_anchors.get(r, (r, 22))
+                    anchor = ws.cell(row=anchor_row, column=anchor_col)
+                    anchor_border = copy.copy(anchor.border)
+                    anchor_border.right = copy.copy(medium)
+                    anchor.border = anchor_border
 
             for c in range(2, 24):
                 tc = ws.cell(row=start_r, column=c)
@@ -1163,24 +1207,38 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
                     if 'TOTAL' in val or '계' == val or e_row > s_row + 200:
                         break
                     e_row += 1
-                apply_outer_borders(s_row, e_row - 1)
+                # TOTAL belongs to the same table perimeter.  Ending the
+                # outline one row early creates a doubled heavy separator
+                # against TOTAL's own top border in Excel and PDF output.
+                apply_outer_borders(s_row, e_row)
 
         # 문자열 치환 (문서번호, 연월, 날짜, 지사명 등)
         y, m = target_ym.split('-')
         import datetime
+        contract_info = getattr(self, 'contract_info', {})
+        contract_name_cfg = contract_info.get(
+            'contract_name', '2026년 중앙지사 열수송관 비파괴검사용역 단가계약'
+        )
+        branch_name_cfg = contract_info.get('branch_name', '중앙지사')
+        branch_spaced_cfg = ' '.join(branch_name_cfg)
         replacements = {
             '[[보고서_연월]]': f"{y}년 {int(m)}월",
             '[[보고서_월]]': f"{int(m)}월",
             '[[문서번호]]': doc_num,
             '[[작성일자]]': create_date,
-            '[[계약명]]': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '[[지사명]]': "중앙지사",
-            '2025년 동탄지사 열수송관 비파괴검사용역 단가계약': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '2025년 동탄지사 열배관  비파괴검사용역 단가계약': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '2025년 동탄지사 열배관 비파괴검사용역 단가계약': "2026년 중앙지사 열수송관 비파괴검사용역 단가계약",
-            '동 탄 지 사': "중 앙 지 사",
-            '분 당 사 업 소': "중 앙 지 사"
+            '[[계약명]]': contract_name_cfg,
+            '[[지사명]]': branch_name_cfg,
+            '2025년 동탄지사 열수송관 비파괴검사용역 단가계약': contract_name_cfg,
+            '2025년 동탄지사 열배관  비파괴검사용역 단가계약': contract_name_cfg,
+            '2025년 동탄지사 열배관 비파괴검사용역 단가계약': contract_name_cfg,
+            '동 탄 지 사': branch_spaced_cfg,
+            '분 당 사 업 소': branch_spaced_cfg,
         }
+        if contract_name_cfg != '2026년 중앙지사 열수송관 비파괴검사용역 단가계약':
+            replacements['2026년 중앙지사 열수송관 비파괴검사용역 단가계약'] = contract_name_cfg
+        if branch_name_cfg != '중앙지사':
+            replacements['중 앙 지 사'] = branch_spaced_cfg
+            replacements['중앙지사'] = branch_name_cfg
         for sheet in wb.worksheets:
             # Walk populated cells in row order without materializing blank cells.
             text_cells = sorted(
@@ -1272,6 +1330,8 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._fill_repeated_header_document_numbers(ws, doc_num)
         self._fix_ndt_section_labels(ws)
         self._ensure_cover_cell_elements(ws, create_date)
+        if progress:
+            progress("표와 페이지 여백 정리 중…")
         self._move_mt_criteria_to_page6(ws)
         self._merge_pages7_and8(ws)
         # Each continuation already has a height-based boundary. Adding blank
@@ -1281,6 +1341,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._compact_ndt_method_spacers(ws)
         self._ensure_pt_continuation_header(ws)
         self._compact_weld_defect_trailing_spacers(ws)
+        self._balance_weld_defect_page_spacing(ws)
         self._collapse_blank_rows_before_report_headers(ws)
         self._normalize_repeated_report_header_text(ws, doc_num)
         self._fit_long_section_headers(ws)
@@ -1325,13 +1386,21 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._trim_trailing_blank_print_pages(ws)
         self._complete_ndt_quantity_totals(ws)
         self._annotate_ndt_overruns(ws)
-        self._layout_ndt_pages(ws, capacity_points=self.CUMULATIVE_NDT_PAGE_HEIGHT)
+        if progress:
+            progress("비파괴검사 내역 페이지 나누는 중…")
+        ndt_capacity = self._ndt_page_capacity(ws)
+        self._layout_ndt_pages(ws, capacity_points=ndt_capacity)
+        self._align_ndt_subsection_captions(ws)
         # Build photo pages only after every dynamic 3.0 row operation. Images
         # are drawing anchors rather than cells; creating them earlier makes
         # later row deletion/insertion detach them from their page headers.
         record_stage("표 작성 및 페이지 구성")
+        if progress:
+            progress("공정사진 배치 중…")
         self._populate_process_photo_pages(ws, process_photos, doc_num=doc_num)
         record_stage("공정사진 페이지 작성")
+        if progress:
+            progress("인쇄 영역과 페이지 번호 정리 중…")
         self._renumber_ndt_status_pages(ws)
         self._normalize_ndt_header_logos(ws)
         self._normalize_all_report_header_logos(
@@ -1340,10 +1409,17 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._normalize_report_header_top_borders(ws)
         self._fill_repeated_header_document_numbers(ws, doc_num)
 
+        self._lower_photo_page_titles(ws, extra_height=18.0)
         self._fit_photo_page_trailing_rows(ws)
         self._trim_print_area_after_last_process_photo(ws)
         self._space_photo_page_caption(ws)
         self._insert_other_report_top_spacers(ws)
+        # Repeat the template's border propagation once, after the final
+        # row move. Doing it on every insertion also restyled every old page.
+        merges = [str(area) for area in ws.merged_cells.ranges]
+        ws.merged_cells.ranges = []
+        for coord in merges:
+            ws.merge_cells(coord)
         self._place_general_equipment_table_image(ws)
         self._bridge_blank_detail_row_borders(ws)
         self._collapse_blank_detail_row_gaps(ws)
@@ -1353,10 +1429,18 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._center_enlarge_report_logos(ws)
         self._ensure_valid_print_area(ws)
         self._fit_blank_photo_page_overflow(ws)
+        self._fit_photo_page_gaps(ws)
+        self._balance_photo_grid(ws)
+        self._align_ndt_bottoms(ws, capacity_points=ndt_capacity)
         if progress is not None:
             progress("파일 저장 중…")
         record_stage("최종 페이지 정리")
-        result = self._save_workbook_with_fallback(wb, output_path)
+        def verify_history():
+            with open(history_path, 'rb') as source:
+                if source.read() != history_source:
+                    raise ValueError('생성 중 작업일보가 변경되었습니다. 기존 보고서는 유지됩니다. 다시 생성해 주세요.')
+
+        result = self._save_workbook_with_fallback(wb, output_path, verify_history)
         record_stage("파일 저장")
         print(f"[월간진도보고서] 총 {perf_counter() - started:.2f}초 | " + " | ".join(timings))
         return result

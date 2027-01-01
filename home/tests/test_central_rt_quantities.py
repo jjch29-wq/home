@@ -4,12 +4,12 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch, mock_open
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'home/src'))
-from site_apps.central.src.rt_quantities import rt_counts, film_grades, sync_rt_widgets, corrected_rt_history, rt_result
-from site_apps.central.src.rt_quantities import resolve_rt_row, widget_rt_values, retest_parent, default_rt_copy, effective_section_info
+from site_apps.central.src.rt_quantities import paut_key, paut_retest_length, rt_counts, film_grades, sync_rt_widgets, corrected_rt_history, rt_result
+from site_apps.central.src.rt_quantities import resolve_rt_row, retest_parent, default_rt_copy, effective_section_info
 
 
 class Field:
@@ -35,6 +35,47 @@ def widgets(info='N/1,이물질/4,N/1'):
 
 
 class RtQuantitiesTests(unittest.TestCase):
+    def test_paut_excel_retest_length_and_rate(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from site_apps.central.src.daily_work_log_exporter import DailyWorkLogExporter
+
+        day = '2026-12-29'
+        data = {'date': day, 'ndt_results': [
+            {'검사방법': 'PAUT', '관경': '300A', 'Joint No.': 'J01', '결과': '불합격', 'PAUT': '2.2343'},
+            {'검사방법': 'PAUT', '관경': '300A', 'Joint No.': 'J01R', '결과': '합격', 'PAUT': '0.3200'},
+        ], 'qty_data': {'PAUT_300A이상': {'총누계': '182.0920'}}}
+        output = BytesIO()
+        DailyWorkLogExporter().generate_excel(corrected_rt_history({day: data})[day], output)
+        sheet = load_workbook(output).active
+        self.assertEqual(sheet['H9'].value, 0.32)
+        self.assertEqual(sheet['H9'].number_format, '0.0000')
+        self.assertEqual(sheet['I9'].value, 0.2)
+
+    def test_paut_retest_suffix(self):
+        for joint in ('1R', 'J06R', 'J06R1', ' J06r2 '):
+            self.assertEqual(paut_retest_length('0.25', joint), 0.25)
+        for joint in ('R06', 'J06', '', 'R'):
+            self.assertEqual(paut_retest_length('0.25', joint), 0)
+
+    def test_paut_rejections_carry_forward_in_metres_without_changing_history(self):
+        history = {
+            '2026-12-01': {
+                'ndt_results': [{'검사방법': 'PAUT', '관경': '350A', '근무구분': '주간',
+                                 'PAUT': '1.1234', 'Joint No.': 'J12R', '결과': '합격'}],
+                'qty_data': {'PAUT_300A이상': {'총누계': '1.1234'}},
+            },
+            '2026-12-02': {'qty_data': {'PAUT_소계': {'총누계': '4.4936'}}},
+        }
+        original = deepcopy(history)
+        corrected = corrected_rt_history(history)
+        self.assertEqual(history, original)
+        self.assertEqual(corrected['2026-12-01']['qty_data']['PAUT_300A이상']['불량률'], '100.0')
+        subtotal = corrected['2026-12-02']['qty_data']['PAUT_소계']
+        self.assertEqual(subtotal['불량'], '1.1234')
+        self.assertEqual(subtotal['불량률'], '25.0')
+        self.assertEqual(corrected_rt_history(corrected), corrected)
+
     def test_new_joint_and_retake_default_readings_are_editable(self):
         original = {'검사방법': 'RT', 'Joint No.': 'R06', '관경': '100A',
                     '구간정보': 'N/1,이물질/4,N/1', 'RT_OR': '3'}
@@ -160,12 +201,17 @@ class RtQuantitiesTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DailyWorkLogTab')
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'auto_calculate_and_save')
         namespace = {'rt_counts': rt_counts, 'corrected_rt_history': corrected_rt_history,
+                     'paut_key': paut_key, 'paut_retest_length': paut_retest_length,
                      'tk': SimpleNamespace(END='end'), 'messagebox': Mock()}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), '<actual auto totals>', 'exec'), namespace)
         app = SimpleNamespace(_validate_rt_rows=lambda: True, _validate_hot_rows=lambda: True,
-                _refresh_hot_summary=Mock(), date_entry=Field('2026-10-19'), load_history=lambda: {},
+                _refresh_hot_summary=Mock(), _refresh_ndt_visible_columns=Mock(),
+                date_entry=Field('2026-10-19'), load_history=lambda: {},
                 equip_entries={}, save_current_history=Mock())
         app.ndt_grid_entries = [dict(widgets(), 관경=Field('100A'), 근무구분=Field(''))]
+        for length, result, joint in [('0.8401', '합격', 'R06R'), ('1.6802', '불합격', 'R06')]:
+            app.ndt_grid_entries.append(dict(검사방법=Field('PAUT'), 관경=Field('250A'),
+                근무구분=Field('야간'), PAUT=Field(length), 결과=Field(result), **{'Joint No.': Field(joint)}))
         keys = []
         for name, prefix in (('paut_keys', 'PAUT_'), ('rt_keys', 'RT_')):
             values = next(ast.literal_eval(n.value) for n in ast.walk(method) if isinstance(n, ast.Assign)
@@ -175,6 +221,9 @@ class RtQuantitiesTests(unittest.TestCase):
                            for key in keys}
         app.personnel_entries = {key: Field() for key in ('검사원_누계', '검사원_인원', '검사원_현장대리인', '안전_누계', '안전_인원', '안전_현장대리인')}
         namespace['auto_calculate_and_save'](app)
+        for key in ('PAUT_250A-야간', 'PAUT_소계'):
+            self.assertEqual(app.qty_entries[key]['불량'].get(), '0.8401')
+            self.assertEqual(app.qty_entries[key]['불량률'].get(), '33.3')
         self.assertEqual(app.qty_entries['RT_소계']['금일작업'].get(), '3')
         self.assertEqual(app.qty_entries['RT_소계']['총누계'].get(), '3')
         self.assertEqual(app.qty_entries['RT_소계']['불량'].get(), '1')
@@ -225,16 +274,8 @@ class RtQuantitiesTests(unittest.TestCase):
         ))
 
     def test_native_daily_save_records_rt_or_3_and_rt_re_1_and_keeps_photos(self):
-        source = ROOT / 'home/src/site_apps/central/src/daily_work_log_tab.py'
-        tree = ast.parse(source.read_text(encoding='utf-8'))
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DailyWorkLogTab')
-        methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
-                   ('_rt_context', '_validate_rt_rows', 'get_current_data', 'save_current_history', '_capture_log_input')]
-        namespace = {'rt_counts': rt_counts, 'sync_rt_widgets': sync_rt_widgets, 'messagebox': Mock(),
-                     'widget_rt_values': widget_rt_values, 'resolve_rt_row': resolve_rt_row}
-        module = ast.Module(body=[ast.ClassDef(name='App', bases=[], keywords=[], body=methods, decorator_list=[])], type_ignores=[])
-        exec(compile(ast.fix_missing_locations(module), '<actual daily save>', 'exec'), namespace)
-        app = namespace['App']()
+        from site_apps.central.src.daily_work_log_tab import DailyWorkLogTab
+        app = DailyWorkLogTab.__new__(DailyWorkLogTab)
         app.ndt_grid_entries = [widgets() for _ in range(45)]
         app.date_entry = Field('2026-10-19')
         app.weather_entry = Field('맑음')
@@ -245,8 +286,9 @@ class RtQuantitiesTests(unittest.TestCase):
         app._validate_hot_rows = Mock(return_value=True)
         app.load_history = lambda: {'2026-10-19': {'process_photos': [{'file': 'photo.jpg'}]}}
         app.save_history = Mock()
-        with patch('builtins.open', mock_open()):
+        with patch('site_apps.central.src.sync_google_sheet.push_work_log_async') as push:
             app.save_current_history()
+        push.assert_called_once()
         saved = app.save_history.call_args.args[0]['2026-10-19']
         self.assertEqual(len(saved['ndt_results']), 45)
         self.assertEqual(saved['ndt_results'][0]['RT_OR'], '3')

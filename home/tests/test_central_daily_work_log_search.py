@@ -9,6 +9,7 @@ from unittest.mock import patch
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from site_apps.central.src.tk_startup import create_root
 from site_apps.central.src.daily_work_log_tab import DailyWorkLogTab
 
 
@@ -75,7 +76,7 @@ class CentralDailyWorkLogSearchTests(unittest.TestCase):
         )
         conn_patcher.start()
         self.addCleanup(conn_patcher.stop)
-        self.root = tk.Tk()
+        self.root = create_root()
         self.root.withdraw()
 
     def tearDown(self):

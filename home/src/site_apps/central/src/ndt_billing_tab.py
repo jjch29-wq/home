@@ -1,10 +1,13 @@
 from copy import deepcopy
+from site_apps.central.src.services.billing_storage import update_config
+from site_apps.central.src.services.billing_claim_history import claim_display, claim_snapshot, split_claims
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import perf_counter
 import os
 from site_apps.central.src.data_sync import get_history_path, get_process_photos_dir
+from site_apps.central.src.runtime_config import replace_runtime_file, resolve_runtime_config
 import json
 from tkcalendar import DateEntry
 from site_apps.central.src.services.ndt_calculator import calculate_billing
@@ -18,7 +21,7 @@ from site_apps.central.src.services.section_line_helper import (
 )
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
+CONFIG_FILE = str(resolve_runtime_config("config.json", os.path.join(SCRIPT_DIR, "config.json")))
 
 DEFAULT_CONFIG = {
     "MATERIAL_COST": {
@@ -75,15 +78,13 @@ DEFAULT_CONFIG = {
 }
 
 def load_config():
-    cfg_path = CONFIG_FILE
     try:
         from site_apps.central.src.site_profile import get_active_profile, resolve_billing_config_path
         cfg_path = resolve_billing_config_path(get_active_profile(), CONFIG_FILE)
     except Exception:
-        pass
+        cfg_path = CONFIG_FILE
     if not os.path.exists(cfg_path):
-        save_config(deepcopy(DEFAULT_CONFIG))
-        return deepcopy(DEFAULT_CONFIG)
+        update_config(cfg_path, deepcopy(DEFAULT_CONFIG), initialize=True)
     try:
         with open(cfg_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
@@ -105,26 +106,36 @@ def load_config():
     except (OSError, ValueError) as error:
         raise RuntimeError(f'기성 설정을 읽지 못했습니다. 원본 파일을 확인해주세요: {error}') from error
 
-def save_config(config):
-    cfg_path = CONFIG_FILE
+def save_config(config, *, expected=None):
     try:
         from site_apps.central.src.site_profile import get_active_profile, resolve_billing_config_path
         cfg_path = resolve_billing_config_path(get_active_profile(), CONFIG_FILE)
     except Exception:
-        pass
-    parent_dir = os.path.dirname(os.path.abspath(cfg_path))
-    if parent_dir and not os.path.exists(parent_dir):
-        os.makedirs(parent_dir, exist_ok=True)
-    temp_path = cfg_path + '.tmp'
-    with open(temp_path, 'w', encoding='utf-8') as f:
-        json.dump(config, f, ensure_ascii=False, indent=4)
-    os.replace(temp_path, cfg_path)
+        cfg_path = CONFIG_FILE
+    return update_config(cfg_path, config, expected=expected)
 
 # 글로벌 변수
 CONFIG = load_config()
 MATERIAL_COST = CONFIG["MATERIAL_COST"]
 LABOR_COST = CONFIG["LABOR_COST"]
 CONTRACT_QTY = CONFIG.get("CONTRACT_QTY", DEFAULT_CONFIG["CONTRACT_QTY"])
+
+def matches_previous_claim(records, contracts):
+    """Flag identical cumulative quantities and amounts for review, never discard by amount alone."""
+    if not records or not contracts:
+        return False
+    grouped = grouped_billing_totals(records, contracts)
+    if not grouped or not grouped.keys() <= contracts.keys():
+        return False
+    for key, fields in contracts.items():
+        row = grouped.get(key, {})
+        previous_qty = float(str(fields["p_qty"].get()).replace(",", "") or 0)
+        previous_amount = int(str(fields["prev"].get()).replace(",", "") or 0)
+        if (round(row.get("qty", 0), 4) != round(previous_qty, 4)
+                or row.get("amount", 0) != previous_amount):
+            return False
+    return any(row["qty"] > 0 for row in grouped.values())
+
 
 class NDTCalculatorTab(ttk.Frame):
     def __init__(self, parent, main_app=None):
@@ -143,6 +154,7 @@ class NDTCalculatorTab(ttk.Frame):
         self.create_widgets()
         # self.protocol("WM_DELETE_WINDOW", self.on_closing)
         self._restore_billing_state(CONFIG.get('BILLING_STATE', {}))
+        self._billing_base = deepcopy(CONFIG)
         self.load_billing_records()
         
     def load_billing_records(self):
@@ -251,6 +263,8 @@ class NDTCalculatorTab(ttk.Frame):
 
     def _capture_billing_state(self):
         return {
+            'forecast_start': self.forecast_start.get(),
+            'claims': deepcopy(self.claims),
             'round': self.round_var.get(),
             'contract': {key: {field: values[field].get() for field in ('c_qty', 'contract', 'p_qty', 'prev')}
                          for key, values in self.contract_vars.items()},
@@ -263,6 +277,8 @@ class NDTCalculatorTab(ttk.Frame):
         if not state:
             return
         self.round_var.set(state.get('round', 1))
+        self.claims = deepcopy(state.get('claims', {}))
+        self.forecast_start.set(state.get('forecast_start', ''))
         for section, variables in (('contract', self.contract_vars), ('expenses', self.exp_vars)):
             for key, fields in state.get(section, {}).items():
                 if key in variables:
@@ -272,6 +288,11 @@ class NDTCalculatorTab(ttk.Frame):
         for field, variable in (('contract', self.total_contract_var), ('prev', self.total_prev_var)):
             if field in state.get('total', {}):
                 variable.set(state['total'][field])
+        # 기존 중앙지사 제1회 제출분은 2026-11-25까지 마감됐다.
+        if ('forecast_start' not in state and self.round_var.get() == 2
+                and self.get_int(self.total_contract_var) == 288268000
+                and self.get_int(self.total_prev_var) == 94013000):
+            self.forecast_start.set('2026-11-26')
 
     def save_billing_records(self):
         global CONFIG
@@ -279,14 +300,71 @@ class NDTCalculatorTab(ttk.Frame):
         candidate['BILLING_RECORDS'] = deepcopy(self.records)
         candidate['BILLING_STATE'] = self._capture_billing_state()
         try:
-            save_config(candidate)
+            changes = {key: candidate[key] for key in ('BILLING_RECORDS', 'BILLING_STATE')}
+            saved = save_config(changes, expected=self._billing_base)
+            candidate['BILLING_REVISION'] = saved['BILLING_REVISION']
+            self._billing_base = deepcopy(candidate)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._preserve_unsaved_billing(error)
+            return False
         except Exception as error:
-            self.load_billing_records()
-            messagebox.showerror('기성 저장 실패', f'원본 저장에 실패하여 기록을 복원했습니다.\n{error}')
+            self._preserve_unsaved_billing(error)
             return False
         CONFIG.clear()
         CONFIG.update(candidate)
         return True
+
+    def _preserve_unsaved_billing(self, error):
+        import tempfile
+        from pathlib import Path
+        self._pending_billing = (deepcopy(self.records), self._capture_billing_state(), self._billing_base)
+        try:
+            root = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "PMI" / "central" / "기성복구"
+            root.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=root, prefix=f"제{self.round_var.get()}회_미저장_{datetime.now():%Y%m%d_%H%M%S}_",
+                                             suffix=".ndt", delete=False, mode="w", encoding="utf-8") as file:
+                json.dump(self._project_snapshot(), file, ensure_ascii=False, indent=2)
+                file.flush()
+                os.fsync(file.fileno())
+            notice = f"이 PC에 미저장본을 보관했습니다.\n{file.name}"
+        except Exception as exc:
+            notice = f"복구 파일 저장 실패: {exc}\n창을 닫지 말고 '미저장본 복원'을 사용하세요."
+        self.load_billing_records()
+        messagebox.showwarning("기성 저장 보류", f"{error}\n\n{notice}\n"
+                               "동기화 후 '최신 이력 읽기'로 확인하고 필요한 작업만 다시 반영하세요.", parent=self)
+
+    def _reload_shared_billing(self):
+        if not messagebox.askyesno("최신 이력 읽기", "화면의 입력을 공유 자료로 교체할까요? 작성 중인 내용은 먼저 작업 저장하세요.",
+                                   default=messagebox.NO, parent=self):
+            return
+        try:
+            try:
+                from site_apps.central.src.site_profile import get_active_profile, resolve_billing_config_path
+                cfg_path = resolve_billing_config_path(get_active_profile(), CONFIG_FILE)
+            except Exception:
+                cfg_path = CONFIG_FILE
+            if not os.path.isfile(cfg_path):
+                raise OSError("기성 공유 설정을 찾을 수 없습니다. 동기화 후 다시 확인하세요.")
+            latest = load_config()
+            self._restore_billing_state(latest.get('BILLING_STATE', {'round': 1}))
+            CONFIG.clear()
+            CONFIG.update(latest)
+            self._billing_base = deepcopy(latest)
+            self.load_billing_records()
+            self.update_qty_summary()
+        except Exception as exc:
+            messagebox.showerror("최신 이력 읽기 실패", str(exc), parent=self)
+
+    def _recover_pending(self):
+        if not hasattr(self, '_pending_billing'):
+            messagebox.showinfo("미저장본", "현재 창에 보류된 작업이 없습니다.", parent=self)
+            return
+        if messagebox.askyesno("미저장본 복원", "저장 보류 당시 내용을 화면에만 복원할까요?\n최신 이력을 확인한 뒤 필요한 작업만 반영하세요.",
+                               parent=self, default=messagebox.NO):
+            self.records, state, self._billing_base = deepcopy(self._pending_billing)
+            self._restore_billing_state(state)
+            self.filter_billing_tree()
+            self.update_qty_summary()
 
     def save_ui_state(self):
         try:
@@ -304,7 +382,7 @@ class NDTCalculatorTab(ttk.Frame):
                 except:
                     pass
                 
-            save_config(CONFIG)
+            save_config({k: CONFIG[k] for k in ("TREE_WIDTHS", "SASH_POS") if k in CONFIG})
         except:
             pass
         
@@ -326,6 +404,8 @@ class NDTCalculatorTab(ttk.Frame):
     def _init_billing_contract_state(self):
         """기성 계약관리(서브탭 2)의 데이터 변수와 계산 콜백만 즉시 초기화한다."""
         self.round_var = tk.IntVar(value=1)
+        self.claims = {}
+        self.forecast_start = tk.StringVar(value="")
 
         def format_currency(*args, var=None):
             try:
@@ -529,6 +609,10 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Label(round_frame, text="회", font=("Arial", 11, "bold")).pack(side=tk.LEFT)
 
         ttk.Button(round_frame, text="📦 다음 회차로 이월 (전회 누적 & 금회 초기화)", command=self.carry_over_round, style="Warning.TButton").pack(side=tk.RIGHT)
+        self.duplicate_button = ttk.Button(round_frame, text="전회 중복 확인", command=self.review_previous_claim)
+        ttk.Button(round_frame, text="최신 이력 읽기", command=self._reload_shared_billing).pack(side=tk.RIGHT)
+        ttk.Button(round_frame, text="미저장본 복원", command=self._recover_pending).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(round_frame, text="청구 이력", command=self.show_claims).pack(side=tk.RIGHT, padx=4)
         ttk.Button(round_frame, text="📂 이전 백업 불러오기 (.ndt)", command=self.load_project, style="Info.TButton").pack(side=tk.RIGHT, padx=10)
 
         content_frame = ttk.Frame(billing_container)
@@ -597,7 +681,7 @@ class NDTCalculatorTab(ttk.Frame):
         contract_frame.bind_all("<Button-5>", _on_contract_mousewheel, add='+')
 
         f = ttk.Frame(contract_frame)
-        f.pack(fill=tk.X, pady=2)
+        f.pack(side=tk.BOTTOM, fill=tk.X, pady=2, before=contract_canvas)
         ttk.Label(f, text="[프로젝트 총액]", width=12, font=("Arial", 9, "bold")).grid(row=0, column=0, rowspan=2, sticky=tk.W)
         ttk.Label(f, text="계약 총액:").grid(row=0, column=1, sticky=tk.W)
         ttk.Entry(f, textvariable=self.total_contract_var, width=15).grid(row=0, column=2, padx=2)
@@ -606,6 +690,22 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Label(f, text="전회 총액:").grid(row=1, column=1, sticky=tk.W, pady=2)
         ttk.Entry(f, textvariable=self.total_prev_var, width=15).grid(row=1, column=2, padx=2)
         ttk.Label(f, text="원").grid(row=1, column=3)
+        f.columnconfigure(4, weight=1)
+        self.progress_rates = ttk.Label(f, font=("맑은 고딕", 9, "bold"))
+        self.progress_rates.grid(row=0, column=4, sticky="w", padx=12)
+        self.progress_bar = ttk.Progressbar(f, maximum=100, length=120)
+        self.progress_bar.grid(row=1, column=4, sticky="ew", padx=12)
+        self.progress_balance = ttk.Label(f, anchor="e")
+        self.progress_balance.grid(row=0, column=5, rowspan=2, sticky="e")
+        for var in (self.total_contract_var, self.total_prev_var,
+                    *(item["curr"] for item in self.exp_vars.values())):
+            var.trace_add("write", self._display_progress)
+        tab_billing.bind("<Map>", self._refresh_progress, add="+")
+        for values in self.contract_vars.values():
+            for field in ("p_qty", "prev"):
+                values[field].trace_add("write", self._schedule_progress_review)
+        self.round_var.trace_add("write", self._schedule_progress_review)
+        self._refresh_progress()
 
         exp_frame = ttk.LabelFrame(content_frame, text="기타 경비 및 실비 정산 (월간)", padding=10)
         exp_frame.grid(row=0, column=1, sticky='nsew')
@@ -635,6 +735,25 @@ class NDTCalculatorTab(ttk.Frame):
             if k == "equip":
                 btn = ttk.Button(ef, text="계산기", width=6, command=lambda v=ev["curr"]: self.open_equip_calculator(v))
                 btn.grid(row=0, column=5, padx=2)
+
+        panel = ttk.LabelFrame(exp_frame, text="감독일보 기준 예상 기성 (부가세 별도)", padding=8)
+        panel.pack(fill=tk.X, pady=12)
+        controls = ttk.Frame(panel)
+        controls.pack(fill=tk.X)
+        ttk.Label(controls, text="금회 시작일").pack(side=tk.LEFT)
+        from site_apps.central.src.views.date_controls import OptionalDate
+        OptionalDate(controls, '금회 시작일 선택', self.forecast_start).pack(side=tk.LEFT, padx=5)
+        ttk.Button(controls, text="새로고침", width=8, command=self._refresh_progress).pack(side=tk.LEFT)
+        ttk.Button(controls, text="시작일 저장", width=10, command=self._save_log_start).pack(side=tk.LEFT, padx=4)
+        self.log_period = ttk.Label(panel, wraplength=425)
+        self.log_period.pack(anchor="w", pady=4)
+        self.log_amount = ttk.Label(panel, font=("맑은 고딕", 11, "bold"), foreground="#1458a0")
+        self.log_amount.pack(anchor="w")
+        self.log_details = ttk.Label(panel, wraplength=430)
+        self.log_details.pack(anchor="w", pady=4)
+        for var in (self.forecast_start, self.loc_type_var, self.overhead_rate_var, self.tech_fee_rate_var):
+            var.trace_add("write", self._schedule_progress_review)
+        self._refresh_progress()
 
     def create_widgets(self):
         self.notebook = ttk.Notebook(self)
@@ -688,7 +807,7 @@ class NDTCalculatorTab(ttk.Frame):
         info_frame1.pack(fill=tk.X, pady=(0, 5))
         ttk.Label(info_frame1, text="• 검사일자:", font=("Arial", 10, "bold")).pack(side=tk.LEFT)
         self.date_var = tk.StringVar(value=datetime.now().strftime('%Y-%m-%d'))
-        self.date_entry = DateEntry(info_frame1, textvariable=self.date_var, width=13, date_pattern='yyyy-mm-dd', background='darkblue', foreground='white', borderwidth=2)
+        self.date_entry = DateEntry(info_frame1, textvariable=self.date_var, width=13, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', background='darkblue', foreground='white', borderwidth=2)
         self.date_entry.pack(side=tk.LEFT, padx=5)
         
         ttk.Label(info_frame1, text="• 업체명:", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=(10, 0))
@@ -795,7 +914,7 @@ class NDTCalculatorTab(ttk.Frame):
         self.billing_end_date = tk.StringVar(value=datetime.now().strftime('%Y-%m-%d'))
         
         try:
-            self.ent_billing_start = DateEntry(lbl_frame, textvariable=self.billing_start_date, width=12, date_pattern='yyyy-mm-dd', background='darkblue', foreground='white', borderwidth=2)
+            self.ent_billing_start = DateEntry(lbl_frame, day=1, textvariable=self.billing_start_date, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', background='darkblue', foreground='white', borderwidth=2)
             self.ent_billing_start.pack(side=tk.LEFT)
         except Exception:
             self.ent_billing_start = ttk.Entry(lbl_frame, textvariable=self.billing_start_date, width=12)
@@ -804,7 +923,7 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Label(lbl_frame, text=" ~ ", font=('Malgun Gothic', 9, 'bold')).pack(side=tk.LEFT)
         
         try:
-            self.ent_billing_end = DateEntry(lbl_frame, textvariable=self.billing_end_date, width=12, date_pattern='yyyy-mm-dd', background='darkblue', foreground='white', borderwidth=2)
+            self.ent_billing_end = DateEntry(lbl_frame, textvariable=self.billing_end_date, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', background='darkblue', foreground='white', borderwidth=2)
             self.ent_billing_end.pack(side=tk.LEFT)
         except Exception:
             self.ent_billing_end = ttk.Entry(lbl_frame, textvariable=self.billing_end_date, width=12)
@@ -978,7 +1097,7 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Button(billing_actions, text="🔍 조회(일보 연동)", command=self.import_from_work_log, style="Primary.TButton").pack(side=tk.LEFT, padx=(0, 2))
         ttk.Button(billing_actions, text="📑 기성청구(엑셀)", command=self.export_to_excel, style="Action.TButton").pack(side=tk.LEFT, padx=2)
         ttk.Button(billing_actions, text="📊 구간/라인별 기성청구", command=self.open_section_line_billing_dialog, style="Primary.TButton").pack(side=tk.LEFT, padx=2)
-        ttk.Button(management_row, text="🧹 기록 초기화", command=self.clear_records, style="Warning.TButton").pack(side=tk.RIGHT, padx=2)
+        ttk.Button(management_row, text="🧹 기록 초기화", command=self.clear_records, style="Danger.TButton").pack(side=tk.RIGHT, padx=2)
         ttk.Button(management_row, text="🗑️ 선택 삭제", command=self.delete_selected_records, style="Danger.TButton").pack(side=tk.RIGHT, padx=2)
         ttk.Button(management_row, text="☑️ 전체 선택", command=self.select_all_records, style="Secondary.TButton").pack(side=tk.RIGHT, padx=2)
         billing_actions.pack(in_=management_row, side=tk.LEFT)
@@ -1049,7 +1168,7 @@ class NDTCalculatorTab(ttk.Frame):
                     if w:
                         widths[c] = int(w)
                 CONFIG["TREE_WIDTHS"] = widths
-                save_config(CONFIG)
+                save_config({"TREE_WIDTHS": widths})
             except Exception:
                 pass
         self.tree.bind('<ButtonRelease-1>', save_billing_tree_widths, add='+')
@@ -1106,7 +1225,7 @@ class NDTCalculatorTab(ttk.Frame):
             try:
                 sash_x, _ = self.work_pane.sash_coord(0)
                 CONFIG["SASH_POS"] = int(sash_x)
-                save_config(CONFIG)
+                save_config({"SASH_POS": int(sash_x)})
                 print(f"[DEBUG] save_sash_on_release SUCCESS! Saved at {sash_x}")
             except Exception as e:
                 print(f"[DEBUG] save_sash_on_release ERROR: {e}")
@@ -1346,9 +1465,102 @@ class NDTCalculatorTab(ttk.Frame):
         self.result_text.insert(tk.END, txt)
         self.result_text.config(state=tk.DISABLED)
 
+    def _work_log_rows(self, history, start, end, company_filter='전체',
+                       section_filter='전체', line_filter='전체'):
+        from site_apps.central.src.services.billing_work_log_import import build_work_log_billing_records
+        return build_work_log_billing_records(
+            history, start, end, material_costs=MATERIAL_COST, labor_costs=LABOR_COST,
+            contracts=self.contract_vars, location=self.loc_type_var.get(),
+            overhead_rate=float(self.overhead_rate_var.get()) / 100,
+            technical_fee_rate=float(self.tech_fee_rate_var.get()) / 100,
+            company_filter=company_filter, section_filter=section_filter, line_filter=line_filter)
+
+    def show_claims(self):
+        window = tk.Toplevel(self)
+        window.title("회차별 청구 이력")
+        window.geometry(f"{min(1320, window.winfo_screenwidth()-60)}x{min(740, window.winfo_screenheight()-100)}")
+        window.minsize(640, 380)
+        header = ttk.Frame(window, padding=10)
+        header.pack(fill="x")
+        ttk.Button(header, text="이전 회차 마감 백업 등록 (.ndt)",
+                   command=lambda: self.register_claim_backup(window)).pack(side="right")
+        ttk.Label(header, text=f"청구 완료   {len(self.claims)}개 회차 · {sum(map(len, self.claims.values()))}건",
+                  font=("맑은 고딕", 11, "bold")).pack(side="left")
+        table = ttk.Frame(window, padding=(10, 0, 10, 8))
+        table.pack(fill="both", expand=True)
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        columns = ("회차", "작업일", "업체", "위치", "구간", "라인번호", "공사구분", "검사", "규격", "근무", "수량", "단위")
+        view = ttk.Treeview(table, columns=columns, show="headings", selectmode="browse")
+        for name, width in zip(columns, (58, 100, 125, 74, 95, 236, 116, 64, 120, 60, 100, 50)):
+            view.heading(name, text=name)
+            view.column(name, width=width, minwidth=width, stretch=name == "라인번호",
+                        anchor="e" if name == "수량" else "w" if name in ("업체", "라인번호") else "center")
+        view.grid(row=0, column=0, sticky="nsew")
+        for orient, pos, sticky in (("vertical", (0, 1), "ns"), ("horizontal", (1, 0), "ew")):
+            bar = ttk.Scrollbar(table, orient=orient, command=view.yview if orient == "vertical" else view.xview)
+            bar.grid(row=pos[0], column=pos[1], sticky=sticky)
+            if orient == "vertical":
+                view.configure(yscrollcommand=bar.set)
+            else:
+                view.configure(xscrollcommand=bar.set)
+        view.tag_configure("stripe", background="#eef5fc")
+        for number, items in sorted(self.claims.items(), key=lambda pair: int(pair[0])):
+            for index, item in enumerate(sorted(items, key=lambda entry: entry["key"][0])):
+                view.insert("", "end", values=(f"제{number}회", *claim_display(item)),
+                            tags=("stripe",) if index % 2 else ())
+        for title, conflicts in (("감독일보 예상액 제외", getattr(self, "_log_conflicts", [])),
+                                 ("현재 목록 중복 의심", split_claims(self.records, self.claims)[1])):
+            if conflicts:
+                box = ttk.LabelFrame(window, text=f"{title} · {len(conflicts)}건")
+                box.pack(fill="x", padx=10, pady=4)
+                lines = tk.Text(box, height=4, wrap="word")
+                scroll = ttk.Scrollbar(box, command=lines.yview)
+                scroll.pack(side="right", fill="y")
+                lines.configure(yscrollcommand=scroll.set)
+                lines.pack(fill="x")
+                lines.insert("end", "\n".join(conflicts))
+                lines.configure(state="disabled")
+
+    def register_claim_backup(self, window):
+        path = filedialog.askopenfilename(parent=window, filetypes=[("NDT", "*.ndt")])
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8-sig") as source:
+                data = json.load(source)
+            number = int(data["round"])
+            rows = data["records"]
+            if "transfer_indices" in data:
+                rows = [rows[i] for i in data["transfer_indices"]]
+            if not 0 < number < self.round_var.get() or str(number) in self.claims or not rows:
+                raise ValueError("등록되지 않은 이전 회차의 마감 기록을 선택하세요.")
+            if self.get_int(self.total_contract_var) != int(data["total_amt"]["contract"]):
+                raise ValueError("계약 총액이 다릅니다.")
+            items = claim_snapshot(rows)
+            if number == 1 and self.round_var.get() == 2 and not matches_previous_claim(rows, self.contract_vars):
+                raise ValueError("제1회 백업의 항목별 수량·금액이 전회 누계와 다릅니다.")
+            if split_claims(rows, self.claims)[1]:
+                raise ValueError("이미 등록된 작업이 포함된 백업입니다.")
+            dates = sorted(item["key"][0] for item in items)
+            if not messagebox.askyesno("청구 이력 등록",
+                    f"제{number}회 {dates[0]} ~ {dates[-1]} 총 {len(rows)}건\n"
+                    "백업 전체가 실제 청구된 작업입니까? 일부만 이월한 백업은 취소하세요.\n"
+                    "전회 총액과 수량은 유지하고 이후 조회에서 이 작업을 제외합니다.",
+                    parent=window, default=messagebox.NO):
+                return
+            self.claims[str(number)] = items
+            if not self.save_billing_records():
+                del self.claims[str(number)]
+                return
+            window.destroy()
+            self._refresh_progress()
+            self.show_claims()
+        except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, ArithmeticError) as exc:
+            messagebox.showerror("이력 등록 실패", str(exc), parent=window)
+
     def import_from_work_log(self):
         try:
-            from site_apps.central.src.services.billing_work_log_import import build_work_log_billing_records
             history_path = get_history_path()
             with open(history_path, 'r', encoding='utf-8') as source:
                 history = json.load(source)
@@ -1358,15 +1570,13 @@ class NDTCalculatorTab(ttk.Frame):
             company_filter = self.cb_billing_site.get().strip() or '전체'
             section_filter = getattr(self, 'cb_billing_section', None).get().strip() if hasattr(self, 'cb_billing_section') else '전체'
             line_filter = getattr(self, 'cb_billing_line', None).get().strip() if hasattr(self, 'cb_billing_line') else '전체'
-            prepared = build_work_log_billing_records(
-                history, start, end, material_costs=MATERIAL_COST, labor_costs=LABOR_COST,
-                contracts=self.contract_vars, location=location,
-                overhead_rate=float(self.overhead_rate_var.get()) / 100,
-                technical_fee_rate=float(self.tech_fee_rate_var.get()) / 100,
-                company_filter=company_filter,
-                section_filter=section_filter,
-                line_filter=line_filter,
-            )
+            prepared = self._work_log_rows(history, start, end, company_filter, section_filter, line_filter)
+            prepared, conflicts = split_claims(prepared, self.claims)
+            if conflicts:
+                messagebox.showwarning("기청구 작업 제외", f"중복 의심 {len(conflicts)}건 제외 · 신규 {len(prepared)}건\n"
+                    + "\n".join(conflicts[:8]) + "\n회차별 기록은 기성 계약관리 → 청구 이력에서 확인하세요.")
+                if not prepared:
+                    return
             if not prepared:
                 messagebox.showinfo('작업/감독일보 연동', '조회 기간에 저장된 검사결과가 없습니다.')
                 return
@@ -1390,7 +1600,124 @@ class NDTCalculatorTab(ttk.Frame):
         # Compatibility for older callbacks; the billing source is now the work log.
         return self.import_from_work_log()
 
+    def _inspection_supply(self, records, history=None):
+        if history is None and records:
+            with open(get_history_path(), 'r', encoding='utf-8') as source:
+                history = json.load(source)
+            if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
+                raise ValueError("작업일보 이력 형식이 올바르지 않습니다.")
+        return applied_inspection_supply(build_company_summaries(records, history or {}, self.contract_vars))
+
+    def _save_log_start(self):
+        self._refresh_progress()
+        if self._log_supply is None:
+            return
+        candidate = deepcopy(self._billing_base)
+        state = candidate.setdefault("BILLING_STATE", {})
+        if state.get("round", 1) != self.round_var.get():
+            messagebox.showwarning("저장 보류", "저장된 기성 회차를 먼저 확인하세요.")
+            return
+        state["forecast_start"] = self.forecast_start.get().strip()
+        try:
+            saved = save_config({"BILLING_STATE": state}, expected=self._billing_base)
+            self._billing_base = deepcopy(saved)
+            CONFIG["BILLING_REVISION"] = saved["BILLING_REVISION"]
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("시작일 저장 실패", f"{exc}\n입력한 시작일은 화면에 유지됩니다. 최신 이력을 확인하세요.")
+            return
+        CONFIG["BILLING_STATE"] = state
+        messagebox.showinfo("시작일 저장", "감독일보 예상 기성 시작일을 저장했습니다.")
+
+    def _refresh_log_forecast(self):
+        self._log_supply = None
+        self._log_conflicts = []
+        start = self.forecast_start.get().strip()
+        if not start:
+            self.log_period.configure(text="달력에서 금회 시작일을 선택하세요.")
+            return
+        try:
+            datetime.strptime(start, "%Y-%m-%d")
+            with open(get_history_path(), encoding="utf-8") as source:
+                history = json.load(source)
+            end = max(history, default=start)
+            rows = self._work_log_rows(history, start, max(start, end))
+            rows, self._log_conflicts = split_claims(rows, self.claims)
+            self._log_supply = self._inspection_supply(rows, history)
+            period = f"{start} ~ {end}" if end >= start else f"{start} 이후 실적 없음"
+            self.log_period.configure(text=f"{period} · {self.loc_type_var.get()} · 전체 업체 {len(rows)}건"
+                                      f" · 기청구 의심 {len(self._log_conflicts)}건 제외")
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError, tk.TclError, KeyError) as exc:
+            self.log_period.configure(text=f"감독일보 확인 필요 · {exc}")
+
+    def _schedule_progress_review(self, *_):
+        if not getattr(self, '_review_pending', False):
+            self._review_pending = True
+            self.after_idle(self._refresh_progress)
+
+    def _refresh_progress(self, event=None):
+        self._review_pending = False
+        if hasattr(self, 'log_period'):
+            self._refresh_log_forecast()
+        self._possible_duplicate = False
+        try:
+            self._claim_overlap = split_claims(self.records, self.claims)[1]
+            self._possible_duplicate = bool(self._claim_overlap) or (
+                self.round_var.get() > 1 and not self.claims and matches_previous_claim(self.records, self.contract_vars))
+            self._inspection_amount = self._inspection_supply(self.records)
+        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError, tk.TclError):
+            self._inspection_amount = None
+        if self._possible_duplicate and not self._claim_overlap:
+            self.duplicate_button.pack(side=tk.RIGHT, padx=4)
+        else:
+            self.duplicate_button.pack_forget()
+        self._display_progress()
+
+    def _display_progress(self, *_):
+        contract = self.get_int(self.total_contract_var)
+        previous = self.get_int(self.total_prev_var)
+        error = ""
+        if contract <= 0:
+            error = "계약 총액을 입력하세요"
+        elif self._inspection_amount is None:
+            error = "작업일보 확인 필요"
+        try:
+            expenses = sum(item["curr"].get() for item in self.exp_vars.values())
+        except tk.TclError:
+            error = "금회 경비 확인 필요"
+        if hasattr(self, 'log_amount'):
+            self.log_amount.configure(text="")
+            self.log_details.configure(text="")
+            if self._log_supply is not None and error != "금회 경비 확인 필요":
+                amount = self._log_supply + expenses
+                cumulative = previous + amount
+                self.log_amount.configure(text=f"금회 예상 공급가액  {amount:,}원")
+                details = f"검사비 {self._log_supply:,}원 + 경비 {expenses:,}원\n예상 누계 {cumulative:,}원"
+                if contract > 0:
+                    details += f" ({cumulative / contract:.2%})\n예상 잔여 계약금액 {contract - cumulative:,}원"
+                self.log_details.configure(text=details)
+        if error:
+            self.progress_rates.configure(text=error)
+            self.progress_bar.configure(value=0)
+            self.progress_balance.configure(text="")
+            return
+        forecast = previous + self._inspection_amount + expenses
+        if self._possible_duplicate:
+            self.progress_rates.configure(text=f"전회 확정 {previous / contract:.2%}   금회 중복 확인 필요", foreground="#b42318")
+            self.progress_bar.configure(value=max(0, min(100, previous / contract * 100)))
+            self.progress_balance.configure(text=f"전회 기준 잔액\n{contract - previous:,}원", foreground="#1458a0")
+            return
+        remaining = contract - forecast
+        rate = forecast / contract
+        color = "#b42318" if remaining < 0 else "#1458a0"
+        self.progress_rates.configure(
+            text=f"전회 확정 {previous / contract:.2%}    금회 목록 기준 {rate:.2%}", foreground=color)
+        self.progress_bar.configure(value=max(0, min(100, rate * 100)))
+        label = "계약 초과" if remaining < 0 else "잔여 계약금액"
+        self.progress_balance.configure(text=f"{label}\n{abs(remaining):,}원", foreground=color)
+
     def update_qty_summary(self):
+        if hasattr(self, 'progress_rates'):
+            self._refresh_progress()
         for k in self.contract_vars:
             self.contract_vars[k]["curr_qty"].set("0")
             
@@ -1510,6 +1837,21 @@ class NDTCalculatorTab(ttk.Frame):
         self.update_qty_summary()
         self.save_billing_records()
             
+    def review_previous_claim(self):
+        self._refresh_progress()
+        if not self._possible_duplicate:
+            return
+        dates = sorted(str(row.get("date", "")) for row in self.records)
+        if not messagebox.askyesno(
+                "전회 중복 확인",
+                f"{dates[0]} ~ {dates[-1]} 총 {len(self.records)}건의 항목별 수량과 금액이 전회 누계와 같습니다.\n"
+                "모두 이미 청구한 기록이라면 백업 후 금회 목록 전체를 비우시겠습니까?\n"
+                "회차, 전회 누계, 경비와 원본 작업일보는 유지됩니다.",
+                default=messagebox.NO):
+            return
+        if self._backup_before_reset():
+            self.clear_records()
+
     def carry_over_round(self):
         selected_items = self.tree.selection()
         selected_indices = []
@@ -1532,16 +1874,20 @@ class NDTCalculatorTab(ttk.Frame):
 
         expense_keys = ("equip", "safety", "travel", "print", "liability")
         try:
-            history = {}
-            if target_records:
-                with open(get_history_path(), 'r', encoding='utf-8') as source:
-                    history = json.load(source)
-                if not isinstance(history, dict) or any(not isinstance(day, dict) for day in history.values()):
-                    raise ValueError("작업일보 이력 형식이 올바르지 않습니다.")
-            summaries = build_company_summaries(target_records, history, self.contract_vars)
+            conflicts = split_claims(target_records, self.claims)[1]
+            if conflicts:
+                messagebox.showwarning("이월 중단", "\n".join(conflicts[:8]))
+                return
+            if self.round_var.get() > 1 and not self.claims and matches_previous_claim(target_records, self.contract_vars):
+                messagebox.showwarning("이월 중단", "전회 누계와 수량·금액이 같습니다. 전회 중복 여부를 확인하세요.")
+                return
+            inspection_supply = self._inspection_supply(target_records)
             grouped = grouped_billing_totals(target_records, self.contract_vars)
             expenses = sum(self.exp_vars[k]["curr"].get() for k in expense_keys)
-            current_supply = applied_inspection_supply(summaries) + expenses
+            current_supply = inspection_supply + expenses
+            if not target_records and not expenses:
+                messagebox.showwarning("이월 중단", "이월할 금회 기록과 경비가 없습니다.")
+                return
         except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as error:
             messagebox.showerror("이월 취소", f"확정 공급가액을 계산할 수 없어 이월을 중단합니다.\n{error}")
             return
@@ -1555,7 +1901,11 @@ class NDTCalculatorTab(ttk.Frame):
         if not messagebox.askyesno("다음 회차로 이월", msg):
             return
             
-        # 강제 백업 로직 추가
+        if not self._backup_before_reset(selected_indices if selected_items else list(range(len(self.records)))):
+            return
+        self._apply_round_transfer(grouped, expense_keys, current_supply, selected_items, selected_indices)
+
+    def _backup_before_reset(self, transfer_indices=None):
         current_round = self.round_var.get()
         default_backup_name = f"제{current_round}회_마감기록_{datetime.now().strftime('%Y%m%d_%H%M')}.ndt"
         filepath = filedialog.asksaveasfilename(defaultextension=".ndt", initialfile=default_backup_name, filetypes=[("NDT Project", "*.ndt")], title="[안전장치] 이월 전 현재 상태 백업 저장")
@@ -1567,6 +1917,8 @@ class NDTCalculatorTab(ttk.Frame):
         try:
             data = {
                 "round": self.round_var.get(),
+                "forecast_start": self.forecast_start.get(),
+                "claims": self.claims,
                 "records": self.records,
                 "contract": {
                     t: {
@@ -1595,13 +1947,29 @@ class NDTCalculatorTab(ttk.Frame):
                 }
             }
             data["total_amt"] = {"contract": self.get_int(self.total_contract_var), "prev": self.get_int(self.total_prev_var)}
+            if transfer_indices is not None:
+                data["transfer_indices"] = transfer_indices
             with open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
         except Exception as e:
             messagebox.showerror("저장 오류", f"저장 중 오류가 발생하여 이월을 중단합니다: {e}")
             return
             
+        return True
+
+    def _apply_round_transfer(self, grouped, expense_keys, current_supply, selected_items, selected_indices):
         previous_state = self._capture_billing_state()
+        closing = [self.records[i] for i in selected_indices] if selected_items else self.records
+        self.claims.setdefault(str(self.round_var.get()), []).extend(claim_snapshot(closing))
+        full_round = not selected_items or len(selected_indices) == len(self.records)
+        dates = [row.get('date') for row in self.records]
+        if full_round and dates and all(dates):
+            try:
+                self.forecast_start.set((datetime.fromisoformat(max(dates)) + timedelta(days=1)).strftime('%Y-%m-%d'))
+            except (ValueError, TypeError, OverflowError):
+                self.forecast_start.set('')
+        else:
+            self.forecast_start.set('')
         for cat, v in self.contract_vars.items():
             p_qty = self.get_float(v["p_qty"])
             p_amt = self.get_int(v["prev"])
@@ -1630,19 +1998,18 @@ class NDTCalculatorTab(ttk.Frame):
         self.update_qty_summary()
             
         self.round_var.set(self.round_var.get() + 1)
+        self._schedule_progress_review()
         if not self.save_billing_records():
             self._restore_billing_state(previous_state)
             self.update_qty_summary()
             return
         messagebox.showinfo("이월 완료", f"제 {self.round_var.get()} 회차 기성으로 이월되었습니다.")
             
-    def save_project(self):
-        try:
-            filepath = filedialog.asksaveasfilename(defaultextension=".ndt", filetypes=[("NDT Project", "*.ndt")], title="작업 저장하기")
-            if not filepath: return
-            
+    def _project_snapshot(self):
             data = {
                 "round": self.round_var.get(),
+                "forecast_start": self.forecast_start.get(),
+                "claims": self.claims,
                 "records": self.records,
                 "contract": {
                     t: {
@@ -1671,6 +2038,13 @@ class NDTCalculatorTab(ttk.Frame):
                 }
             }
             data["total_amt"] = {"contract": self.get_int(self.total_contract_var), "prev": self.get_int(self.total_prev_var)}
+            return data
+
+    def save_project(self):
+        try:
+            filepath = filedialog.asksaveasfilename(defaultextension=".ndt", filetypes=[("NDT Project", "*.ndt")], title="작업 저장하기")
+            if not filepath: return
+            data = self._project_snapshot()
             with open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
             messagebox.showinfo("저장 완료", "작업이 성공적으로 저장되었습니다.")
@@ -1678,10 +2052,6 @@ class NDTCalculatorTab(ttk.Frame):
             messagebox.showerror("오류", f"저장 중 오류가 발생했습니다: {e}")
 
     def auto_load_contract_qty(self):
-        global CONFIG, MATERIAL_COST, LABOR_COST
-        CONFIG = load_config()
-        MATERIAL_COST = CONFIG["MATERIAL_COST"]
-        LABOR_COST = CONFIG["LABOR_COST"]
         # 강제로 소스코드의 완벽한 마스터 물량(DEFAULT_CONFIG)을 불러오도록 수정
         contract_qtys = DEFAULT_CONFIG.get("CONTRACT_QTY", {})
         
@@ -1787,6 +2157,11 @@ class NDTCalculatorTab(ttk.Frame):
             applied = True
             self.records = prepared_records
             self.round_var.set(latest_data.get("round", max_round))
+            for backup_round, items in latest_data.get("claims", {}).items():
+                if backup_round in self.claims and self.claims[backup_round] != items:
+                    raise ValueError(f"제{backup_round}회 청구 이력이 기존 자료와 다릅니다.")
+                self.claims[backup_round] = deepcopy(items)
+            self.forecast_start.set(latest_data.get("forecast_start", ""))
             cont = latest_data.get("contract", {})
             
             # 하위 호환성 (과거 저장 파일에 'RT' 하나만 있는 경우 RT_B에 모두 몰아넣음)
@@ -1898,7 +2273,11 @@ class NDTCalculatorTab(ttk.Frame):
                     LABOR_COST[w_time][t] = var.get()
             CONFIG["MATERIAL_COST"] = MATERIAL_COST
             CONFIG["LABOR_COST"] = LABOR_COST
-            save_config(CONFIG)
+            try:
+                save_config({"MATERIAL_COST": MATERIAL_COST, "LABOR_COST": LABOR_COST})
+            except (OSError, RuntimeError, ValueError) as exc:
+                messagebox.showerror("단가 저장 실패", str(exc), parent=top)
+                return
             messagebox.showinfo("저장 완료", "새로운 단가가 저장되었습니다.")
             top.destroy()
             
@@ -2017,6 +2396,8 @@ class NDTCalculatorTab(ttk.Frame):
                 settings_win.destroy()
             except ValueError:
                 messagebox.showerror("오류", "모든 단가는 숫자 형식이어야 합니다.", parent=settings_win)
+            except (OSError, RuntimeError) as exc:
+                messagebox.showerror("단가 저장 실패", str(exc), parent=settings_win)
                 
         ttk.Button(settings_win, text="저장 및 닫기", command=save_and_close).pack(pady=10)
 

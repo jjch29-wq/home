@@ -2023,23 +2023,21 @@ def update_daily_usage_view_impl(self):
     if filter_company != '전체' and '업체명' in filtered_df.columns:
         filtered_df = filtered_df[filtered_df['업체명'].astype(str).str.contains(filter_company, case=False, na=False, regex=False)]
         
-    if filter_material != '전체' and 'MaterialID' in filtered_df.columns:
-        # Also allow partial match on display name
-        def check_mat(mid):
-            d_name = self.get_material_display_name(mid)
-            return filter_material.lower() in d_name.lower()
-        filtered_df = filtered_df[filtered_df['MaterialID'].apply(check_mat)]
-        
-    if filter_worker != '전체':
-        # Check all 10 worker columns
-        worker_cols = ['User'] + [f'User{i}' for i in range(2, 11)]
-        mask = pd.Series([False] * len(filtered_df), index=filtered_df.index)
-        for col in worker_cols:
-            if col in filtered_df.columns:
-                mask |= filtered_df[col].astype(str).str.contains(filter_worker, case=False, na=False, regex=False)
-        filtered_df = filtered_df[mask]
-        # Search both main and auxiliary equipment.
-        equipment_text = filtered_df['장비명'].fillna('').astype(str)
+    if filter_material != '전체' and 'MaterialID' in filtered_df.columns and not filtered_df.empty:
+        names = filtered_df['MaterialID'].map(self.get_material_display_name).fillna('').astype(str)
+        # Selecting a full catalog name must not include similarly named variants.
+        if hasattr(self, 'cb_daily_filter_material') and self.cb_daily_filter_material.current() >= 0:
+            filtered_df = filtered_df[names == filter_material]
+        else:
+            filtered_df = filtered_df[names.str.contains(filter_material, case=False, regex=False)]
+
+    if filter_equipment != '전체' and not filtered_df.empty:
+        # Search both main and auxiliary equipment independently of worker filter.
+        equipment_text = (
+            filtered_df['장비명'].fillna('').astype(str)
+            if '장비명' in filtered_df.columns
+            else pd.Series('', index=filtered_df.index)
+        )
         if '보조장비' in filtered_df.columns:
             equipment_text = equipment_text + '; ' + filtered_df['보조장비'].fillna('').astype(str)
         filtered_df = filtered_df[equipment_text.str.contains(filter_equipment, na=False, case=False, regex=False)]
@@ -2053,17 +2051,17 @@ def update_daily_usage_view_impl(self):
             if col_cand in filtered_df.columns:
                 filtered_df = filtered_df[filtered_df[col_cand].astype(str).str.strip().str.upper() == filter_method.upper()]
                 break
-    
-    # Filter by material if specified
-    if filter_material != '전체':
-        # Robust filtering: map every MaterialID in the current set to its display name 
-        # and filter by matching the user's selection string. 
-        # This correctly handles both master-linked and orphaned/deleted materials.
-        def get_disp_name(mid): return self.get_material_display_name(mid)
-        filtered_df = filtered_df[filtered_df['MaterialID'].apply(get_disp_name) == filter_material]
+
+    if hasattr(self, 'daily_search') and not filtered_df.empty:
+        from site_apps.central.src.views.table_search import search_rows
+        filtered_df = search_rows(filtered_df, self.daily_search.get(), (
+            'Date', 'Site', '업체명', '장비명', '보조장비', '차량번호', '검사방법', '검사품명', '검사구분',
+            'Note', 'DailyMemo', '차량비고', 'InspectionMethod', 'Method', 'User',
+            *(f'User{n}' for n in range(2, 11))
+        ), self.get_material_display_name)
 
     # Filter by worker or shift (Smarter & Marker-Insensitive)
-    if filter_worker != '전체' or filter_shift != '전체':
+    if not filtered_df.empty and (filter_worker != '전체' or filter_shift != '전체'):
         worker_cols = ['User', 'User2', 'User3', 'User4', 'User5', 'User6', 'User7', 'User8', 'User9', 'User10']
         time_cols = ['WorkTime', 'WorkTime2', 'WorkTime3', 'WorkTime4', 'WorkTime5', 'WorkTime6', 'WorkTime7', 'WorkTime8', 'WorkTime9', 'WorkTime10']
         

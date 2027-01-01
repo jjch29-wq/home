@@ -1,6 +1,10 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
-from site_apps.central.src.services.monthly_report_manager import MonthlyReportManager
+from site_apps.central.src.services.monthly_report_manager import MonthlyReportManager, ReportCancelled
+from site_apps.central.src.reference_data import EXPECTED_QTY_ORDER, load_reference_data
+from site_apps.central.src.views.reference_data_dialog import ReferenceDataDialog
+from site_apps.central.src.runtime_config import replace_runtime_file
+from site_apps.central.src.sync_google_sheet import push_work_log_async as _push_work_log_async
 from tkcalendar import DateEntry
 from datetime import datetime
 import os
@@ -18,7 +22,7 @@ import json
 import shutil
 import uuid
 from copy import deepcopy
-from site_apps.central.src.rt_quantities import rt_counts, sync_rt_widgets, widget_rt_values, resolve_rt_row, retest_parent, default_rt_copy, corrected_rt_history
+from site_apps.central.src.rt_quantities import rt_counts, sync_rt_widgets, widget_rt_values, resolve_rt_row, retest_parent, default_rt_copy, corrected_rt_history, paut_key, paut_retest_length
 from site_apps.central.src.services.section_line_helper import (
     extract_company_section_line_mapping,
     get_sections_for_company,
@@ -809,7 +813,27 @@ class DailyWorkLogTab(ttk.Frame):
             btn_export_monthly.grid(row=0, column=1, padx=2, pady=2, sticky="ew")
 
             btn_weekly_report = ttk.Button(mid_box, text="🗓️ 주간업무보고", command=lambda: self.main_app.export_weekly_report() if hasattr(self, 'main_app') else None, style="Secondary.TButton")
-            btn_weekly_report.grid(row=1, column=0, columnspan=2, padx=2, pady=(2, 0), sticky="ew")
+            btn_weekly_report.grid(row=1, column=0, padx=2, pady=(2, 0), sticky="ew")
+
+            btn_ref_data = ttk.Button(mid_box, text="⚙️ 기준자료 관리", command=self.open_reference_data_dialog, style="Secondary.TButton")
+            btn_ref_data.grid(row=1, column=1, padx=2, pady=(2, 0), sticky="ew")
+
+            from site_apps.central.src.views.inspection_review import open_review
+            ttk.Button(mid_box, text="🔍 검사 실적 검증", command=lambda: open_review(self), style="Secondary.TButton").grid(
+                row=0, column=2, padx=2, pady=2, sticky="ew"
+            )
+            from site_apps.central.src.views.history_restore import open_restore
+            ttk.Button(mid_box, text="💾 일보 백업 복원", command=lambda: open_restore(self), style="Secondary.TButton").grid(
+                row=1, column=2, padx=2, pady=(2, 0), sticky="ew"
+            )
+            if _active_profile.is_central:
+                def _open_central_batch():
+                    from site_apps.central.src.views.batch_reports import open_batch
+                    month_val = self.date_entry.get().strip()[:7] if hasattr(self, 'date_entry') else None
+                    open_batch(self.main_app or self, self.winfo_toplevel(), month_val)
+                ttk.Button(mid_box, text="📦 보고서 일괄 출력", command=_open_central_batch, style="Primary.TButton").grid(
+                    row=0, column=3, rowspan=2, padx=(4, 2), pady=2, sticky="nsew"
+                )
 
         # 3. 중앙 우측: 비파괴검사결과서 편집 도구 (2단 배치)
         right_box = ttk.LabelFrame(top_frame, text="✏️ 비파괴검사결과서 편집", padding=(6, 3))
@@ -942,14 +966,16 @@ class DailyWorkLogTab(ttk.Frame):
             ('MT', '전체(야간)'): '1', ('PT', '전체(주간)'): '26',
             ('PT', '전체(야간)'): '1',
         }
+        qty_widths = {'전일누계': 9, '금일작업': 9, '총누계': 9,
+                      '예상량': 6, '공정률': 6, '불량': 8, '불량률': 6}
         for row_idx, (method, spec) in enumerate(self.qty_rows, start=1):
             ttk.Label(mid_frame, text=method).grid(row=row_idx, column=0, padx=1, pady=2)
             ttk.Label(mid_frame, text=spec).grid(row=row_idx, column=1, padx=1, pady=2)
             
             row_dict = {}
             for col_idx, key in enumerate(['예상량', '전일누계', '금일작업', '총누계', '공정률', '불량', '불량률', '비고'], start=2):
-                ent = ttk.Entry(mid_frame, width=7)
-                ent.grid(row=row_idx, column=col_idx, padx=1, pady=2)
+                ent = ttk.Entry(mid_frame, width=qty_widths.get(key, 7))
+                ent.grid(row=row_idx, column=col_idx, padx=1, pady=2, sticky="ew")
                 if key == '예상량':
                     val = self.default_qty.get((method, spec), '')
                     if val:
@@ -3224,7 +3250,14 @@ class DailyWorkLogTab(ttk.Frame):
 
         if not file_path:
             return
-        self.auto_calculate_and_save(show_completion=False)
+        from site_apps.central.src.views.export_progress import export_with_progress
+        from site_apps.central.src.services.report_output import error_detail
+        try:
+            if self.auto_calculate_and_save(show_completion=False) is False:
+                return
+        except Exception as exc:
+            messagebox.showerror('일보 출력 중단', error_detail(exc, '일보 집계 및 저장', self.history_path), parent=self)
+            return
         # Gather all data
         data = {
             'date': self.date_entry.get(),
@@ -3255,28 +3288,44 @@ class DailyWorkLogTab(ttk.Frame):
             if any(val.strip() for val in row_dict.values()):
                 data['ndt_results'].append(row_dict)
 
-        self.save_current_history()
-        if file_path:
-            try:
-                exporter = DailyWorkLogExporter()
-                exporter.generate_excel(data, file_path)
-                messagebox.showinfo("성공", f"엑셀 파일이 생성되었습니다!\n{file_path}")
-            except Exception as e:
-                messagebox.showerror("오류", f"엑셀 출력 중 오류가 발생했습니다:\n{str(e)}")
+        export_with_progress(
+            self,
+            '작업·감독일보 엑셀',
+            file_path,
+            lambda output, notify: DailyWorkLogExporter().generate_excel(data, output),
+        )
+
+    def open_reference_data_dialog(self):
+        """용접사 명단 및 계약 예상물량을 편집하는 기준자료 관리 창을 연다."""
+        ReferenceDataDialog(
+            self.winfo_toplevel(),
+            history_path=self.history_path,
+            on_saved=self._apply_reference_data,
+        )
+
+    def _apply_reference_data(self, ref_data):
+        """저장된 기준자료(용접사·예상물량)를 현재 화면에 즉시 반영한다."""
+        self.welder_names = dict(ref_data.get("welders", {}))
+        self.superseded_welder_ids = set(ref_data.get("superseded_welder_ids", ()))
+        self.welder_ids_by_name = {
+            name: welder_id for welder_id, name in self.welder_names.items()
+        }
+        expected = ref_data.get("expected_quantities", {})
+        self.default_qty = {
+            (method, spec): expected.get(f"{method}_{spec}", "")
+            for method, spec in EXPECTED_QTY_ORDER
+        }
+        for (method, spec), val in self.default_qty.items():
+            row_dict = getattr(self, 'qty_entries', {}).get(f"{method}_{spec}")
+            if row_dict and '예상량' in row_dict:
+                ent = row_dict['예상량']
+                ent.delete(0, tk.END)
+                if val:
+                    ent.insert(0, val)
+        self._refresh_ndt_history_choices()
 
     def export_ndt_summary(self):
-        try:
-            from site_apps.central.src.ndt_summary_exporter import NDTSummaryExporter
-        except ImportError:
-            NDTSummaryExporter = None
-
-        try:
-            with open(self.history_path, 'r', encoding='utf-8') as f:
-                history = json.load(f)
-        except Exception as e:
-            messagebox.showerror("오류", f"데이터 파일을 읽는 데 실패했습니다:\n{str(e)}")
-            return
-            
+        from site_apps.central.src.views.export_progress import export_with_progress
         file_path = filedialog.asksaveasfilename(
             defaultextension=".xlsx",
             filetypes=[("Excel files", "*.xlsx")],
@@ -3285,26 +3334,29 @@ class DailyWorkLogTab(ttk.Frame):
         )
         if not file_path:
             return
-            
-        try:
-            if NDTSummaryExporter is None:
-                raise ImportError("NDTSummaryExporter 모듈을 불러올 수 없습니다.")
-            exporter = NDTSummaryExporter(history)
-            exporter.generate(file_path)
-            messagebox.showinfo("완료", "NDT 누계 대장 엑셀 파일이 성공적으로 생성되었습니다.")
-            os.startfile(os.path.dirname(file_path))
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            messagebox.showerror("오류", f"NDT 누계 대장 생성 중 오류가 발생했습니다:\n{str(e)}")
 
-    def export_monthly_report(self):
+        history_path = self.history_path
+
+        def write(output, notify):
+            from site_apps.central.src.ndt_summary_exporter import NDTSummaryExporter
+            notify('작업일보 이력 읽기')
+            with open(history_path, encoding='utf-8') as stream:
+                history = json.load(stream)
+            notify('검사 수량 집계')
+            exporter = NDTSummaryExporter(history)
+            notify('누계 대장 작성')
+            exporter.generate(output)
+
+        export_with_progress(self, 'NDT 누계 대장 엑셀', file_path, write, show_folder=True)
+
+    def export_monthly_report(self, month=None):
+        from site_apps.central.src.services.monthly_template import last_template, remember_template, remember_monthly_output
+        from site_apps.central.src.views.date_controls import MonthPicker, report_date
         # 1. 설정 다이얼로그
         top = tk.Toplevel(self)
         top.title("월간진도보고서 엑셀 출력")
-        # Allow enough vertical space for all fields and the generate button.
-        top.geometry("620x470")
-        top.minsize(620, 470)
+        top.geometry("620x510")
+        top.minsize(620, 510)
         top.transient(self)
         top.grab_set()
         
@@ -3314,14 +3366,8 @@ class DailyWorkLogTab(ttk.Frame):
         f_date = ttk.Frame(top)
         f_date.pack(pady=10)
         
-        now = datetime.now()
-        ttk.Label(f_date, text="누적 종료 연도:").pack(side=tk.LEFT, padx=5)
-        year_var = tk.StringVar(value="2027")
-        ttk.Spinbox(f_date, from_=2020, to=2030, textvariable=year_var, width=6).pack(side=tk.LEFT)
-        
-        ttk.Label(f_date, text="종료 월:").pack(side=tk.LEFT, padx=5)
-        month_var = tk.StringVar(value="08")
-        ttk.Spinbox(f_date, from_=1, to=12, textvariable=month_var, width=4, format="%02.0f").pack(side=tk.LEFT)
+        ttk.Label(f_date, text="집계 종료 월").pack(side=tk.LEFT, padx=5)
+        period = MonthPicker(f_date, month)
 
         # 집계 범위 선택
         f_scope = ttk.LabelFrame(top, text="집계 범위", padding=(10, 5))
@@ -3345,23 +3391,25 @@ class DailyWorkLogTab(ttk.Frame):
         f_create_date = ttk.Frame(top)
         f_create_date.pack(pady=5)
         ttk.Label(f_create_date, text="작성일자:").pack(side=tk.LEFT, padx=5)
-        create_date_var = tk.StringVar(value=now.strftime("%Y. %m. %d."))
-        ttk.Entry(f_create_date, textvariable=create_date_var, width=15).pack(side=tk.LEFT)
+        created = report_date(f_create_date, period)[0]
         
         # 템플릿 파일 선택 (기본값)
         f_tmpl = ttk.Frame(top)
         f_tmpl.pack(pady=10, fill=tk.X, padx=10)
         ttk.Label(f_tmpl, text="템플릿:").pack(side=tk.LEFT)
         
-        tmpl_var = tk.StringVar(value=os.path.join(
-            os.path.expanduser("~"), "Desktop", "템플릿_최종완성본_V70.xlsx"
-        ))
-        ttk.Entry(f_tmpl, textvariable=tmpl_var, width=35).pack(side=tk.LEFT, padx=5)
+        tmpl_var = tk.StringVar(value=last_template())
+        ttk.Entry(f_tmpl, textvariable=tmpl_var).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
         
         def browse_tmpl():
-            path = filedialog.askopenfilename(filetypes=[("Excel", "*.xlsx")], title="템플릿 선택")
+            path = filedialog.askopenfilename(
+                parent=top,
+                initialdir=os.path.dirname(tmpl_var.get()) or None,
+                filetypes=[("Excel", "*.xlsx")],
+                title="월간진도보고서 양식 선택",
+            )
             if path: tmpl_var.set(path)
-        ttk.Button(f_tmpl, text="...", width=3, command=browse_tmpl).pack(side=tk.LEFT)
+        ttk.Button(f_tmpl, text="양식 선택", command=browse_tmpl).pack(side=tk.LEFT)
 
         # 월별 발주자 보고자료 선택 (선택하지 않으면 16페이지는 빈 표 유지)
         f_owner = ttk.Frame(top)
@@ -3392,8 +3440,18 @@ class DailyWorkLogTab(ttk.Frame):
         generation_status = tk.StringVar(master=top, value="생성 대기")
         ttk.Label(top, textvariable=generation_status).pack(anchor="w", padx=14, pady=8)
 
+        progress_bar = ttk.Progressbar(top, maximum=9)
+        progress_bar.pack(fill='x', padx=14)
+        stages = ('작업일보 집계', '검사 실적과 이월 수량', '기성 청구와 재고', '엑셀 작성',
+                  '표와 페이지 여백', '비파괴검사 내역', '공정사진 배치', '인쇄 영역', '파일 저장')
+
         def set_generation_stage(stage):
             self.monthly_report_active_stage = stage
+            for index, prefix in enumerate(stages):
+                if stage.startswith(prefix):
+                    progress_bar['value'] = index
+                    stage = f'{index+1}/{len(stages)} 단계  ·  {stage}'
+                    break
             generation_status.set(stage)
 
         def close_dialog():
@@ -3405,16 +3463,16 @@ class DailyWorkLogTab(ttk.Frame):
         def do_generate():
             if getattr(self, "monthly_report_active_stage", None):
                 return
-            ym = f"{year_var.get()}-{month_var.get().zfill(2)}"
-            tmpl_path = tmpl_var.get()
+            ym = period.get()
+            tmpl_path = tmpl_var.get().strip().strip('"')
             owner_report_path = owner_report_var.get().strip()
             scope = scope_var.get()
             doc_num = doc_var.get().strip()
-            create_date = create_date_var.get().strip()
+            create_date = created.get_date().strftime('%Y. %m. %d.')
             history_path = self.history_path
             
-            if not os.path.exists(tmpl_path):
-                messagebox.showerror("오류", f"템플릿 파일을 찾을 수 없습니다.\n{tmpl_path}")
+            if not os.path.isfile(tmpl_path) or not tmpl_path.lower().endswith('.xlsx'):
+                messagebox.showerror("양식 확인", "‘양식 선택’에서 월간진도보고서 양식(.xlsx)을 선택해 주세요.", parent=top)
                 return
             if owner_report_path and not os.path.exists(owner_report_path):
                 messagebox.showerror(
@@ -3433,6 +3491,18 @@ class DailyWorkLogTab(ttk.Frame):
                 filetypes=[("Excel", "*.xlsx")]
             )
             if not save_path: return
+
+            decisions = Queue()
+
+            def confirm_checks(issues, latest):
+                messages.put(("checks", (issues, latest)))
+                return decisions.get()
+
+            def release_worker(event):
+                if event.widget is top:
+                    decisions.put(False)
+
+            destroy_binding = top.bind("<Destroy>", release_worker, add="+")
             
             def generate():
                 try:
@@ -3441,10 +3511,13 @@ class DailyWorkLogTab(ttk.Frame):
                         create_date=create_date, owner_report_path=owner_report_path or None,
                         report_scope=scope,
                         progress=lambda stage: messages.put(("stage", stage)),
+                        confirm_checks=confirm_checks,
                     )
                     messages.put(("result", result))
+                except ReportCancelled as error:
+                    messages.put(("cancelled", str(error)))
                 except Exception as error:
-                    messages.put(("error", str(error)))
+                    messages.put(("error", error))
 
             def poll_progress():
                 while True:
@@ -3456,13 +3529,41 @@ class DailyWorkLogTab(ttk.Frame):
                     if kind == "stage":
                         set_generation_stage(value)
                         continue
+                    if kind == "checks":
+                        issues, latest = value
+                        set_generation_stage(f"검토 대상 {len(issues)}건")
+                        proceed = False
+                        try:
+                            proceed = self._confirm_monthly_checks(top, ym, scope, issues, latest)
+                        except tk.TclError as error:
+                            if top.winfo_exists():
+                                messagebox.showerror("검토 창 오류", str(error), parent=top)
+                        finally:
+                            decisions.put(proceed)
+                        continue
+                    last_stage = self.monthly_report_active_stage or "생성 준비"
+                    top.unbind("<Destroy>", destroy_binding)
                     self.monthly_report_active_stage = None
                     generate_button.config(state="normal")
-                    if kind == "error":
+                    if kind == "cancelled":
+                        generation_status.set(value)
+                    elif kind == "error":
                         generation_status.set("생성 실패")
-                        messagebox.showerror("오류", f"생성 중 오류 발생:\n{value}", parent=top)
+                        from site_apps.central.src.services.report_output import error_detail
+                        messagebox.showerror(
+                            '월간진도보고서 생성 실패',
+                            error_detail(value, last_stage.rstrip('…'), save_path),
+                            parent=top,
+                        )
                     elif value:
+                        progress_bar['value'] = len(stages)
                         generation_status.set("저장 완료")
+                        try:
+                            remember_template(tmpl_path)
+                            if scope == 'month':
+                                remember_monthly_output(ym, value)
+                        except (OSError, ValueError) as error:
+                            messagebox.showwarning("보고서 경로", f"보고서는 저장했지만 경로를 기억하지 못했습니다.\n{error}", parent=top)
                         messagebox.showinfo("성공", f"월간진도보고서가 생성되었습니다.\n{value}", parent=top)
                         try:
                             os.startfile(value)
@@ -3476,15 +3577,61 @@ class DailyWorkLogTab(ttk.Frame):
                     return
 
             generate_button.config(state="disabled")
+            progress_bar['value'] = 0
             set_generation_stage("생성 준비 중…")
             try:
                 Thread(target=generate, name="central-monthly-report", daemon=False).start()
             except RuntimeError as error:
-                messages.put(("error", str(error)))
+                messages.put(("error", error))
             top.after(50, poll_progress)
                 
         generate_button = ttk.Button(top, text="보고서 생성", command=do_generate)
         generate_button.pack(side=tk.BOTTOM, pady=18, ipadx=24, ipady=6)
+
+    @staticmethod
+    def _confirm_monthly_checks(parent, month, scope, issues, latest):
+        from tkinter.scrolledtext import ScrolledText
+        dialog = tk.Toplevel(parent)
+        dialog.title("월간진도보고서 생성 전 검토")
+        dialog.transient(parent)
+        dialog.geometry("840x490")
+        kind = "전체누적" if scope == "cumulative" else "월간"
+        ttk.Label(
+            dialog,
+            text=f"{month}  {kind}    마지막 작업일보 {latest}    검토 대상 {len(issues)}건",
+            font=("맑은 고딕", 12, "bold"),
+        ).pack(anchor="w", padx=16, pady=10)
+        ttk.Label(dialog, text="월간진도보고서 수치·누계·상세 내역에 확인이 필요한 항목이 있습니다.").pack(anchor="w", padx=16)
+        accepted = False
+
+        def accept():
+            nonlocal accepted
+            accepted = True
+            dialog.destroy()
+
+        controls = ttk.Frame(dialog)
+        controls.pack(side="bottom", fill="x", padx=16, pady=12)
+        ttk.Button(controls, text="확인 후 생성", command=accept).pack(side="right")
+        back = ttk.Button(controls, text="돌아가기", command=dialog.destroy)
+        back.pack(side="right", padx=8)
+        body = ScrolledText(dialog, wrap="word", font=("맑은 고딕", 10), padx=8, pady=6)
+        body.pack(fill="both", expand=True, padx=16, pady=8)
+        content = "\n".join(f"{i}. {line}" for i, line in enumerate(issues, 1))
+        body.insert("1.0", content)
+        body.configure(state="disabled")
+
+        def copy_all():
+            dialog.clipboard_clear()
+            dialog.clipboard_append(content)
+
+        ttk.Button(controls, text="전체 복사", command=copy_all).pack(side="left")
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
+        dialog.grab_set()
+        back.focus_set()
+        parent.wait_window(dialog)
+        if parent.winfo_exists():
+            parent.grab_set()
+        return accepted
 
     def load_history(self):
         try:
@@ -3538,9 +3685,14 @@ class DailyWorkLogTab(ttk.Frame):
             with open(temp_path, 'w', encoding='utf-8') as f:
                 json.dump(history, f, ensure_ascii=False, indent=4)
             if expected_mtime is not None:
-                shutil.copy2(self.history_path, self.history_path + '.backup.json')
+                from site_apps.central.src.services.history_restore import backup_paths
+                slots = backup_paths(self.history_path)
+                for src_slot, dst_slot in zip(reversed(slots[:-1]), reversed(slots[1:])):
+                    if src_slot.exists():
+                        shutil.copy2(src_slot, dst_slot)
+                shutil.copy2(self.history_path, slots[0])
             verify_version()
-            os.replace(temp_path, self.history_path)
+            replace_runtime_file(temp_path, self.history_path)
         finally:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
@@ -3657,6 +3809,13 @@ class DailyWorkLogTab(ttk.Frame):
         self._loaded_log_date = current_date
         self._saved_log_fields = deepcopy({key: value for key, value in data.items() if key != 'process_photos'})
         self._log_baseline = self._capture_log_input()
+        try:
+            from site_apps.central.src.site_profile import get_active_profile
+            if get_active_profile().is_central:
+                from site_apps.central.src.sync_google_sheet import push_work_log_async
+                push_work_log_async(current_date, data)
+        except Exception:
+            pass
 
     def _capture_log_input(self):
         """Capture editable values without saving or including the date selector."""
@@ -4000,7 +4159,9 @@ class DailyWorkLogTab(ttk.Frame):
                     if shift_str == '야간':
                         spec_key += '-야간'
                     comp = f"PAUT_{spec_key}"
-                    if comp in today_qty: today_qty[comp] += val
+                    if comp in today_qty:
+                        today_qty[comp] += val
+                        today_rejects[comp] += paut_retest_length(val, row_entries['Joint No.'].get())
                         
             elif method == 'MT':
                 val = float(row_entries['MT'].get() or 0)
@@ -4113,22 +4274,23 @@ class DailyWorkLogTab(ttk.Frame):
             if rt_expected > 0:
                 self.qty_entries['RT_소계']['공정률'].insert(0, f"{(rt_total / rt_expected) * 100:.1f}")
                 
-        # RT_RE is a subset of the inspected films. 불량과 불량률도 총누계 기준이다.
+        # RT는 필름 수, PAUT는 검사 길이(m)를 기준으로 누적한다.
+        today_rejects['PAUT_소계'] = sum(v for k, v in today_rejects.items() if k.startswith('PAUT_') and k != 'PAUT_소계')
         today_rejects['RT_소계'] = sum(value for key, value in today_rejects.items() if key.startswith('RT_') and key != 'RT_소계')
         for key, entries in self.qty_entries.items():
-            if not key.startswith('RT_'):
+            if not key.startswith(('RT_', 'PAUT_')):
                 continue
             total = float(entries['총누계'].get() or 0)
             previous_defects = prev_data.get('qty_data', {}).get(key, {}).get('불량', '0') or '0'
             try:
-                previous_defects = int(float(str(previous_defects).replace(',', '')))
+                previous_defects = float(str(previous_defects).replace(',', ''))
             except (TypeError, ValueError):
                 previous_defects = 0
             defects = previous_defects + today_rejects.get(key, 0)
             if '불량' in entries:
                 entries['불량'].delete(0, tk.END)
                 if defects:
-                    entries['불량'].insert(0, str(defects))
+                    entries['불량'].insert(0, format_val(key, defects))
             if '불량률' in entries:
                 entries['불량률'].delete(0, tk.END)
                 entries['불량률'].insert(0, f'{defects / total * 100:.1f}' if total and defects else '')
