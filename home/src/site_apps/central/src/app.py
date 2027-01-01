@@ -454,76 +454,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.root.bind_class("TCombobox", "<MouseWheel>", lambda e: "break")
         self.root.bind_class("TEntry", "<MouseWheel>", lambda e: "break")
         
-        self.style = ttk.Style()
-        try:
-            self.style.theme_use('clam') # Use 'clam' theme for better grid line visibility
-        except tk.TclError:
-            pass
-            
-        self.style.configure(".", font=('Malgun Gothic', 11))
-        self.style.configure("Treeview.Heading",
-                             font=('Malgun Gothic', 10, 'bold'),
-                             background='#E7EFF6',
-                             foreground='#203C55',
-                             relief='raised',
-                             padding=[6, 4])
-        self.style.map("Treeview.Heading",
-                       background=[('active', '#dbe3eb'), ('pressed', '#cfd8dc')])
-        self.style.configure("Treeview", font=('Malgun Gothic', 10), rowheight=32)
-        
-        # Detect system background color for tk widgets (Canvas, Text)
-        self.theme_bg = self.root.cget('bg')
-        if not self.theme_bg or self.theme_bg == 'SystemButtonFace':
-             # Fallback/Modern check for Windows
-             try:
-                 self.theme_bg = self.style.lookup('TFrame', 'background')
-             except tk.TclError:
-                 self.theme_bg = '#f0f0f0' # Standard Windows gray
-        
-        # --- 앱 탭별/위젯별 모던 파스텔 아기자기 공통 스타일 정의 ---
-        try:
-            # 1. 메인 및 서브 탭 디자인 (도톰하고 세련된 라운드 탭 스타일)
-            self.style.configure("TNotebook", background=self.theme_bg, tabmargins=[3, 3, 3, 0])
-            self.style.configure("TNotebook.Tab",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 padding=[12, 5],
-                                 background='#e2e5e8',
-                                 foreground='#555555',
-                                 borderwidth=1)
-            self.style.map("TNotebook.Tab",
-                           background=[("selected", "#ffffff"), ("active", "#f0f4f8")],
-                           foreground=[("selected", "#18568B"), ("active", "#0d47a1")])
-
-            # 2. 그룹 상자 (LabelFrame) 제목 및 테두리 정돈
-            self.style.configure("TLabelframe", background=self.theme_bg, bordercolor='#cfd8dc')
-            self.style.configure("TLabelframe.Label",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 foreground='#37474f',
-                                 background=self.theme_bg)
-
-            # Use the same control height and state order across all business tabs.
-            self.style.configure("TButton", font=('Malgun Gothic', 10), padding=[8, 4])
-            palettes = {
-                # foreground, background, border, hover, pressed
-                "Primary":   ("#FFFFFF", "#18568B", "#154A77", "#134976", "#103B60"),
-                "Action":    ("#125744", "#E0F3ED", "#97C9BA", "#C9E9DF", "#B3DED1"),
-                "Info":      ("#164B75", "#E8F2FC", "#A6C6E3", "#D6E8F8", "#C4DDF4"),
-                "Warning":   ("#784000", "#FFF3DD", "#E4BD80", "#FFE8BE", "#F9D698"),
-                "Danger":    ("#972433", "#FFF1F2", "#E7B4BC", "#FFDFE3", "#FAC7CD"),
-                "Secondary": ("#33485C", "#F5F8FB", "#C3D0DC", "#E7EFF6", "#D6E3EF"),
-            }
-            for role, (ink, fill, border, hover, pressed) in palettes.items():
-                name = role + ".TButton"
-                weight = "normal" if role in ("Secondary", "Danger") else "bold"
-                self.style.configure(name, font=('Malgun Gothic', 10, weight),
-                                     background=fill, foreground=ink, bordercolor=border)
-                self.style.map(name, background=[("disabled", "#E9EEF3"), ("pressed", pressed),
-                                                 ("active", hover)],
-                               foreground=[("disabled", "#647484"), ("!disabled", ink)])
-            self.style.map("Treeview", background=[("selected", "#18568B")],
-                           foreground=[("selected", "#FFFFFF")])
-        except Exception:
-            pass
+        from site_apps.central.src.views.desktop_theme import configure_theme, SURFACE
+        self.style = configure_theme(self.root)
+        self.theme_bg = SURFACE
 
         # Detachable Windows State (pop-up support)
         self.detached_windows = {}
@@ -561,11 +494,15 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
         # 중앙지사에서 선택한 클라우드 재고 파일을 우선 사용한다.
         from site_apps.central.src.data_sync import get_business_data_dir, get_external_data_root
+        from site_apps.central.src.services.inventory_backup import directory as backup_directory
+        from site_apps.central.src.views.inventory_backup import startup_restore
         cloud_inventory = os.path.join(get_business_data_dir(), 'Material_Inventory.xlsx')
+        if (get_external_data_root() or os.path.isfile(cloud_inventory)
+                or (not os.path.isfile(self.db_path) and backup_directory(cloud_inventory).is_dir())):
+            self.db_path = cloud_inventory
+        startup_restore(self.root, self.db_path)
         if get_external_data_root() and not os.path.isfile(cloud_inventory):
             raise FileNotFoundError(f'중앙지사 운영 재고 파일이 없습니다: {cloud_inventory}')
-        if os.path.isfile(cloud_inventory):
-            self.db_path = cloud_inventory
 
         # db_path 확정
         
@@ -611,6 +548,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.hidden_sites = ["초안", "롯데현장"]  # [NEW] Default hidden sites as requested
         
         self.load_data()
+        if self._inventory_load_failed and startup_restore(self.root, self.db_path, load_failed=True):
+            self.load_data()
         
         # Centralized list of Carestream films for suggestions
         self.carestream_films = [
@@ -905,8 +844,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             }
             self.materials_df = pd.concat([self.materials_df, pd.DataFrame([new_row])], ignore_index=True)
         
-        self.save_data()
-        messagebox.showinfo("마이그레이션 완료", "기존 데이터가 새로운 형식으로 변환되었습니다.")
+        messagebox.showinfo("자재 형식 변환", "기존 자료를 새 형식으로 불러왔습니다. 다음 저장 시 파일에 반영됩니다.")
 
     def register_new_material(self, name, model='', sn='', persist=True, **kwargs):
         """Helper to register a new material in the master list summerly"""
@@ -1106,14 +1044,23 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         if not hasattr(self, "_inventory_path_status"):
             return
         path = os.path.abspath(self.db_path)
+        problem = ''
         if getattr(self, "_inventory_load_failed", False):
+            problem = '재고 불러오기 실패'
             path += " (불러오기 실패)"
         elif not os.path.isfile(path):
+            problem = '재고 파일 없음'
             path += " (파일 없음)"
         self._inventory_path_status.set(path)
         sync = getattr(self, "_last_sync_success_at", "") or "기록 없음"
         save = getattr(self, "_inventory_save_status", "이번 실행에서 저장 기록 없음")
-        self._operating_data_status.set(f"모바일 동기화 성공  {sync}    |    재고 저장  {save}")
+        backup = '    |    최신 백업 실패 · 자료 백업에서 재시도' if getattr(self, '_inventory_backup_failed', False) else ''
+        self._operating_data_status.set(f"최근 모바일 동기화 성공  {sync}    |    재고 저장  {save}{backup}")
+        if hasattr(self, '_inventory_indicator'):
+            if not problem and save.startswith('실패'):
+                problem = '재고 저장 실패'
+            self._inventory_indicator.configure(text=problem or '재고 경로',
+                                                foreground='#972433' if problem else '#18568B')
         if hasattr(self, '_handoff_status'):
             from site_apps.central.src.services.work_handoff import describe
             self._handoff_status.set(describe(self))
@@ -1177,19 +1124,25 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         return [tuple(x) for x in df[['Name', 'Spec', 'Unit', 'Rate']].values]
 
     def create_widgets(self):
-        status = ttk.Frame(self.root, padding=(10, 3))
+        status = ttk.Frame(self.root, padding=(12, 4))
         status.pack(side='bottom', fill='x')
         self._inventory_path_status = tk.StringVar(master=status)
         self._operating_data_status = tk.StringVar(master=status)
         self._handoff_status = tk.StringVar(master=status)
         path_row = ttk.Frame(status)
         path_row.pack(fill='x')
-        ttk.Label(path_row, text="재고 경로").pack(side='left', padx=(0, 8))
+        self._inventory_indicator = ttk.Label(path_row, font=('맑은 고딕', 10, 'bold'))
+        self._inventory_indicator.pack(side='left', padx=(0, 8))
+        from site_apps.central.src.views.desktop_theme import add_navigation
         from site_apps.central.src.views.work_overview import open_overview
         ttk.Button(path_row, text='업무 현황 · 월 마감', style='Primary.TButton',
                    command=lambda: open_overview(self)).pack(side='right', padx=(8, 0))
+        add_navigation(path_row, self)
+        from site_apps.central.src.views.inventory_backup import add_backup_menu
+        add_backup_menu(path_row, self)
         ttk.Entry(path_row, textvariable=self._inventory_path_status, state='readonly').pack(side='left', fill='x', expand=True)
-        ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
+        ttk.Label(status, textvariable=self._operating_data_status, foreground='#37546D',
+                  font=('맑은 고딕', 10)).pack(anchor='w', pady=(3, 0))
         handoff = ttk.Label(status, textvariable=self._handoff_status, justify='left')
         handoff.pack(fill='x')
         status.bind('<Configure>', lambda e: handoff.configure(wraplength=max(240, e.width - 24)))
@@ -1411,6 +1364,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.cb_filter_model.set("전체")
         self.cb_filter_eq.set("전체")
         self.search_var.set("")
+        self.chk_show_all_equipment_var.set(True)
         self.update_stock_view()
 
     def save_material_edits(self, *args, **kwargs):
@@ -2446,6 +2400,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         if hasattr(self, 'budget_fill_status'):
             self.budget_fill_status.set("저장된 예산서 불러옴")
         self._budget_baseline = self._capture_budget_input()
+        if hasattr(self, 'form_draft'):
+            self.form_draft.flush()
 
     def fill_budget_from_actuals(self, *args, **kwargs):
         from site_apps.central.src.views.budget_view import fill_budget_from_actuals_impl
@@ -2466,14 +2422,23 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         site = self.cb_budget_site.get().strip()
         if not site or site == '전체':
             messagebox.showwarning("입력 오류", "현장명을 입력해주세요.")
+            self.cb_budget_site.focus_set()
             return
 
+        invalid_key = ''
         try:
             def _get(attr):
+                nonlocal invalid_key
                 widget = getattr(self, attr, None)
                 if widget is None:
                     return 0.0
-                text = str(widget.get()).replace(',', '').strip()
+                invalid_key = attr
+                text = str(widget.get()).strip()
+                if ',' in text:
+                    import re
+                    if not re.fullmatch(r'[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?', text):
+                        raise ValueError('천 단위 쉼표 위치를 확인하세요. 예) 1,200,000')
+                    text = text.replace(',', '')
                 try:
                     value = float(text or 0)
                 except (ValueError, TypeError):
@@ -2501,8 +2466,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             a_prof = a_rev - (a_lab + a_mat + a_exp + a_out)
             a_note = getattr(self, 'ent_budget_actual_note').get().strip() if hasattr(self, 'ent_budget_actual_note') else ""
             a_period = getattr(self, 'ent_budget_actual_period').get().strip() if hasattr(self, 'ent_budget_actual_period') else ""
-        except ValueError:
-            messagebox.showerror("입력 오류", "금액은 숫자여야 합니다.")
+        except ValueError as error:
+            fields = {'revenue': '계약금액', 'unit_price': '매출금액', 'labor': '노무비',
+                      'material': '재료비', 'expense': '경비', 'outsource': '외주비'}
+            invalid = getattr(self, invalid_key, None)
+            group = '실적' if invalid_key.startswith('ent_budget_actual_') else '예산'
+            field = fields.get(invalid_key.removeprefix('ent_budget_').removeprefix('actual_'), '금액')
+            messagebox.showerror("입력 오류", f"{group} {field} 항목을 확인하세요.\n{error}", parent=self.root)
+            if invalid is not None:
+                invalid.focus_set()
+                invalid.selection_range(0, 'end')
             return
 
         new_data = {
@@ -2574,17 +2547,20 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             self.budget_df = original
             messagebox.showerror('예산 저장 실패', f'{error}\n기존 예산 기록을 복원했습니다.', parent=self.root)
             return
-        self._budget_loaded_site = site
-        self._budget_baseline = self._capture_budget_input()
-        messagebox.showinfo("성공", f"'{site}' 현장의 예산 정보가 저장/수정되었습니다.")
-
-        # [NEW] Refresh UI to show the updated data in comparison rows immediately
-        self.update_budget_view()
-
-        if 'budget' in self.detached_windows: self._refresh_detached_budget()
-        # [NEW] 저장 후 현장 목록 갱신 (새로 기입한 현장명 반영)
-        self.refresh_inquiry_filters()
-        # self.clear_budget_form() # [UX] Don't clear immediately so user can verify
+        try:
+            self._budget_loaded_site = site
+            self._budget_baseline = self._capture_budget_input()
+            if hasattr(self, 'form_draft'):
+                self.form_draft.flush()
+            self.update_budget_view()
+            if 'budget' in self.detached_windows:
+                self._refresh_detached_budget()
+            self.refresh_inquiry_filters()
+        except Exception as error:
+            messagebox.showwarning('예산 저장 완료',
+                f'{site} 현장 예산은 저장됐지만 화면 갱신에 실패했습니다. 다시 조회해 주세요.\n{error}', parent=self.root)
+            return True
+        messagebox.showinfo("예산 저장 완료", f"'{site}' 현장의 예산 정보를 저장했습니다.", parent=self.root)
         return True
 
     def _toggle_hidden_site(self, site, hide=True):
@@ -2643,6 +2619,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             # [NEW] 삭제 후 현장 목록 갱신
             self.refresh_inquiry_filters()
             self.clear_budget_form()
+            self._budget_baseline = self._capture_budget_input()
+            if hasattr(self, 'form_draft'):
+                self.form_draft.flush()
 
 
     def clear_budget_form(self):
@@ -3954,6 +3933,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 if combo is not None and hasattr(combo, 'set'):
                     combo.set('전체')
             
+            if hasattr(self, 'daily_search'):
+                self.daily_search.delete(0, 'end')
             # Restore the full site list after a company-specific search.
             self.refresh_inquiry_filters()
             self.update_daily_usage_view()

@@ -726,9 +726,10 @@ class NDTCalculatorTab(ttk.Frame):
         controls = ttk.Frame(panel)
         controls.pack(fill=tk.X)
         ttk.Label(controls, text="금회 시작일").pack(side=tk.LEFT)
-        ttk.Entry(controls, textvariable=self.forecast_start, width=12).pack(side=tk.LEFT, padx=5)
-        ttk.Button(controls, text="새로고침", command=self._refresh_progress).pack(side=tk.LEFT)
-        ttk.Button(controls, text="시작일 저장", command=self._save_log_start).pack(side=tk.LEFT, padx=4)
+        from site_apps.central.src.views.date_controls import OptionalDate
+        OptionalDate(controls, '금회 시작일 선택', self.forecast_start).pack(side=tk.LEFT, padx=5)
+        ttk.Button(controls, text="새로고침", width=8, command=self._refresh_progress).pack(side=tk.LEFT)
+        ttk.Button(controls, text="시작일 저장", width=10, command=self._save_log_start).pack(side=tk.LEFT, padx=4)
         self.log_period = ttk.Label(panel, wraplength=425)
         self.log_period.pack(anchor="w", pady=4)
         self.log_amount = ttk.Label(panel, font=("맑은 고딕", 11, "bold"), foreground="#1458a0")
@@ -791,7 +792,7 @@ class NDTCalculatorTab(ttk.Frame):
         info_frame1.pack(fill=tk.X, pady=(0, 5))
         ttk.Label(info_frame1, text="• 검사일자:", font=("Arial", 10, "bold")).pack(side=tk.LEFT)
         self.date_var = tk.StringVar(value=datetime.now().strftime('%Y-%m-%d'))
-        self.date_entry = DateEntry(info_frame1, textvariable=self.date_var, width=13, date_pattern='yyyy-mm-dd', background='darkblue', foreground='white', borderwidth=2)
+        self.date_entry = DateEntry(info_frame1, textvariable=self.date_var, width=13, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', background='darkblue', foreground='white', borderwidth=2)
         self.date_entry.pack(side=tk.LEFT, padx=5)
         
         ttk.Label(info_frame1, text="• 업체명:", font=("Arial", 10, "bold")).pack(side=tk.LEFT, padx=(10, 0))
@@ -898,7 +899,7 @@ class NDTCalculatorTab(ttk.Frame):
         self.billing_end_date = tk.StringVar(value=datetime.now().strftime('%Y-%m-%d'))
         
         try:
-            self.ent_billing_start = DateEntry(lbl_frame, textvariable=self.billing_start_date, width=12, date_pattern='yyyy-mm-dd', background='darkblue', foreground='white', borderwidth=2)
+            self.ent_billing_start = DateEntry(lbl_frame, day=1, textvariable=self.billing_start_date, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', background='darkblue', foreground='white', borderwidth=2)
             self.ent_billing_start.pack(side=tk.LEFT)
         except Exception:
             self.ent_billing_start = ttk.Entry(lbl_frame, textvariable=self.billing_start_date, width=12)
@@ -907,7 +908,7 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Label(lbl_frame, text=" ~ ", font=('Malgun Gothic', 9, 'bold')).pack(side=tk.LEFT)
         
         try:
-            self.ent_billing_end = DateEntry(lbl_frame, textvariable=self.billing_end_date, width=12, date_pattern='yyyy-mm-dd', background='darkblue', foreground='white', borderwidth=2)
+            self.ent_billing_end = DateEntry(lbl_frame, textvariable=self.billing_end_date, width=12, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', background='darkblue', foreground='white', borderwidth=2)
             self.ent_billing_end.pack(side=tk.LEFT)
         except Exception:
             self.ent_billing_end = ttk.Entry(lbl_frame, textvariable=self.billing_end_date, width=12)
@@ -1081,7 +1082,7 @@ class NDTCalculatorTab(ttk.Frame):
         ttk.Button(billing_actions, text="🔍 조회(일보 연동)", command=self.import_from_work_log, style="Primary.TButton").pack(side=tk.LEFT, padx=(0, 2))
         ttk.Button(billing_actions, text="📑 기성청구(엑셀)", command=self.export_to_excel, style="Action.TButton").pack(side=tk.LEFT, padx=2)
         ttk.Button(billing_actions, text="📊 구간/라인별 기성청구", command=self.open_section_line_billing_dialog, style="Primary.TButton").pack(side=tk.LEFT, padx=2)
-        ttk.Button(management_row, text="🧹 기록 초기화", command=self.clear_records, style="Warning.TButton").pack(side=tk.RIGHT, padx=2)
+        ttk.Button(management_row, text="🧹 기록 초기화", command=self.clear_records, style="Danger.TButton").pack(side=tk.RIGHT, padx=2)
         ttk.Button(management_row, text="🗑️ 선택 삭제", command=self.delete_selected_records, style="Danger.TButton").pack(side=tk.RIGHT, padx=2)
         ttk.Button(management_row, text="☑️ 전체 선택", command=self.select_all_records, style="Secondary.TButton").pack(side=tk.RIGHT, padx=2)
         billing_actions.pack(in_=management_row, side=tk.LEFT)
@@ -1617,7 +1618,7 @@ class NDTCalculatorTab(ttk.Frame):
         self._log_conflicts = []
         start = self.forecast_start.get().strip()
         if not start:
-            self.log_period.configure(text="금회 시작일을 YYYY-MM-DD로 입력하세요.")
+            self.log_period.configure(text="달력에서 금회 시작일을 선택하세요.")
             return
         try:
             datetime.strptime(start, "%Y-%m-%d")

@@ -80,12 +80,16 @@ class PnLDashboardTab(ttk.Frame):
 
     def _build_ui(self):
         # 1. Top Control Bar
-        ctrl = ttk.Frame(self, padding=(12, 8, 12, 4))
-        ctrl.pack(fill="x")
+        from site_apps.central.src.views.desktop_theme import toolbar_groups
+        header = ttk.Frame(self, padding=(12, 8, 12, 4))
+        header.pack(fill="x")
+        tools = ttk.Frame(header)
+        tools.pack(fill='x')
+        ctrl, options = toolbar_groups(tools)
 
         ttk.Label(
             ctrl,
-            text="📊 일일 기성 vs 투입원가 손익 대시보드",
+            text="일일 기성·투입원가 손익",
             font=("맑은 고딕", 12, "bold"),
         ).pack(side="left", padx=(0, 14))
 
@@ -97,20 +101,20 @@ class PnLDashboardTab(ttk.Frame):
         self.cb_month.bind("<<ComboboxSelected>>", lambda _e: self.refresh_dashboard())
 
         ttk.Button(
-            ctrl, text="🔄 새로고침", command=self.refresh_dashboard, style="Primary.TButton"
+            ctrl, text="새로고침", command=self.refresh_dashboard, style="Primary.TButton"
         ).pack(side="left", padx=(0, 10))
         from site_apps.central.src.views.pnl_review import open_pnl_review
-        ttk.Button(ctrl, text="손익·예산 분석", command=lambda: open_pnl_review(self)).pack(side="left", padx=(0, 8))
+        ttk.Button(ctrl, text="손익·예산 분석", style="Info.TButton", command=lambda: open_pnl_review(self)).pack(side="left", padx=(0, 8))
 
         ttk.Checkbutton(
-            ctrl,
+            options,
             text="본사 간접비(17%) 포함",
             variable=self.include_indirect_var,
             command=self.refresh_dashboard,
         ).pack(side="left", padx=(0, 8))
 
         self._chk_unlogged = ttk.Checkbutton(
-            ctrl,
+            options,
             text="감독일보 미작성일(기성 0원) 표시",
             variable=self.include_unlogged_var,
             command=self.refresh_dashboard,
@@ -119,11 +123,11 @@ class PnLDashboardTab(ttk.Frame):
 
         self.source_text = tk.StringVar()
         ttk.Label(
-            ctrl,
+            header,
             textvariable=self.source_text,
             foreground="#64748b",
-            font=("맑은 고딕", 8),
-        ).pack(side="right")
+            font=("맑은 고딕", 9),
+        ).pack(anchor='e')
 
         # 2. 4 KPI Summary Cards
         kpi_bar = tk.Frame(

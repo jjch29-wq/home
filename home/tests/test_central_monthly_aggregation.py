@@ -64,6 +64,26 @@ class MonthlyAggregationTests(unittest.TestCase):
             materials_df=pd.DataFrame([{'MaterialID':10001,'품목명':'film'}]),
             daily_usage_df=pd.DataFrame([{'Date':'2026-10-23','Site':'A','MaterialID':'10001.0'}]))
 
+    def test_site_totals_include_legacy_rt_cause_without_cost_columns(self):
+        from site_apps.central.src.views.monthly_usage_view import _populate_monthly_summary_trees_impl
+        app = self.fixture()
+        app.detached_windows = {}
+        app.site_summary_tree = MagicMock()
+        app.worker_summary_tree = MagicMock()
+        app.daily_usage_df['검사방법'] = 'RT'
+        app.daily_usage_df['Usage'] = 10
+        app.daily_usage_df['RTK_코드적용부적합'] = 2
+        records = self.prefix(app)
+        _populate_monthly_summary_trees_impl(app, records)
+        self.assertIn('코드적용 부적합', app.site_summary_tree.__setitem__.call_args.args[1])
+        self.assertEqual(app.site_summary_tree.insert.call_count, 2)
+        for call in app.site_summary_tree.insert.call_args_list:
+            values = call.kwargs['values']
+            self.assertEqual(len(values), 22)
+            self.assertEqual(float(values[-3]), 2)
+            self.assertEqual(values[-2], '')
+            self.assertEqual(float(values[-1]), 2)
+
     def test_material_filter_matches_equivalent_ids(self):
         result=self.prefix(self.fixture())
         self.assertEqual(len(result),1)

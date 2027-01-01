@@ -470,9 +470,14 @@ class DailyWorkLogTab(ttk.Frame):
         # 저장된 좌우 프레임 비율·좌측 숨김 상태·결과서 열 너비를 복원한다.
         self._load_work_log_layout_prefs()
 
+        def load_initial_day():
+            self.on_date_change()
+            from site_apps.central.src.views.form_recovery import attach_draft
+            attach_draft(self.main_app, self)
+
         initial_jobs = {
             self.after(200, self._apply_initial_pane_layout),
-            self.after(100, self.on_date_change),
+            self.after(100, load_initial_day),
         }
 
         def cancel_initial_jobs(event):
@@ -713,7 +718,7 @@ class DailyWorkLogTab(ttk.Frame):
         left_box = ttk.LabelFrame(top_frame, text="📌 기본 정보", padding=(6, 3))
         
         ttk.Label(left_box, text="검사일자:").grid(row=0, column=0, padx=(0, 4), pady=2, sticky="e")
-        self.date_entry = DateEntry(left_box, width=12, background='darkblue', foreground='white', borderwidth=2, date_pattern='yyyy-mm-dd')
+        self.date_entry = DateEntry(left_box, width=12, background='darkblue', foreground='white', borderwidth=2, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly')
         self.date_entry.grid(row=0, column=1, padx=(0, 6), pady=2, sticky="w")
         self.date_entry.bind("<<DateEntrySelected>>", self.on_date_change)
         self.date_entry.bind("<Return>", self.on_date_change)
@@ -731,13 +736,13 @@ class DailyWorkLogTab(ttk.Frame):
         self.weather_entry = ttk.Entry(left_box, width=8)
         self.weather_entry.grid(row=0, column=3, padx=(0, 6), pady=2, sticky="w")
         
-        navigation = ttk.Frame(left_box)
+        from site_apps.central.src.views.date_controls import day_navigation
+        navigation = day_navigation(left_box, self._move_log_date)
         navigation.grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 0))
-        for label, offset in (("◀ 전날", -1), ("오늘", 0), ("다음 날 ▶", 1)):
-            ttk.Button(navigation, text=label, width=8,
-                       command=lambda days=offset: self._move_log_date(days)).pack(side="left", padx=(0, 4))
+        self.draft_status = ttk.Label(left_box, font=('맑은 고딕', 9))
+        self.draft_status.grid(row=2, column=4, columnspan=2, sticky='e')
 
-        btn_calc = ttk.Button(left_box, text="💾 자동 집계/저장", command=self.auto_calculate_and_save, style="Action.TButton")
+        btn_calc = ttk.Button(left_box, text="자동 집계·저장", command=self.auto_calculate_and_save, style="Primary.TButton")
         btn_calc.grid(row=0, column=4, padx=(0, 3), pady=2)
         
         btn_delete = ttk.Button(left_box, text="🗑️ 삭제", command=self.delete_current_date_data, style="Danger.TButton")
@@ -2481,7 +2486,7 @@ class DailyWorkLogTab(ttk.Frame):
         entry.grid(row=3, column=1, pady=(8, 4))
 
         ttk.Label(body, textvariable=preview, foreground="#1d4ed8").grid(row=4, column=0, columnspan=2, sticky='w', pady=10)
-        ttk.Label(body, text='※ 변경 후 상단 [💾 자동 집계/저장] 버튼을 눌러야 최종 저장됩니다.', foreground="#666666").grid(row=5, column=0, columnspan=2, sticky='w')
+        ttk.Label(body, text='※ 변경 후 상단 [자동 집계·저장] 버튼을 눌러야 최종 저장됩니다.', foreground="#666666").grid(row=5, column=0, columnspan=2, sticky='w')
 
         def update_preview(*args):
             only = selected_only.get()
@@ -2510,7 +2515,7 @@ class DailyWorkLogTab(ttk.Frame):
                 messagebox.showwarning('공사구분 일괄 변경', '변경할 행이 없습니다. 체크한 행을 확인하세요.', parent=dialog)
                 return
             dialog.destroy()
-            messagebox.showinfo('공사구분 일괄 변경', f'{count}개 행의 공사구분을 [{val or "공란"}]으로 변경했습니다.\n상단 [💾 자동 집계/저장]을 눌러 저장해 주세요.', parent=self)
+            messagebox.showinfo('공사구분 일괄 변경', f'{count}개 행의 공사구분을 [{val or "공란"}]으로 변경했습니다.\n상단 [자동 집계·저장]을 눌러 저장해 주세요.', parent=self)
 
         selected_only.trace_add('write', update_preview)
         update_preview()
@@ -2894,6 +2899,8 @@ class DailyWorkLogTab(ttk.Frame):
         self._loaded_log_date = date_str
         self._saved_log_fields = {}
         self._log_baseline = self._capture_log_input()
+        if hasattr(self, 'form_draft'):
+            self.form_draft.flush()
             
         if hasattr(self, 'log'):
             self.log(f"[{date_str}] 작업일보 데이터가 삭제되었습니다.")
@@ -3095,14 +3102,9 @@ class DailyWorkLogTab(ttk.Frame):
         f_date = ttk.Frame(top)
         f_date.pack(pady=10)
         
-        now = datetime.now()
-        ttk.Label(f_date, text="누적 종료 연도:").pack(side=tk.LEFT, padx=5)
-        year_var = tk.StringVar(value=month[:4] if month else now.strftime("%Y"))
-        ttk.Spinbox(f_date, from_=2020, to=2030, textvariable=year_var, width=6).pack(side=tk.LEFT)
-        
-        ttk.Label(f_date, text="종료 월:").pack(side=tk.LEFT, padx=5)
-        month_var = tk.StringVar(value=month[5:] if month else now.strftime("%m"))
-        ttk.Spinbox(f_date, from_=1, to=12, textvariable=month_var, width=4, format="%02.0f").pack(side=tk.LEFT)
+        from site_apps.central.src.views.date_controls import MonthPicker, report_date
+        ttk.Label(f_date, text="집계 종료 월").pack(side=tk.LEFT, padx=5)
+        period = MonthPicker(f_date, month)
 
         # 집계 범위 선택
         f_scope = ttk.LabelFrame(top, text="집계 범위", padding=(10, 5))
@@ -3126,8 +3128,7 @@ class DailyWorkLogTab(ttk.Frame):
         f_create_date = ttk.Frame(top)
         f_create_date.pack(pady=5)
         ttk.Label(f_create_date, text="작성일자:").pack(side=tk.LEFT, padx=5)
-        create_date_var = tk.StringVar(value=now.strftime("%Y. %m. %d."))
-        ttk.Entry(f_create_date, textvariable=create_date_var, width=15).pack(side=tk.LEFT)
+        created = report_date(f_create_date, period)[0]
         
         # 템플릿 파일 선택 (기본값)
         f_tmpl = ttk.Frame(top)
@@ -3195,12 +3196,12 @@ class DailyWorkLogTab(ttk.Frame):
         def do_generate():
             if getattr(self, "monthly_report_active_stage", None):
                 return
-            ym = f"{year_var.get()}-{month_var.get().zfill(2)}"
+            ym = period.get()
             tmpl_path = tmpl_var.get().strip().strip('"')
             owner_report_path = owner_report_var.get().strip()
             scope = scope_var.get()
             doc_num = doc_var.get().strip()
-            create_date = create_date_var.get().strip()
+            create_date = created.get_date().strftime('%Y. %m. %d.')
             history_path = self.history_path
             
             if not os.path.isfile(tmpl_path) or not tmpl_path.lower().endswith('.xlsx'):
@@ -3578,6 +3579,8 @@ class DailyWorkLogTab(ttk.Frame):
         self._loaded_log_date = current_date
         self._saved_log_fields = deepcopy({key: value for key, value in data.items() if key != 'process_photos'})
         self._log_baseline = self._capture_log_input()
+        if hasattr(self, 'form_draft'):
+            self.form_draft.flush()
         try:
             from site_apps.central.src.sync_google_sheet import push_work_log_async
             push_work_log_async(current_date, data)
@@ -3612,7 +3615,7 @@ class DailyWorkLogTab(ttk.Frame):
         previous = getattr(self, '_loaded_log_date', None)
         baseline = getattr(self, '_log_baseline', None)
         if baseline is not None and self._capture_log_input() != baseline:
-            if not messagebox.askyesno('일보 날짜 이동', '저장하지 않은 작성 내용을 버리고 선택한 날짜를 불러올까요?', parent=self):
+            if not messagebox.askyesno('일보 날짜 이동', '저장하지 않은 작성 내용을 버리고 선택한 날짜를 불러올까요?', parent=self, default=messagebox.NO):
                 if previous:
                     self.date_entry.set_date(previous)
                 return
@@ -3877,6 +3880,8 @@ class DailyWorkLogTab(ttk.Frame):
         self._saved_log_fields = deepcopy({key: value for key, value in loaded_history.get(current_date, {}).items()
                                           if key != 'process_photos'})
         self._log_baseline = self._capture_log_input()
+        if hasattr(self, 'form_draft'):
+            self.form_draft.flush()
 
     def auto_calculate_and_save(self, show_completion=True):
         if hasattr(self, '_commit_active_cell_editor'):

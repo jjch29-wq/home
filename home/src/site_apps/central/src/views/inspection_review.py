@@ -1,5 +1,5 @@
 """Central inspection review. No navigation or edits to the underlying forms."""
-from datetime import datetime
+from site_apps.central.src.views.date_controls import MonthPicker
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -22,7 +22,6 @@ def open_review(tab, target_month=None):
     body.pack(fill='both', expand=True)
     toolbar = ttk.Frame(body)
     toolbar.pack(fill='x')
-    month = tk.StringVar(win, target_month or tab._selected_date_key()[:7])
     only_issues = tk.BooleanVar(win)
     status = tk.StringVar(win)
     file_label = tk.StringVar(win, '엑셀 미선택 · 월간 예상은 저장된 작업일보의 금월 작업 합계입니다.')
@@ -30,8 +29,7 @@ def open_review(tab, target_month=None):
     actual = {}
     loaded_month = ''
     ttk.Label(toolbar, text='조회 월').pack(side='left')
-    entry = ttk.Entry(toolbar, textvariable=month, width=10)
-    entry.pack(side='left', padx=5)
+    month = MonthPicker(toolbar, target_month or tab._selected_date_key()[:7], lambda: refresh())
     ttk.Label(body, textvariable=status, foreground='#174B72').pack(anchor='w', pady=6)
 
     def table(columns, height, expand=False):
@@ -96,20 +94,17 @@ def open_review(tab, target_month=None):
 
     def refresh():
         nonlocal loaded_month
-        try:
-            target = datetime.strptime(month.get().strip(), '%Y-%m').strftime('%Y-%m')
-        except ValueError:
-            messagebox.showwarning('조회 월 확인', '연도와 월을 2026-12 형식으로 입력해 주세요.', parent=win)
-            return
+        target = month.get()
         try:
             frame = getattr(getattr(tab, 'main_app', None), 'daily_usage_df', None)
             result = compare_month(frame, tab.load_history(), target)
         except Exception as error:
+            if loaded_month:
+                month.set(loaded_month)
             messagebox.showerror('실적 조회 실패', str(error), parent=win)
             return
         rows[:] = result
         loaded_month = target
-        month.set(target)
         actual.clear()
         file_label.set('엑셀 미선택 · 월간 예상은 저장된 작업일보의 금월 작업 합계입니다.')
         render()
@@ -138,7 +133,6 @@ def open_review(tab, target_month=None):
         render()
 
     daily.bind('<<TreeviewSelect>>', show_details)
-    entry.bind('<Return>', lambda event: refresh())
     ttk.Button(toolbar, text='조회', command=refresh).pack(side='left')
     ttk.Checkbutton(toolbar, text='일별 확인 필요만', variable=only_issues, command=render).pack(side='left', padx=12)
     ttk.Button(toolbar, text='월간보고서 엑셀 비교', command=compare_file).pack(side='right')

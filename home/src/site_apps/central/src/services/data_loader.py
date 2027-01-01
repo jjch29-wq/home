@@ -1,4 +1,5 @@
 import logging
+from io import BytesIO
 import pandas as pd
 import json
 import os
@@ -27,7 +28,8 @@ def normalize_and_coalesce_columns(df):
     df = df.copy()
     df.columns = [re.sub(r'\s+', '', str(column)) for column in df.columns]
 
-    rename_map = {}
+    # The editor, monthly totals and RT quality report use the cause label verbatim.
+    rename_map = {'RTK_코드적용부적합': 'RTK_코드적용 부적합'}
     for column in df.columns:
         text = str(column)
         if 'ǰ' in text:
@@ -60,13 +62,71 @@ def normalize_and_coalesce_columns(df):
     logger.warning("Merged duplicate normalized columns: %s", duplicate_names)
     return result
 
+
+def _default_settings():
+    from site_apps.central.src.services.labor_rates import STANDARD
+    labor_defaults = [
+        ['Labor', r, '', '', s] for r, s in STANDARD.items()
+    ]
+    material_defaults = [
+        ['Material', item, spec, unit, price] for item, spec, unit, price in [
+            ("PT 약품", "세척제", "CAN", 1500), ("PT 약품", "침투제", "CAN", 2300),
+            ("PT 약품", "현상제", "CAN", 2000), ("MT 약품", "백색페인트", "CAN", 2350),
+            ("MT 약품", "흑색자분", "CAN", 1800), ("방사선투과검사 필름", "MX125", "매", 990),
+            ("글리세린", "20L", "통", 100000), ("필름 현상액", "3L", "통", 16500),
+            ("필름 정착액", "3L", "통", 16500), ("수적방지액", "200mL", "통", 2500)
+        ]
+    ]
+    expense_defaults = [
+        ['Expense', '차량유지비', '주유, 수리, 통행, 주차 등', '일', 150000 // 30],
+        ['Expense', '소모품비', '장갑,일회용 작업복외', '일', 15000 // 30],
+        ['Expense', '복리후생비', '생수, 음료 외 기타', '일', 50000 // 30],
+        ['Expense', 'Se-175', '방사성동위원소 구매', '일', 10000000 // 210]
+    ]
+    outsource_defaults = [
+        ['Outsource', '케이엔디이', '방사선투과검사', '공수', 15000]
+    ]
+    return pd.DataFrame(labor_defaults + material_defaults + expense_defaults + outsource_defaults,
+                        columns=['Category', 'Name', 'Spec', 'Unit', 'Rate'])
+
+
+def _apply_daily_vehicle_data(daily, transactions):
+    """Match normalized calendar days without scanning all movements for each job."""
+    if daily.empty or transactions.empty:
+        return
+    columns = ('차량번호', '주행거리', '차량점검', '차량비고')
+
+    def keys(frame):
+        return zip(frame['Date'].dt.normalize(), frame['Site'].astype(str).str.strip(), frame['MaterialID'])
+
+    # Later rows overwrite earlier matches, including explicitly cleared values.
+    latest = {key: i for i, key in enumerate(keys(daily))
+              if pd.notna(key[0]) and pd.notna(key[2])}
+    positions, sources = [], []
+    for i, key in enumerate(keys(transactions)):
+        source = latest.get(key)
+        if source is not None:
+            positions.append(i)
+            sources.append(source)
+    if not sources:
+        return
+    for column in columns:
+        values = daily[column].iloc[sources].map(lambda v: str(v).strip()).to_numpy() if column in daily else ''
+        transactions.iloc[positions, transactions.columns.get_loc(column)] = values
+
+
 def load_data_impl(self):
     import hashlib
     self._inventory_load_failed = False
+    book = None
+    raw = None
+    loaded_mtime = 0
     # Keep the version read by this editor; never silently overwrite a newer file.
     try:
         with open(self.db_path, 'rb') as stream:
-            self._inventory_version = (os.path.abspath(self.db_path), hashlib.sha256(stream.read()).hexdigest())
+            raw = stream.read()
+            loaded_mtime = os.fstat(stream.fileno()).st_mtime
+            self._inventory_version = (os.path.abspath(self.db_path), hashlib.sha256(raw).hexdigest())
     except FileNotFoundError:
         self._inventory_version = (os.path.abspath(self.db_path), None)
     def normalize_cols(df):
@@ -85,7 +145,9 @@ def load_data_impl(self):
                 try:
                     shutil.copy2(bundled_db, self.db_path)
                     with open(self.db_path, 'rb') as stream:
-                        self._inventory_version = (os.path.abspath(self.db_path), hashlib.sha256(stream.read()).hexdigest())
+                        raw = stream.read()
+                        loaded_mtime = os.fstat(stream.fileno()).st_mtime
+                        self._inventory_version = (os.path.abspath(self.db_path), hashlib.sha256(raw).hexdigest())
                     logger.debug("Restored DB from bundle.")
                     # Also try to copy config if it exists in bundle but not in app_dir
                     config_basename = os.path.basename(self.config_path)
@@ -98,6 +160,7 @@ def load_data_impl(self):
 
         if not os.path.exists(self.db_path):
             logger.debug("DB still not found. Initializing new DataFrames.")
+            self.settings_df = _default_settings()
             # Initialize with new schema if still not found
             self.materials_df = pd.DataFrame(columns=[
                 'MaterialID', '회사코드', '관리품번', '품목명', 'SN', '창고',
@@ -125,7 +188,9 @@ def load_data_impl(self):
         else:
             logger.debug("DB found. Reading Excel...")
             # 1. Materials
-            self.materials_df = pd.read_excel(self.db_path, sheet_name='Materials')
+            # Parse every sheet from the same version used by the save conflict check.
+            book = pd.ExcelFile(BytesIO(raw))
+            self.materials_df = book.parse('Materials')
             self.materials_df = normalize_cols(self.materials_df)
             self.materials_df = self._sync_dataframe_schema(self.materials_df, 'Materials')
             
@@ -182,7 +247,7 @@ def load_data_impl(self):
                     print(f"DEBUG: Migrated {mask.sum()} NDT items by stripping prefixes.")
             
             # 2. Transactions
-            self.transactions_df = pd.read_excel(self.db_path, sheet_name='Transactions')
+            self.transactions_df = book.parse('Transactions')
             self.transactions_df = normalize_cols(self.transactions_df)
             self.transactions_df = self._sync_dataframe_schema(self.transactions_df, 'Transactions')
             
@@ -201,18 +266,16 @@ def load_data_impl(self):
                 
                 # Clean up notes that are identical to model names
                 if not self.transactions_df.empty and not self.materials_df.empty:
-                    # Create a map for MaterialID -> Model Name
-                    id_to_model = self.materials_df.set_index('MaterialID')['모델명'].astype(str).to_dict()
+                    # Drop NaN/duplicate MaterialIDs so pandas Series.map never sees duplicate NaN keys.
+                    valid_materials = (
+                        self.materials_df
+                        .dropna(subset=['MaterialID'])
+                        .drop_duplicates(subset=['MaterialID'], keep='last')
+                    )
+                    id_to_model = valid_materials.set_index('MaterialID')['모델명'].astype(str).to_dict()
                     
-                    def clean_redundant_note(row):
-                        note = str(row['Note']).strip()
-                        mat_id = row['MaterialID']
-                        model = str(id_to_model.get(mat_id, '')).strip()
-                        if note and model and note == model:
-                            return ''
-                        return note
-                        
-                    self.transactions_df['Note'] = self.transactions_df.apply(clean_redundant_note, axis=1)
+                    models = self.transactions_df['MaterialID'].map(id_to_model).fillna('').astype(str).str.strip()
+                    self.transactions_df.loc[self.transactions_df['Note'].eq(models), 'Note'] = ''
                 
                 # Normalize OUT transaction quantities to negative and strip Site names
                 if not self.transactions_df.empty:
@@ -226,7 +289,7 @@ def load_data_impl(self):
             
             # 3. Monthly Usage
             try:
-                self.monthly_usage_df = pd.read_excel(self.db_path, sheet_name='MonthlyUsage', dtype={'Site': str, 'Note': str})
+                self.monthly_usage_df = book.parse('MonthlyUsage', dtype={'Site': str, 'Note': str})
                 self.monthly_usage_df = normalize_cols(self.monthly_usage_df)
                 self.monthly_usage_df = self._sync_dataframe_schema(self.monthly_usage_df, 'MonthlyUsage')
                 
@@ -242,7 +305,7 @@ def load_data_impl(self):
             # 4. Daily Usage
             try:
                 # Explicitly set dtypes for vehicle and note columns to avoid float inference for empty cells
-                self.daily_usage_df = pd.read_excel(self.db_path, sheet_name='DailyUsage', 
+                self.daily_usage_df = book.parse('DailyUsage',
                                                     dtype={'Site': str, 'Note': str, 'User': str,
                                                            '차량번호': str, '주행거리': str, '차량점검': str, '차량비고': str,
                                                            'MaterialID': object})  # [FIX] Keep text MaterialIDs (e.g. 'JIREH Scanner') as-is, prevent NaN coercion
@@ -393,35 +456,8 @@ def load_data_impl(self):
                                                     '단가', '출장비', '일식', '검사비',
                                                     '차량번호', '주행거리', '차량점검', '차량비고', '검사구분', '조인트수', '불량수', '관경(Inch)'])
             
-            # 5. Migrate vehicle data from daily_usage_df to transactions_df
-            if hasattr(self, 'daily_usage_df') and hasattr(self, 'transactions_df'):
-                if not self.daily_usage_df.empty and not self.transactions_df.empty:
-                    # Group daily usage by date, site, material to match transactions
-                    for _, daily_row in self.daily_usage_df.iterrows():
-                        # Handle NaT values safely
-                        daily_date = pd.to_datetime(daily_row['Date'], errors='coerce')
-                        if pd.isna(daily_date):
-                            continue  # Skip rows with invalid dates
-                        daily_date = daily_date.normalize()
-                        daily_site = str(daily_row['Site']).strip()
-                        daily_mat = daily_row['MaterialID']
-                        
-                        # Find matching transactions
-                        mask = (
-                            (pd.to_datetime(self.transactions_df['Date'], errors='coerce').dt.normalize() == daily_date) &
-                            (self.transactions_df['Site'].str.strip() == daily_site) &
-                            (self.transactions_df['MaterialID'] == daily_mat)
-                        )
-                        
-                        # Update vehicle info for matching transactions - ensured string conversion to match Transactions_df dtype
-                        if mask.any():
-                            self.transactions_df.loc[mask, '차량번호'] = str(daily_row.get('차량번호', '')).strip()
-                            self.transactions_df.loc[mask, '주행거리'] = str(daily_row.get('주행거리', '')).strip()
-                            self.transactions_df.loc[mask, '차량점검'] = str(daily_row.get('차량점검', '')).strip()
-                            self.transactions_df.loc[mask, '차량비고'] = str(daily_row.get('차량비고', '')).strip()
+            _apply_daily_vehicle_data(self.daily_usage_df, self.transactions_df)
 
-
-            
             # Add SN column if it doesn't exist (for backward compatibility)
             if 'SN' not in self.materials_df.columns:
                 self.materials_df['SN'] = ''
@@ -430,25 +466,15 @@ def load_data_impl(self):
             if 'Equipment Code' in self.materials_df.columns and '회사코드' not in self.materials_df.columns:
                 self.migrate_old_schema()
             
-            # Apply SN extraction from Model Name to existing data
-            if not self.materials_df.empty:
-                updated = False
-                for idx, row in self.materials_df.iterrows():
-                    model = row.get('모델명', '')
-                    sn = row.get('SN', '')
-                    new_model, new_sn = self.extract_sn_from_model(model, sn)
-                    
-                    if str(model) != str(new_model) or str(sn) != str(new_sn):
-                        self.materials_df.at[idx, '모델명'] = new_model
-                        self.materials_df.at[idx, 'SN'] = new_sn
-                        updated = True
-                
-                if updated:
-                    self.save_data()
+            # Do not write a partial workbook while Budget and Settings are still unread.
+            if '모델명' in self.materials_df:
+                legacy = self.materials_df['모델명'].str.contains('S/N.', regex=False, na=False)
+                for idx, model, sn in self.materials_df.loc[legacy, ['모델명', 'SN']].itertuples(name=None):
+                    self.materials_df.loc[idx, ['모델명', 'SN']] = self.extract_sn_from_model(model, sn)
 
             # 6. Budget
             try:
-                self.budget_df = pd.read_excel(self.db_path, sheet_name='Budget',
+                self.budget_df = book.parse('Budget',
                                                dtype={'Site': str, 'Note': str, 'LaborDetail': str, 'MaterialDetail': str, 'ExpenseDetail': str})
                 self.budget_df = normalize_cols(self.budget_df)
                 # Add missing detail columns for backward compatibility
@@ -477,36 +503,12 @@ def load_data_impl(self):
             
             # [NEW] 7. Settings (Excel-based Rate Management)
             try:
-                self.settings_df = pd.read_excel(self.db_path, sheet_name='Settings')
+                self.settings_df = book.parse('Settings')
                 self.settings_df = normalize_cols(self.settings_df)
                 logger.debug("Loaded Settings sheet.")
             except Exception as e:
                 logger.debug("Settings sheet missing or load failed: %s. Initializing defaults.", e)
-                from site_apps.central.src.services.labor_rates import STANDARD
-                labor_defaults = [
-                    ['Labor', r, '', '', s] for r, s in STANDARD.items()
-                ]
-                material_defaults = [
-                    ['Material', item, spec, unit, price] for item, spec, unit, price in [
-                        ("PT 약품", "세척제", "CAN", 1500), ("PT 약품", "침투제", "CAN", 2300),
-                        ("PT 약품", "현상제", "CAN", 2000), ("MT 약품", "백색페인트", "CAN", 2350),
-                        ("MT 약품", "흑색자분", "CAN", 1800), ("방사선투과검사 필름", "MX125", "매", 990),
-                        ("글리세린", "20L", "통", 100000), ("필름 현상액", "3L", "통", 16500),
-                        ("필름 정착액", "3L", "통", 16500), ("수적방지액", "200mL", "통", 2500)
-                    ]
-                ]
-                expense_defaults = [
-                    ['Expense', '차량유지비', '주유, 수리, 통행, 주차 등', '일', 150000 // 30],
-                    ['Expense', '소모품비', '장갑,일회용 작업복외', '일', 15000 // 30],
-                    ['Expense', '복리후생비', '생수, 음료 외 기타', '일', 50000 // 30],
-                    ['Expense', 'Se-175', '방사성동위원소 구매', '일', 10000000 // 210]
-                ]
-                outsource_defaults = [
-                    ['Outsource', '케이엔디이', '방사선투과검사', '공수', 15000]
-                ]
-                self.settings_df = pd.DataFrame(labor_defaults + material_defaults + expense_defaults + outsource_defaults, 
-                                               columns=['Category', 'Name', 'Spec', 'Unit', 'Rate'])
-                self.save_data() # Save the newly created sheet
+                self.settings_df = _default_settings()
 
             # [NEW] Ensure budget columns are numeric to prevent NaN assignment errors in some pandas versions
             numeric_cols = ['Revenue', 'UnitPrice', 'LaborCost', 'MaterialCost', 'Expense', 'OutsourceCost', 'Profit', 'Actual_Revenue', 'Actual_UnitPrice', 'Actual_LaborCost', 'Actual_MaterialCost', 'Actual_Expense', 'Actual_OutsourceCost', 'Actual_Profit']
@@ -533,6 +535,10 @@ def load_data_impl(self):
         self.budget_df = pd.DataFrame(columns=['Site', 'Period', 'Revenue', 'UnitPrice', 'LaborCost', 'MaterialCost', 'Expense', 'OutsourceCost', 'Profit', 'Note', 'LaborDetail', 'MaterialDetail', 'ExpenseDetail', 'Actual_Period', 'Actual_Revenue', 'Actual_UnitPrice', 'Actual_LaborCost', 'Actual_MaterialCost', 'Actual_Expense', 'Actual_OutsourceCost', 'Actual_Profit', 'Actual_Note', 'Actual_LaborDetail', 'Actual_MaterialDetail', 'Actual_ExpenseDetail'])
 
     
+    finally:
+        if book is not None:
+            book.close()
+
     # --- [NEW] Global Data Sanitization & Dtype Enforcement ---
     # This definitively prevents "TypeError: Invalid value '' for dtype 'float64'" by ensuring 
     # that all numeric columns are strictly float64 and free of empty strings or text.
@@ -576,13 +582,8 @@ def load_data_impl(self):
     except Exception as e:
         print(f"DEBUG: Initial refresh_inquiry_filters failed: {e}")
 
-    # [PERF] Record latest file modification time to prevent redundant reloads on tab switch
-    if hasattr(self, 'db_path') and os.path.exists(self.db_path):
-        try:
-            self._last_loaded_db_mtime = os.path.getmtime(self.db_path)
-        except OSError as error:
-            import logging
-            logging.getLogger(__name__).warning('Failed to read inventory mtime after load (%s)', type(error).__name__)
+    # A replacement during parsing must still trigger a reload on the next query.
+    self._last_loaded_db_mtime = loaded_mtime
     self._monthly_view_dirty = True
 
 
@@ -591,6 +592,7 @@ def save_data_impl(self, require_primary=True):
     import tempfile
     import hashlib
     import logging
+    from site_apps.central.src.services.inventory_backup import read_current, snapshot
     from site_apps.central.src.services.data_loader import normalize_and_coalesce_columns
     logger = logging.getLogger(__name__)
     stage = 'preflight'
@@ -615,6 +617,9 @@ def save_data_impl(self, require_primary=True):
             if not hasattr(self, attr):
                 continue
             frame = normalize_and_coalesce_columns(getattr(self, attr).copy(deep=True))
+            if sheet == 'DailyUsage':
+                # Keep the compact workbook header used by existing integrations.
+                frame.rename(columns={'RTK_코드적용 부적합': 'RTK_코드적용부적합'}, inplace=True)
             if 'MaterialID' in frame:
                 def normalize(value):
                     if pd.isna(value) or not str(value).strip(): return value
@@ -634,12 +639,23 @@ def save_data_impl(self, require_primary=True):
         with pd.ExcelWriter(temp_path, engine='openpyxl') as writer:
             for sheet, frame in frames.items():
                 frame.to_excel(writer, sheet_name=sheet, index=False)
+        stage = 'backup'
+        previous = read_current(target)
+        if previous is not None:
+            if hashlib.sha256(previous).hexdigest() != baseline[1]:
+                raise RuntimeError('저장 준비 중 원본이 변경되었습니다. 최신 자료를 다시 불러와 주세요.')
+            try:
+                snapshot(target, previous)
+            except OSError as exc:
+                raise RuntimeError(f'이전 자료를 백업하지 못했습니다. 백업 폴더 권한과 디스크 용량을 확인하세요.\n{exc}') from exc
+        with open(temp_path, 'rb') as stream:
+            saved_bytes = stream.read()
+        saved_version = hashlib.sha256(saved_bytes).hexdigest()
         stage = 'replace-primary'
         for attempt in range(3):
             try:
                 if baseline != (target, version(target)):
                     raise RuntimeError('저장 준비 중 원본이 변경되어 덮어쓰기를 중단했습니다. 최신 자료를 다시 불러와 주세요.')
-                saved_version = version(temp_path)
                 os.replace(temp_path, target)
                 temp_path = None
                 self._inventory_version = (target, saved_version)
@@ -648,6 +664,12 @@ def save_data_impl(self, require_primary=True):
                 except OSError as error:
                     logger.warning('Inventory saved; mtime refresh failed (%s)', type(error).__name__)
                 self._monthly_view_dirty = True
+                self._inventory_backup_failed = False
+                try:
+                    snapshot(target, saved_bytes)
+                except Exception:
+                    self._inventory_backup_failed = True
+                    logger.warning('Inventory saved; latest snapshot failed', exc_info=True)
                 return True
             except PermissionError:
                 if attempt < 2:

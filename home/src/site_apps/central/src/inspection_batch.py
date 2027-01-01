@@ -210,7 +210,7 @@ class InspectionBatch(ttk.LabelFrame):
         bar.pack(fill='x', pady=2)
         ttk.Button(bar, text='✏️ 선택 작업 수정', command=self.edit, style='Info.TButton').pack(side='left', padx=3)
         ttk.Button(bar, text='🗑️ 선택 삭제', command=self.remove, style='Danger.TButton').pack(side='left', padx=2)
-        ttk.Button(bar, text='🧹 목록 비우기', command=self.clear, style='Warning.TButton').pack(side='left', padx=3)
+        ttk.Button(bar, text='🧹 목록 비우기', command=self.confirm_clear, style='Danger.TButton').pack(side='left', padx=3)
         self.summary = ttk.Label(bar, font=('Malgun Gothic', 10, 'bold'), foreground='#1565c0')
         self.summary.pack(side='left', padx=8)
         ttk.Button(bar, text='ℹ️ 사용 안내', command=self.show_help, style='Secondary.TButton').pack(side='right', padx=2)
@@ -262,9 +262,10 @@ class InspectionBatch(ttk.LabelFrame):
         self.editing = None
         self.render()
 
-    def snapshot(self):
+    def snapshot(self, include_batch=False):
         data = self.app._get_usage_session_data()
-        data.pop('inspection_batch', None)
+        if not include_batch:
+            data.pop('inspection_batch', None)
         data['ndt_vars'] = {key: getattr(self.app, key).get() for key in (
             'ndt_work_time_var', 'ndt_source_var', 'ndt_thickness_var', 'ndt_pipe_var',
             'ndt_overhead_var', 'ndt_tech_var', 'ndt_ori_joint_var', 'ndt_ori_qty_var',
@@ -276,22 +277,42 @@ class InspectionBatch(ttk.LabelFrame):
                                 for i in range(1, 11) if hasattr(self.app, f'worker_group{i}')}
         return data
 
+    def focus_input(self, field):
+        app = self.app
+        pages = getattr(app, 'daily_entry_notebook', None)
+        if pages is not None and field is not app.cb_daily_site:
+            pages.select(0)
+        if hasattr(field, 'focus_set'):
+            field.focus_set()
+
     def add(self):
         app = self.app
         if getattr(app, '_daily_edit_source', None) is not None and self.editing is None:
             messagebox.showwarning('기존 기록 불러옴', '기존 기록 수정 또는 새 작업 추가를 선택하세요. 목록 작업은 초기화 후 시작하세요.')
             return
+        required = ((app.cb_daily_site, '현장명'), (app.cb_daily_test_method, '검사방법'),
+                    (app.ent_daily_inspection_item, '검사품명'), (app.ent_daily_test_amount, '검사량'),
+                    (app.cb_daily_unit, '단위'), (app.ent_daily_unit_price, '단가'))
+        missing = [(field, label) for field, label in required if not field.get().strip()]
+        if missing:
+            names = ', '.join(label for _, label in missing)
+            messagebox.showwarning('작업 담기', f'다음 항목을 입력해 주세요.\n\n{names}')
+            self.focus_input(missing[0][0])
+            return
+        field = app.ent_daily_test_amount
+        try:
+            qty = number(field.get(), '검사량', True)
+            if qty <= 0:
+                raise ValueError('검사량은 0보다 큰 숫자를 입력하세요.')
+            field = app.ent_daily_unit_price
+            rate = number(field.get(), '단가', True)
+        except ValueError as exc:
+            messagebox.showwarning('작업 담기', str(exc))
+            self.focus_input(field)
+            return
         try:
             site = app.cb_daily_site.get().strip()
             method = app.cb_daily_test_method.get().strip().upper()
-            if not site or not method:
-                raise ValueError('현장명과 검사방법을 입력하세요.')
-            if not app.ent_daily_inspection_item.get().strip():
-                raise ValueError('검사품명을 입력하세요.')
-            qty = number(app.ent_daily_test_amount.get(), '검사량', True)
-            rate = number(app.ent_daily_unit_price.get(), '단가', True)
-            if qty <= 0 or not app.cb_daily_unit.get().strip():
-                raise ValueError('검사량은 0보다 커야 하며 단위를 입력해야 합니다.')
             number(qty * rate, '검사비')
             for key in ('ndt_ori_joint_var', 'ndt_ori_qty_var', 'ndt_rep_joint_var', 'ndt_rep_qty_var', 'ndt_rej_joint_var'):
                 number(getattr(app, key).get(), 'ORI/REP/REJ 수량')
@@ -348,6 +369,8 @@ class InspectionBatch(ttk.LabelFrame):
             self.collapse_vehicle_editors()
         except Exception as exc:
             messagebox.showwarning('작업 담기', str(exc))
+            return
+        self.focus_input(app.ent_daily_test_amount)
 
     def refresh_vehicle_editor_button(self):
         self.collapsed_vehicle_boxes = {
@@ -400,6 +423,9 @@ class InspectionBatch(ttk.LabelFrame):
         current = self.app._get_usage_session_data()
         for key in ('date', 'site', 'company', 'travel_cost', 'meal_cost', 'vehicles', 'main_memo'):
             data[key] = current[key]
+        self.restore_editor(data, index)
+
+    def restore_editor(self, data, index):
         self.app.cb_daily_test_method.set(data['method'])
         self.app.cb_daily_test_method.event_generate('<<ComboboxSelected>>')
         self.app._set_usage_session_data(data)
@@ -451,10 +477,28 @@ class InspectionBatch(ttk.LabelFrame):
         app.calculate_rtk_total()
 
     def remove(self):
-        for index in sorted((int(i) for i in self.tree.selection()), reverse=True):
+        selected = self.tree.selection()
+        if not selected or not messagebox.askyesno('선택 작업 삭제',
+                f'저장 전 목록에서 선택한 작업 {len(selected)}개를 삭제할까요?', parent=self, default='no'):
+            return
+        for index in sorted((int(i) for i in selected), reverse=True):
             self.plans.pop(index)
         self.editing = None
         self.render()
+        self.checkpoint()
+
+    def checkpoint(self):
+        recovery = getattr(self.app, 'daily_recovery', None)
+        if recovery is not None:
+            recovery.flush()
+
+    def confirm_clear(self):
+        from site_apps.central.src.views.form_actions import confirm_reset
+        if self.plans:
+            def discard():
+                self.clear()
+                self.checkpoint()
+            confirm_reset(self, '작업 목록 비우기', f'아직 저장하지 않은 작업 {len(self.plans)}개를 모두 지울까요?', discard)
 
     def clear(self):
         self.plans.clear()
@@ -575,10 +619,15 @@ class InspectionBatch(ttk.LabelFrame):
             messagebox.showerror('일괄 저장', str(exc))
             return
         # Persistence succeeded: never retain a retryable batch after this point.
+        recovery = getattr(self.app, 'daily_recovery', None)
+        if recovery is not None:
+            recovery.reset()
         self.clear()
         try:
             self.app.save_tab_config()
             self.app.clear_daily_usage_form_all(keep_date=True, keep_workers=True)
+            if recovery is not None:
+                recovery.reset()
             for field in ('ent_daily_start_date', 'ent_daily_end_date'):
                 widget = getattr(self.app, field)
                 if (field.endswith('start_date') and shared['Date'] < widget.get_date()) or (

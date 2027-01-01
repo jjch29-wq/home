@@ -156,7 +156,7 @@ def show_rt_quality_export(app, parent):
     entries = []
     for row, label, day in ((1, '시작일', 1), (2, '종료일', date.day)):
         ttk.Label(dialog, text=label).grid(row=row, column=0, padx=12, pady=4)
-        entry = DateEntry(dialog, date_pattern='yyyy-mm-dd', year=date.year, month=date.month, day=day)
+        entry = DateEntry(dialog, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly', year=date.year, month=date.month, day=day)
         entry.grid(row=row, column=1, padx=12, pady=4)
         entries.append(entry)
 

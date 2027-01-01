@@ -11,7 +11,7 @@ import pandas as pd
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
 sys.path.insert(0, str(SRC))
-from site_apps.central.src.views.daily_date_context import change_daily_date, has_daily_input, show_recent_scope, open_memo_date
+from site_apps.central.src.views.daily_date_context import change_daily_date, has_daily_input, show_recent_scope, open_memo_date, move_daily_date
 
 
 class Field:
@@ -36,6 +36,20 @@ def fixture(data):
 
 
 class DailyDateContextTests(unittest.TestCase):
+    def test_move_across_year_preserves_input_on_cancel(self):
+        app = fixture({'main_memo': 'draft'})
+        app._last_daily_date = datetime.date(2026, 12, 31)
+        app.ent_daily_date.set_date(app._last_daily_date)
+        with patch('site_apps.central.src.views.daily_date_context.messagebox.askyesno',
+                   side_effect=[False, True]) as ask:
+            self.assertFalse(move_daily_date(app, 1))
+            self.assertEqual(ask.call_args.kwargs['default'], 'no')
+            self.assertEqual(app.ent_daily_date.get_date(), datetime.date(2026, 12, 31))
+            app.clear_daily_usage_form_all.assert_not_called()
+            app.inspection_batch.clear.assert_not_called()
+            self.assertTrue(move_daily_date(app, 1))
+            self.assertEqual(app._last_daily_date, datetime.date(2027, 1, 1))
+
     def test_memo_history_moves_date_and_restores_full_text(self):
         app = fixture({'main_memo': 'draft'})
         memo = 'First line\nSecond line'

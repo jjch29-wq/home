@@ -1,6 +1,5 @@
 """Review current billing records against the saved Central work logs."""
 from copy import deepcopy
-from datetime import datetime
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -25,9 +24,8 @@ def open_balance(editor, month=None):
     bar = ttk.Frame(body)
     bar.pack(fill='x')
     ttk.Label(bar, text='작업 월').pack(side='left')
-    period = tk.StringVar(win, month or datetime.now().strftime('%Y-%m'))
-    entry = ttk.Entry(bar, textvariable=period, width=10)
-    entry.pack(side='left', padx=6)
+    from site_apps.central.src.views.date_controls import MonthPicker
+    period = MonthPicker(bar, month, lambda: refresh())
     cumulative = tk.BooleanVar(win, month is None)
     scope = ttk.Checkbutton(bar, text='해당 월 말까지 누적', variable=cumulative)
     scope.pack(side='left')
@@ -98,11 +96,11 @@ def open_balance(editor, month=None):
         if button.instate(['disabled']):
             return
         try:
-            ym = datetime.strptime(period.get().strip(), '%Y-%m').strftime('%Y-%m')
+            ym = period.get()
             number = editor.round_var.get()
             prior, draft = deepcopy(editor.claims), deepcopy(editor.records)
         except (ValueError, tk.TclError):
-            messagebox.showwarning('조회 조건', '작업 월(예: 2026-12)과 청구 회차를 확인해 주세요.', parent=win)
+            messagebox.showwarning('조회 조건', '청구 회차를 확인해 주세요.', parent=win)
             return
         through = cumulative.get()
         result = Queue()
@@ -111,7 +109,7 @@ def open_balance(editor, month=None):
         missing.clear()
         render()
         title.set('작업일보와 회차별 청구 내역 대조 중…')
-        for control in (button, entry, scope):
+        for control in (button, *period.controls, scope):
             control.state(['disabled'])
 
         def worker():
@@ -130,7 +128,7 @@ def open_balance(editor, month=None):
             except Empty:
                 win.after(60, poll)
                 return
-            for control in (button, entry, scope):
+            for control in (button, *period.controls, scope):
                 if control.winfo_exists():
                     control.state(['!disabled'])
             if isinstance(answer, Exception):
@@ -149,7 +147,7 @@ def open_balance(editor, month=None):
     button.pack(side='left', padx=10)
     save = ttk.Button(filters, text='조회 결과 엑셀 저장', command=export, style='Action.TButton')
     save.pack(side='right')
-    entry.bind('<Return>', refresh)
+    scope.configure(command=refresh)
     mode.trace_add('write', render)
     query.trace_add('write', render)
     refresh()

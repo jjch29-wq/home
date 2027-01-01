@@ -1,5 +1,6 @@
 """Central batch reporting. Tk owns the dialogs and the worker owns file I/O."""
-from datetime import date, datetime
+from site_apps.central.src.views.date_controls import MonthPicker, report_date
+from site_apps.central.src.views.desktop_theme import report_toolbar
 from functools import partial
 import json
 import os
@@ -25,16 +26,16 @@ def open_batch(app, parent, month):
     win = app.batch_window = tk.Toplevel(parent)
     win.title('중앙지사 · 보고서 일괄 출력')
     win.transient(parent)
-    win.geometry('840x620')
+    win.geometry(f'{min(940, win.winfo_screenwidth()-50)}x{min(740, win.winfo_screenheight()-90)}')
     win.minsize(760, 550)
     win.grab_set()
-    form = ttk.Frame(win, padding=14)
+    form = ttk.Frame(win, padding=(14, 8))
     form.pack(fill='both', expand=True)
-    head = ttk.Frame(form)
-    head.pack(fill='x')
-    ttk.Label(head, text='보고서 일괄 출력', font=('맑은 고딕', 14, 'bold')).pack(side='left')
-    ttk.Label(head, text='조회 월').pack(side='left', padx=(24, 6))
-    fields = {'month': tk.StringVar(win, month)}
+    footer = ttk.Frame(form)
+    footer.pack(side='bottom', fill='x', pady=(8, 0))
+    note = tk.StringVar(win, '저장 자료 기준  ·  재출력 시 새 폴더 생성')
+    head = report_toolbar(form, '보고서 일괄 출력', note)
+    fields = {}
     controls = []
 
     def entry(parent, key, width):
@@ -42,15 +43,14 @@ def open_batch(app, parent, month):
         controls.append(widget)
         return widget
 
-    entry(head, 'month', 10).pack(side='left')
-    ttk.Label(head, text='저장된 자료 기준 · 같은 달 재출력 시 새 폴더 생성',
-              foreground='#42576A', font=('맑은 고딕', 9)).pack(side='right')
+    period = MonthPicker(head, month)
+    controls.extend(period.controls)
     grid = ttk.Frame(form)
-    grid.pack(fill='x', pady=10)
+    grid.pack(fill='x', pady=5)
     grid.columnconfigure(1, weight=1)
     for i, label in enumerate(('보고서', '출력 범위', 'Excel', 'PDF')):
-        ttk.Label(grid, text=label, font=('맑은 고딕', 10, 'bold'), foreground='#18568B').grid(
-            row=0, column=i, sticky='w', padx=8)
+        tk.Label(grid, text=label, font=('맑은 고딕', 10, 'bold'), fg='#17456A', bg='#E6EFF8',
+                 anchor='w' if i < 2 else 'center', padx=8, pady=4).grid(row=0, column=i, sticky='ew')
     notes = ('조회 월 실적', '첫 기록부터 조회 월 말까지', DAILY_SCOPES['month'],
              '첫 기록부터 조회 월 말까지', '작업이 있는 주별 · 월 경계에서 분할',
              '조회 월의 회차와 라인을 미리보기에서 선택')
@@ -59,7 +59,7 @@ def open_batch(app, parent, month):
     choices = {}
     daily_scope_box = None
     for n, (key, title) in enumerate(REPORTS.items(), 1):
-        ttk.Label(grid, text=f'{n:02}  {title}').grid(row=n, column=0, sticky='w', padx=8, pady=2)
+        ttk.Label(grid, text=f'{n:02}  {title}').grid(row=n, column=0, sticky='w', padx=8, pady=1)
         if key == 'daily':
             daily_scope_box = ttk.Combobox(
                 grid,
@@ -67,12 +67,12 @@ def open_batch(app, parent, month):
                 values=tuple(DAILY_SCOPES.values()),
                 state='readonly',
                 width=40,
-                font=('맑은 고딕', 9),
+                font=('맑은 고딕', 10),
             )
             daily_scope_box.grid(row=n, column=1, sticky='w', padx=8, pady=1)
             controls.append(daily_scope_box)
         else:
-            ttk.Label(grid, text=notes[n-1], font=('맑은 고딕', 9)).grid(row=n, column=1, sticky='w', padx=8)
+            ttk.Label(grid, text=notes[n-1], font=('맑은 고딕', 10)).grid(row=n, column=1, sticky='w', padx=8)
         choices[key] = {}
         for col, ext in enumerate(('xlsx', 'pdf'), 2):
             if key == 'weekly' and ext == 'pdf':
@@ -89,6 +89,21 @@ def open_batch(app, parent, month):
                 choices['daily']['pdf'].set(True)
         daily_scope_box.bind('<<ComboboxSelected>>', _on_daily_scope_selected, add='+')
 
+    selection = tk.StringVar(win)
+
+    def summarize(*_):
+        excel = sum(row['xlsx'].get() for row in choices.values())
+        pdf = sum(row['pdf'].get() for row in choices.values() if 'pdf' in row)
+        selected = sum(any(flag.get() for flag in row.values()) for row in choices.values())
+        selection.set(f'선택한 보고서 {selected}종  ·  Excel {excel}종  ·  PDF {pdf}종'
+                      if selected else '출력할 보고서의 Excel 또는 PDF를 선택하세요.')
+
+    for row in choices.values():
+        for flag in row.values():
+            flag.trace_add('write', summarize)
+    summarize()
+    tk.Label(form, textvariable=selection, anchor='w', padx=8, pady=4, bg='#E6EFF8',
+             fg='#17456A', font=('맑은 고딕', 10, 'bold')).pack(fill='x', pady=(0, 6))
     paths = ttk.Frame(form)
     paths.pack(fill='x')
     paths.columnconfigure(1, weight=1)
@@ -108,25 +123,28 @@ def open_batch(app, parent, month):
         fields[key] = tk.StringVar(win, initial)
         ttk.Label(paths, text=caption).grid(row=row, column=0, sticky='w')
         entry(paths, key, 40).grid(row=row, column=1, sticky='ew', padx=6, pady=2)
-        select = ttk.Button(paths, text='선택', width=6, command=partial(browse, key))
+        select = ttk.Button(paths, text='선택', width=7, style='Info.TButton', command=partial(browse, key))
         select.grid(row=row, column=2)
         controls.append(select)
     meta = ttk.Frame(form)
     meta.pack(fill='x', pady=6)
-    for key, caption, default, width in (
-            ('doc', '문서번호', '01', 6), ('created', '작성일', date.today().strftime('%Y. %m. %d.'), 14),
-            ('project', '주간보고 공사명', '', 22)):
-        fields[key] = tk.StringVar(win, default)
-        ttk.Label(meta, text=caption).pack(side='left')
-        entry(meta, key, width).pack(side='left', padx=(5, 12), expand=key == 'project', fill='x')
+    fields['doc'] = tk.StringVar(win, '01')
+    ttk.Label(meta, text='문서번호').pack(side='left')
+    entry(meta, 'doc', 6).pack(side='left', padx=(5, 12))
+    ttk.Label(meta, text='작성일').pack(side='left')
+    date_controls = report_date(meta, period)
+    created = date_controls[0]
+    controls.extend(date_controls)
+    fields['project'] = tk.StringVar(win)
+    ttk.Label(meta, text='주간보고 공사명').pack(side='left', padx=(10, 5))
+    entry(meta, 'project', 16).pack(side='left', expand=True, fill='x')
 
-    footer = ttk.Frame(form)
-    footer.pack(side='bottom', fill='x', pady=(8, 0))
     status = tk.StringVar(win, '출력 전에 선택 월의 마감 항목을 확인합니다.')
     ttk.Label(form, textvariable=status, foreground='#18568B').pack(anchor='w')
-    bar = ttk.Progressbar(form)
-    bar.pack(fill='x', pady=5)
-    log = ScrolledText(form, height=5, width=60, font=('맑은 고딕', 9), wrap='word', state='disabled')
+    bar = ttk.Progressbar(head)
+    bar.pack(side='right', fill='x', expand=True, padx=(20, 0))
+    log = ScrolledText(form, height=5, width=60, font=('맑은 고딕', 10), wrap='word', state='disabled',
+                       relief='flat', background='#F4F7FA', padx=10, pady=6, spacing3=3)
     log.pack(fill='both', expand=True)
     log.tag_configure('error', foreground='#972433')
     log.tag_configure('ok', foreground='#125744')
@@ -166,16 +184,12 @@ def open_batch(app, parent, month):
     def start():
         nonlocal folder
         opts = {key: value.get().strip() for key, value in fields.items()}
+        ym = opts['month'] = period.get()
+        opts['created'] = created.get_date().strftime('%Y. %m. %d.')
         daily_scope = daily_scope_by_label.get(opts.get('daily_scope'), 'month')
         formats = {key: tuple(ext for ext, var in values.items() if var.get())
                    for key, values in choices.items()}
         try:
-            try:
-                ym = datetime.strptime(opts['month'], '%Y-%m').strftime('%Y-%m')
-            except ValueError:
-                raise ValueError('조회 월은 2026-12 형식으로 입력해 주세요.') from None
-            opts['month'] = ym
-            fields['month'].set(ym)
             if not any(formats.values()):
                 raise ValueError('출력할 보고서와 파일 형식을 선택해 주세요.')
             if not opts['base'] or not Path(opts['base']).is_dir():
@@ -326,9 +340,9 @@ def open_batch(app, parent, month):
         win.after(60, poll)
 
     app.batch_export_active = False
-    show = ttk.Button(footer, text='저장 폴더 열기', command=open_folder, state='disabled')
+    show = ttk.Button(footer, text='저장 폴더 열기', width=18, style='Action.TButton', command=open_folder, state='disabled')
     show.pack(side='left')
-    run = ttk.Button(footer, text='마감 점검 후 출력', style='Primary.TButton', command=start)
+    run = ttk.Button(footer, text='마감 점검 후 출력', width=18, style='Primary.TButton', command=start)
     run.pack(side='right')
     controls.append(run)
     return win

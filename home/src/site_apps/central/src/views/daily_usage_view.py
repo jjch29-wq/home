@@ -13,6 +13,20 @@ from tkcalendar import DateEntry
 import traceback
 
 
+def format_inspection_decimal(event):
+    """Group the integer part without rounding a measured quantity or unit price."""
+    field = event.widget
+    original = field.get()
+    value = original.strip().replace(',', '')
+    if not re.fullmatch(r'[+-]?\d+(?:\.\d*)?', value):
+        return
+    whole, point, fraction = value.partition('.')
+    grouped = re.sub(r'(?<=\d)(?=(?:\d{3})+$)', ',', whole) + point + fraction
+    if grouped != original:
+        field.delete(0, 'end')
+        field.insert(0, grouped)
+
+
 def get_contract_labor_location(location, method):
     if location in ("열수송관", "핫태핑") or (method in ("MT", "PT") and location.startswith("PAD")):
         return "열배관"
@@ -81,9 +95,26 @@ def setup_daily_usage_tab_impl(self):
     row1.pack(fill='x', pady=1)
     
     # Row 1: Primary Actions (고정 width 제거 및 파스텔톤 아기자기 스타일 적용)
-    ttk.Label(row1, text='① 검사 입력 → ② 작업 목록 확인 → ③ 저장', style="ToolbarGuide.TLabel").pack(side='left', padx=(2, 6))
-    
-    ttk.Button(row1, text="🧹 초기화", command=self.clear_daily_usage_form_all, style="Warning.TButton").pack(side='left', padx=3)
+    from site_apps.central.src.views.form_actions import bind_save, confirm_reset
+    bind_save(entry_frame, lambda: self.add_daily_usage_entry(action='review'))
+    ttk.Label(row1, text='① 검사 입력 → ② 목록 확인 → ③ 저장 (Ctrl+S)', style="ToolbarGuide.TLabel").pack(side='left', padx=(2, 6))
+
+    def reset_daily():
+        def clear():
+            self.clear_daily_usage_form_all()
+            if hasattr(self, 'inspection_batch'):
+                self.inspection_batch.editing = None
+                self.inspection_batch.render()
+            recovery = getattr(self, 'daily_recovery', None)
+            if recovery is not None:
+                if self.inspection_batch.plans or self.main_memo_text.get('1.0', 'end-1c').strip():
+                    recovery.flush()
+                else:
+                    recovery.reset()
+        confirm_reset(self.root, '일일기록 입력 초기화',
+                      '작성 중인 검사·작업자·차량 입력을 지울까요?\n담아 둔 작업 목록과 상시 메모는 유지됩니다.', clear)
+
+    ttk.Button(row1, text="🧹 초기화", command=reset_daily, style="Danger.TButton").pack(side='left', padx=3)
     self.daily_save_status = ttk.Label(row1, text='')
     self.daily_save_status.pack(side='left', padx=4)
 
@@ -248,14 +279,19 @@ def setup_daily_usage_tab_impl(self):
     self.cb_daily_company.bind('<<ComboboxSelected>>', _on_daily_company_selected, add='+')
 
     # 날짜
-    ttk.Label(common_frame, text="날짜:").grid(row=0, column=6, padx=(5, 0), pady=1, sticky='e')
+    from site_apps.central.src.views.date_controls import day_navigation
+    from site_apps.central.src.views.daily_date_context import move_daily_date
+    ttk.Label(common_frame, text="날짜:").grid(row=1, column=0, padx=(5, 0), pady=2, sticky='e')
+    dates = ttk.Frame(common_frame)
+    dates.grid(row=1, column=2, columnspan=4, sticky='w', padx=2, pady=2)
     from tkcalendar import DateEntry
     self.ent_daily_date = DateEntry(common_frame, width=13, background='darkblue', foreground='white', borderwidth=2, date_pattern='yyyy-mm-dd', locale='ko_KR', state='readonly')
-    self.ent_daily_date.grid(row=0, column=7, padx=(2, 8), pady=1, sticky='w')
+    self.ent_daily_date.grid(row=1, column=1, padx=(2, 8), pady=1, sticky='w')
+    day_navigation(dates, lambda days: move_daily_date(self, days)).pack(side='left')
     from site_apps.central.src.views.calendar_work_summary import CalendarWorkSummary
     self.daily_calendar_summary = CalendarWorkSummary(self.ent_daily_date, self)
-    ttk.Label(common_frame, text='● 초록: 저장된 작업 있음', foreground='#2E7D32').grid(
-        row=0, column=8, padx=(0, 5), pady=1, sticky='w')
+    ttk.Label(dates, text='달력의 초록색은 저장된 작업', foreground='#2E7D32',
+              font=('맑은 고딕', 10)).pack(side='left', padx=5)
 
     ttk.Label(form_content, text="주 장비:").grid(row=1, column=2, padx=(5, 0), pady=1, sticky='e')
     equip_container = ttk.Frame(form_content)
@@ -796,7 +832,6 @@ def setup_daily_usage_tab_impl(self):
     # Restore focus transitions and defaults
     self.ent_daily_inspection_item.insert(0, "Piping")
     self.ent_daily_inspection_item.bind('<Return>', lambda e: self.ent_daily_test_amount.focus_set())
-    self.ent_daily_test_amount.bind('<Return>', lambda e: self.cb_daily_unit.focus_set())
     self.cb_daily_unit.set('매')
     self.ndt_work_time_var.set("일반")
     self.ndt_source_var.set("Ir-192 또는 Se-75 (1.0)")
@@ -807,11 +842,10 @@ def setup_daily_usage_tab_impl(self):
     self.ndt_calc_frame.grid_remove()
     self.cb_daily_unit.bind('<Return>', lambda e: self.ent_daily_unit_price.focus_set())
     self.cb_daily_unit.bind('<<ComboboxSelected>>', lambda e: self.ent_daily_unit_price.focus_set())
-    self.ent_daily_unit_price.bind('<Return>', lambda e: self.ent_daily_applied_code.focus_set())
     self.ent_daily_applied_code.insert(0, "KS")
     self.ent_daily_applied_code.bind('<Return>', lambda e: self.ent_daily_report_no.focus_set())
     self.ent_daily_report_no.bind('<Return>', lambda e: self.ent_daily_note.focus_set())
-    self.ent_daily_note.bind('<Return>', lambda e: self.ent_daily_meal_cost.focus_set())
+    self.ent_daily_note.bind('<Return>', lambda e: self.ent_daily_travel_cost.focus_set())
     self.ent_daily_meal_cost.insert(0, "0")
     self.ent_daily_meal_cost.bind('<Return>', lambda e: self.ent_daily_test_fee.focus_set())
     
@@ -1255,24 +1289,25 @@ def setup_daily_usage_tab_impl(self):
     self.ent_daily_test_amount.bind('<KeyRelease>', on_qty_change)
     
     # [NEW] Add comma auto-formatting and Focus Transition on FocusOut/Return
-    cost_entries = [
-        self.ent_daily_test_amount,
-        self.ent_daily_unit_price, 
-        self.ent_daily_travel_cost, 
-        self.ent_daily_test_fee
-    ]
-    
-    for i, ent in enumerate(cost_entries):
+    cost_steps = (
+        (self.ent_daily_test_amount, self.cb_daily_unit),
+        (self.ent_daily_unit_price, self.ent_daily_applied_code),
+        (self.ent_daily_travel_cost, self.ent_daily_meal_cost),
+        (self.ent_daily_test_fee, None),
+    )
+    for ent, next_field in cost_steps:
         ent.bind('<KeyRelease>', calc_trigger, add='+')
-        ent.bind('<FocusOut>', lambda e, widget=ent: self.format_entry_with_commas(e, widget), add='+')
+        if ent in (self.ent_daily_test_amount, self.ent_daily_unit_price):
+            ent.bind('<FocusOut>', format_inspection_decimal, add='+')
+        else:
+            ent.bind('<FocusOut>', lambda e, widget=ent: self.format_entry_with_commas(e, widget), add='+')
         
         # Define focus transition
-        def on_return(e, current_idx=i):
-            # Format current entry first
-            self.format_entry_with_commas(e, cost_entries[current_idx])
-            # Move focus to next entry if possible
-            if current_idx + 1 < len(cost_entries):
-                cost_entries[current_idx + 1].focus_set()
+        def on_return(e, target=next_field):
+            if target is None:
+                self.btn_daily_add.focus_set()
+            else:
+                target.focus_set()
             return "break"
             
         ent.bind('<Return>', on_return)
@@ -1280,10 +1315,24 @@ def setup_daily_usage_tab_impl(self):
     self.update_material_combo()
     
     input_actions = self.daily_input_actions
+    self.daily_draft_status = ttk.Label(input_actions, font=('맑은 고딕', 9))
+    self.daily_draft_status.pack(side='right', padx=4)
     self.btn_daily_add = ttk.Button(input_actions, text='＋ 작업 목록에 추가',
                                     command=lambda: self.inspection_batch.add(),
                                     style='Primary.TButton')
     self.btn_daily_add.pack(side='left', padx=3)
+    ttk.Label(input_actions, text='Ctrl+Enter 목록 담기  ·  Ctrl+S 저장',
+              foreground='#42576A', font=('맑은 고딕', 10)).pack(side='left', padx=6)
+
+    def stage_inspection(event):
+        self.btn_daily_add.invoke()
+        return 'break'
+
+    for field in (self.ent_daily_inspection_item, self.ent_daily_test_amount, self.cb_daily_unit,
+                  self.ent_daily_unit_price, self.ent_daily_applied_code, self.ent_daily_report_no,
+                  self.ent_daily_note, self.ent_daily_travel_cost, self.ent_daily_meal_cost,
+                  self.ent_daily_test_fee):
+        field.bind('<Control-Return>', stage_inspection)
 
     # --- Bottom Dashboard (Recent Entries + Fixed Panels) ---
     self.bottom_dashboard = ttk.PanedWindow(history_panel, orient=tk.HORIZONTAL)
@@ -1528,14 +1577,6 @@ def update_daily_usage_view_impl(self):
     
     # (Dropdown population moved to refresh_inquiry_filters for stability)
     
-    # [V20_FORCE_FIRST_LOAD] Ensure 2025 records are seen by resetting start date on first load
-    if not hasattr(self, '_daily_usage_first_load_done'):
-        self._daily_usage_first_load_done = True
-        if hasattr(self, 'ent_daily_start_date'):
-            # Force to 2024 to catch 2025-04 records
-            self.ent_daily_start_date.set_date(datetime.datetime(2024, 1, 1))
-            start_date_str = "2024-01-01"
-            
     # Parse dates
     try:
         start_date = datetime.datetime.strptime(start_date_str, '%Y-%m-%d') if start_date_str else None
@@ -1549,9 +1590,8 @@ def update_daily_usage_view_impl(self):
         end_date = datetime.datetime.now()
     
     # Filter data
-    filtered_df = self.daily_usage_df.copy()
-    # [CRITICAL] Normalize columns to ensure detection (site_pairs) matches data lookups
-    filtered_df.columns = [str(c).strip().replace(' ', '') for c in filtered_df.columns]
+    from site_apps.central.src.services.data_loader import normalize_and_coalesce_columns
+    filtered_df = normalize_and_coalesce_columns(self.daily_usage_df)
     
     print(f"DEBUG: [Daily Usage] Total records in DB: {len(filtered_df)}")
     
@@ -1597,26 +1637,28 @@ def update_daily_usage_view_impl(self):
     def parse_date(value):
         return parse_string(value) if isinstance(value, str) else robust_date_parse(value)
 
-    # Apply robust parsing
-    filtered_df['Date'] = filtered_df['Date'].apply(parse_date)
-    
-    # [V14_REVERTED_STILL] Sort by Date (Descending)
-    sort_date_col = 'Date'
-    if 'EntryTime' in filtered_df.columns:
-        filtered_df['EntryTime'] = filtered_df['EntryTime'].apply(parse_date)
-        # Use EntryTime as tie-breaker (Newest to Oldest)
-        filtered_df = filtered_df.sort_values(by=['Date', 'EntryTime'], ascending=[False, False], na_position='last')
-    else:
-        filtered_df = filtered_df.sort_values(by=['Date'], ascending=[False], na_position='last')
-        
-    # [V16_INDEX_PRESERVE] Removed reset_index to keep original mapping to self.daily_usage_df
-    # filtered_df = filtered_df.reset_index(drop=True)
+    def parsed_dates(column):
+        if isinstance(column.dtype, pd.DatetimeTZDtype):
+            return column.dt.tz_localize(None)
+        if pd.api.types.is_datetime64_any_dtype(column):
+            return column
+        return column.apply(parse_date)
+
+    filtered_df['Date'] = parsed_dates(filtered_df['Date'])
+    if 'EntryTime' not in filtered_df.columns:
+        # Preserve the legacy single-column ordering of same-day records.
+        filtered_df = filtered_df.sort_values('Date', ascending=False, na_position='last')
     
     if start_date is not None:
         filtered_df = filtered_df[filtered_df['Date'] >= start_date]
     
     if end_date is not None:
         filtered_df = filtered_df[filtered_df['Date'] <= end_date]
+
+    # Keep the source index for edits. Only parse and sort times in the requested period.
+    if 'EntryTime' in filtered_df.columns:
+        filtered_df = filtered_df.assign(EntryTime=parsed_dates(filtered_df['EntryTime']))
+        filtered_df = filtered_df.sort_values(['Date', 'EntryTime'], ascending=False, na_position='last')
     
     if filter_site != '전체' and 'Site' in filtered_df.columns:
         # [V18_LOOSE_FILTER] Use partial match for site to avoid missing records with minor spacing/naming differences
@@ -1625,27 +1667,21 @@ def update_daily_usage_view_impl(self):
     if filter_company != '전체' and '업체명' in filtered_df.columns:
         filtered_df = filtered_df[filtered_df['업체명'].astype(str).str.contains(filter_company, case=False, na=False, regex=False)]
         
-    if filter_material != '전체' and 'MaterialID' in filtered_df.columns:
-        # Also allow partial match on display name
-        def check_mat(mid):
-            d_name = self.get_material_display_name(mid)
-            return filter_material.lower() in d_name.lower()
-        filtered_df = filtered_df[filtered_df['MaterialID'].apply(check_mat)]
+    if filter_material != '전체' and 'MaterialID' in filtered_df.columns and not filtered_df.empty:
+        names = filtered_df['MaterialID'].map(self.get_material_display_name).fillna('').astype(str)
+        # Selecting a full catalog name must not include similarly named variants.
+        if self.cb_daily_filter_material.current() >= 0:
+            filtered_df = filtered_df[names == filter_material]
+        else:
+            filtered_df = filtered_df[names.str.contains(filter_material, case=False, regex=False)]
         
-    if filter_worker != '전체':
-        # Check all 10 worker columns
-        worker_cols = ['User'] + [f'User{i}' for i in range(2, 11)]
-        mask = pd.Series([False] * len(filtered_df), index=filtered_df.index)
-        for col in worker_cols:
-            if col in filtered_df.columns:
-                mask |= filtered_df[col].astype(str).str.contains(filter_worker, case=False, na=False, regex=False)
-        filtered_df = filtered_df[mask]
-        # Search both main and auxiliary equipment.
-        equipment_text = filtered_df['장비명'].fillna('').astype(str)
-        if '보조장비' in filtered_df.columns:
-            equipment_text = equipment_text + '; ' + filtered_df['보조장비'].fillna('').astype(str)
+    if filter_equipment != '전체':
+        equipment_text = pd.Series('', index=filtered_df.index, dtype=str)
+        for column in ('장비명', '보조장비'):
+            if column in filtered_df:
+                equipment_text = equipment_text + ' ' + filtered_df[column].fillna('').astype(str)
         filtered_df = filtered_df[equipment_text.str.contains(filter_equipment, na=False, case=False, regex=False)]
-    
+
     if filter_vehicle != '전체' and '차량번호' in filtered_df.columns:
         # Support partial match for vehicle number
         filtered_df = filtered_df[filtered_df['차량번호'].astype(str).str.contains(filter_vehicle, na=False, case=False, regex=False)]
@@ -1656,16 +1692,16 @@ def update_daily_usage_view_impl(self):
                 filtered_df = filtered_df[filtered_df[col_cand].astype(str).str.strip().str.upper() == filter_method.upper()]
                 break
     
-    # Filter by material if specified
-    if filter_material != '전체':
-        # Robust filtering: map every MaterialID in the current set to its display name 
-        # and filter by matching the user's selection string. 
-        # This correctly handles both master-linked and orphaned/deleted materials.
-        def get_disp_name(mid): return self.get_material_display_name(mid)
-        filtered_df = filtered_df[filtered_df['MaterialID'].apply(get_disp_name) == filter_material]
+    if hasattr(self, 'daily_search'):
+        from site_apps.central.src.views.table_search import search_rows
+        filtered_df = search_rows(filtered_df, self.daily_search.get(), (
+            'Date', 'Site', '업체명', '장비명', '보조장비', '차량번호', '검사방법', '검사품명', '검사구분',
+            'Note', 'DailyMemo', '차량비고', 'InspectionMethod', 'Method', 'User',
+            *(f'User{n}' for n in range(2, 11))
+        ), self.get_material_display_name)
 
     # Filter by worker or shift (Smarter & Marker-Insensitive)
-    if filter_worker != '전체' or filter_shift != '전체':
+    if not filtered_df.empty and (filter_worker != '전체' or filter_shift != '전체'):
         worker_cols = ['User', 'User2', 'User3', 'User4', 'User5', 'User6', 'User7', 'User8', 'User9', 'User10']
         time_cols = ['WorkTime', 'WorkTime2', 'WorkTime3', 'WorkTime4', 'WorkTime5', 'WorkTime6', 'WorkTime7', 'WorkTime8', 'WorkTime9', 'WorkTime10']
         
@@ -1766,8 +1802,9 @@ def update_daily_usage_view_impl(self):
     seen_labor_signatures = set()
     seen_vehicle_days = set()
     
-    for idx, row in filtered_df.iterrows():
-        entry = row.to_dict()
+    tree_cols = self.daily_usage_tree['columns']
+    for idx, fields in zip(filtered_df.index, filtered_df.itertuples(index=False, name=None)):
+        entry = dict(zip(filtered_df.columns, fields))
         
         # Metadata formatting
         usage_date = self._safe_format_datetime(entry.get('Date', ''), '%Y-%m-%d')
@@ -2110,7 +2147,6 @@ def update_daily_usage_view_impl(self):
 
 
         v_list = list(v_tuple)
-        tree_cols = self.daily_usage_tree['columns']
         while len(v_list) < len(tree_cols): v_list.append("")
         
         for c_idx, c_name in enumerate(tree_cols):
@@ -2331,9 +2367,6 @@ def update_daily_usage_view_impl(self):
                             self.daily_usage_tree.column(col, width=max(int(saved_widths[col]), 300), stretch=False)
                     except: pass
         
-        # Ensure Total Row stays at bottom
-        self.daily_usage_tree.detach(self.daily_usage_tree.get_children()[-1])
-        self.daily_usage_tree.insert('', tk.END, values=total_values, tags=('total',))
     else:
         # If empty, show only mandatory columns to keep the view clean
         all_cols = self.daily_usage_tree['columns']
@@ -2367,7 +2400,7 @@ def update_daily_usage_view_impl(self):
                     method_strs.append(f"{m} 합계: {q:,.1f}")
             method_text = "  |  ".join(method_strs) if method_strs else "검사물량 없음"
             
-            kpi_text = (f"총 레코드 수: {len(filtered_df):,.0f}건  |  "
+            kpi_text = (f"조회 결과: {len(filtered_df):,.0f}건  |  "
                         f"총 작업시간: {total_work_hours:,.1f} 시간  |  "
                         f"총 OT 시간: {total_ot_hours:,.1f} 시간  |  "
                         f"{method_text}  |  "

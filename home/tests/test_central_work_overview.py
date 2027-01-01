@@ -86,6 +86,28 @@ class WorkOverviewTests(unittest.TestCase):
         self.assertEqual(result['ledger'][1], '2건')
         self.assertEqual(result['report'][1], '출력 기록 없음')
 
+    def test_overview_metrics_do_not_carry_over_to_empty_or_failed_month(self):
+        metrics = {}
+        data = snapshot(fixture())
+        collect_overview(data, '2026-12', sources, metrics=metrics)
+        self.assertEqual(metrics['displayed_unlogged_days'], 1)
+        self.assertEqual(metrics['profit'], -5000)
+        self.assertIsNone(metrics['margin_pct'])
+        collect_overview(data, '2025-02', sources, metrics=metrics)
+        self.assertEqual(metrics['work_days'], 0)
+        failed = collect_overview(data, '2026-12', lambda *a, **kw: (), metrics=metrics)
+        self.assertFalse(metrics)
+        self.assertEqual(len(failed), 12)
+        for key in ('cost', 'rates', 'unbilled'):
+            self.assertEqual(failed[key][1], '조회 실패')
+
+    def test_empty_month_has_no_false_success(self):
+        result = collect_overview(snapshot(fixture()), '2025-02', sources)
+        for key in ('log', 'claims', 'inspection', 'photos', 'unbilled', 'rates', 'cost'):
+            self.assertEqual(result[key][1], '자료 없음', key)
+        self.assertEqual(result['stock'][1], '1품목')
+        self.assertEqual(result['ledger'][1], '2건')
+
     def test_history_failure_does_not_hide_stock_or_show_false_zero(self):
         def broken(*args, **kwargs):
             raise OSError('자료 확인')
@@ -111,6 +133,7 @@ class WorkOverviewTests(unittest.TestCase):
         result = {
             'log': ('일보', '0일', [], 'log', False),
             'inspection': ('검사', '2건', ['A', 'B'], 'inspection', True),
+            'quantity': ('누계', '자료 없음', ['미저장'], 'log', True),
             'stock': ('재고', '조회 실패', ['읽기 오류'], 'stock', True),
         }
         with patch('site_apps.central.src.views.work_overview.collect_overview', return_value=result):
@@ -120,20 +143,69 @@ class WorkOverviewTests(unittest.TestCase):
             while not tree.get_children() and time.monotonic() < end:
                 app.root.update()
                 time.sleep(.01)
-            self.assertEqual(tree.get_children(), ('stock', 'inspection', 'log'))
+            self.assertEqual(tree.get_children(), ('stock', 'inspection', 'quantity', 'log'))
             self.assertEqual(tree.selection(), ('stock',))
+            progress = next(w for w in body.winfo_children() if isinstance(w, ttk.Progressbar))
+            self.assertAlmostEqual(progress['value'], 100 / 3)
+            cards = [w for f in body.winfo_children() for w in f.winfo_children()
+                     if w.winfo_class() == 'Button']
+            cards[2].invoke()
+            self.assertEqual(tree.get_children(), ('quantity',))
+            cards[2].invoke()
+            self.assertEqual(len(tree.get_children()), 4)
             toggle = next(w for f in body.winfo_children() for w in f.winfo_children()
-                          if isinstance(w, ttk.Checkbutton) and '실패만' in w.cget('text'))
+                          if isinstance(w, ttk.Checkbutton) and '이상 없음 숨기기' in w.cget('text'))
             tree.selection_set('inspection')
             toggle.invoke()
-            self.assertEqual(tree.get_children(), ('stock', 'inspection'))
+            self.assertEqual(tree.get_children(), ('stock', 'inspection', 'quantity'))
             self.assertEqual(tree.selection(), ('inspection',))
             toggle.invoke()
             self.assertIn('log', tree.get_children())
             monthly = next(w for f in body.winfo_children() for w in f.winfo_children()
                            if isinstance(w, ttk.Checkbutton) and '월 마감' in w.cget('text'))
             monthly.invoke()
-            self.assertEqual(tree.get_children(), ('inspection', 'log'))
+            self.assertEqual(tree.get_children(), ('inspection', 'quantity', 'log'))
+            cards[0].invoke()
+            self.assertFalse(tree.get_children())
+            self.assertAlmostEqual(progress['value'], 100 / 3)
+
+    def test_month_selection_rollover_and_batch(self):
+        app = fixture()
+        app.root = create_root()
+        self.addCleanup(app.root.destroy)
+        app.root.withdraw()
+        with patch('site_apps.central.src.views.work_overview.collect_overview', return_value={}) as query, \
+                patch('site_apps.central.src.views.batch_reports.open_batch') as batch:
+            win = open_overview(app)
+            body = win.winfo_children()[0]
+            controls = [w for frame in body.winfo_children() for w in frame.winfo_children()]
+            year, month = [w for w in controls if isinstance(w, ttk.Combobox)]
+            buttons = {w.cget('text'): w for w in controls if isinstance(w, ttk.Button)}
+
+            def check(expected):
+                end = time.monotonic() + 5
+                while month.instate(['disabled']) and time.monotonic() < end:
+                    app.root.update()
+                    time.sleep(.01)
+                self.assertTrue(month.instate(['readonly', '!disabled']))
+                self.assertEqual(query.call_args.args[1], expected)
+
+            y = date.today().year
+            check(date.today().strftime('%Y-%m'))
+            year.set(f'{y+1}년')
+            year.event_generate('<<ComboboxSelected>>')
+            check(f'{y+1}-{date.today().month:02d}')
+            month.current(0)
+            month.event_generate('<<ComboboxSelected>>')
+            check(f'{y+1}-01')
+            buttons['◀'].invoke()
+            check(f'{y}-12')
+            buttons['일괄 출력'].invoke()
+            batch.assert_called_once_with(app, win, f'{y}-12')
+            buttons['▶'].invoke()
+            check(f'{y+1}-01')
+            buttons['이번 달'].invoke()
+            check(date.today().strftime('%Y-%m'))
 
     def test_async_window_and_navigation_preserve_editor(self):
         app = fixture()
@@ -145,6 +217,7 @@ class WorkOverviewTests(unittest.TestCase):
         editor.insert(0, '입력중')
         app.notebook.add(editor, text='입력')
         page = ttk.Frame(app.notebook)
+        app.tab_daily_work_log = page
         app.notebook.add(page, text='작업/감독일보')
         with patch('site_apps.central.src.views.work_overview.load_dashboard_sources', sources):
             win = open_overview(app)

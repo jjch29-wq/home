@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+from site_apps.central.src.views.desktop_theme import toolbar_groups
 
 logger = logging.getLogger(__name__)
 
@@ -551,10 +552,11 @@ class ReportPreviewViewMixin:
             # [NEW] ⚖️ 규격 합/부 자동 판정, 🧹 기준 전체 비우기, ➕ 슬롯 추가 버튼
             action_row = tk.Frame(chem_frame, background="#ffffff")
             action_row.grid(row=3, column=0, columnspan=6, sticky='ew', pady=(4, 2))
-            ttk.Button(action_row, text="⚖️ 규격 합/부 자동 판정", command=self.evaluate_pmi_data_compliance).pack(side='right', padx=2)
-            ttk.Button(action_row, text="🧹 기준 전체 비우기", command=self.clear_all_pmi_specs).pack(side='right', padx=2)
-            ttk.Button(action_row, text="➕ 슬롯 추가", command=self.add_pmi_spec_slot).pack(side='left', padx=2)
-            ttk.Button(action_row, text="↩️ 기본 3개로 원위치", command=self.reset_pmi_spec_slots_to_default).pack(side='left', padx=2)
+            slots, checks = toolbar_groups(action_row)
+            ttk.Button(checks, text="규격 합/부 자동 판정", style='Primary.TButton', command=self.evaluate_pmi_data_compliance).pack(side='right', padx=2)
+            ttk.Button(checks, text="기준 전체 비우기", style='Danger.TButton', command=self.clear_all_pmi_specs).pack(side='right', padx=2)
+            ttk.Button(slots, text="슬롯 추가", command=self.add_pmi_spec_slot).pack(side='left', padx=2)
+            ttk.Button(slots, text="기본 3개로 복원", command=self.reset_pmi_spec_slots_to_default).pack(side='left', padx=2)
             
         # RT radioactive-source settings (I10:M11 on the cover sheet).
         isotope_frame = tk.Frame(block, background="#ffffff")
@@ -1507,9 +1509,9 @@ class ReportPreviewViewMixin:
         ttk.Button(sidebar, text="전체 초기화", width=12, command=lambda: self.clear_all(mode)).pack(pady=(2, 10))
 
         tk.Frame(sidebar, height=1, background="#e5e7eb").pack(fill='x', pady=5)
-        ttk.Button(sidebar, text="💾 현재 내용 저장", width=18, command=lambda: self.save_preview_data(mode)).pack(pady=5)
-        ttk.Button(sidebar, text="📂 저장된 내용 열기", width=18, command=lambda: self.load_preview_data(mode)).pack(pady=5)
-        ttk.Button(sidebar, text="📊 엑셀 파일로 추출", width=18, command=lambda: self.export_to_excel(mode)).pack(pady=(10, 2))
+        ttk.Button(sidebar, text="현재 내용 저장", style='Primary.TButton', command=lambda: self.save_preview_data(mode)).pack(fill='x', pady=5)
+        ttk.Button(sidebar, text="저장본 열기", style='Info.TButton', command=lambda: self.load_preview_data(mode)).pack(fill='x', pady=5)
+        ttk.Button(sidebar, text="엑셀 내보내기", style='Action.TButton', command=lambda: self.export_to_excel(mode)).pack(fill='x', pady=(10, 2))
         if mode == 'PAUT':
             sidebar_outer.pack_forget()
             self._setup_paut_preview_toolbar(container)
@@ -1546,7 +1548,7 @@ class ReportPreviewViewMixin:
             highlightbackground="#cbd5e1",
             highlightcolor="#2563eb",
             cursor="hand2",
-            padx=12,
+            padx=8,
             pady=5,
         )
         if menu:
@@ -1558,9 +1560,13 @@ class ReportPreviewViewMixin:
         widget.bind("<Leave>", lambda _event, w=widget: w.configure(background="#ffffff"))
         return widget
 
+    def _preview_groups(self, container):
+        bar = ttk.Frame(container)
+        bar.pack(side='top', fill='x', padx=8, pady=4)
+        return toolbar_groups(bar)
+
     def _setup_paut_preview_toolbar(self, container):
-        toolbar = tk.Frame(container, background="#f8fafc", padx=8, pady=6)
-        toolbar.pack(side='top', fill='x')
+        toolbar, files = self._preview_groups(container)
         ttk.Checkbutton(
             toolbar, text='체크한 항목만 보기', variable=self.show_selected_only,
             command=lambda: self.populate_preview(self.paut_extracted_data, switch_tab=False, mode='PAUT')
@@ -1574,6 +1580,7 @@ class ReportPreviewViewMixin:
         edit_menu.add_command(label='선택 행 삭제', command=lambda: self.delete_item('PAUT'))
         edit.configure(menu=edit_menu)
         edit.pack(side='left', padx=3)
+        toolbar = files
 
         self._preview_toolbar_button(
             toolbar, '표 설정', lambda: self.manage_columns('PAUT')
@@ -1605,8 +1612,7 @@ class ReportPreviewViewMixin:
 
 
     def _setup_mt_preview_toolbar(self, container):
-        toolbar = tk.Frame(container, background="#f8fafc", padx=8, pady=6)
-        toolbar.pack(side='top', fill='x')
+        toolbar, files = self._preview_groups(container)
         ttk.Checkbutton(
             toolbar, text='체크한 항목만 보기', variable=self.show_selected_only,
             command=lambda: self.populate_preview(self.mt_extracted_data, switch_tab=False, mode='MT')
@@ -1620,6 +1626,7 @@ class ReportPreviewViewMixin:
         edit_menu.add_command(label='선택 행 삭제', command=lambda: self.delete_item('MT'))
         edit.configure(menu=edit_menu)
         edit.pack(side='left', padx=3)
+        toolbar = files
 
         self._preview_toolbar_button(
             toolbar, '표 설정', lambda: self.manage_columns('MT')
@@ -1654,8 +1661,7 @@ class ReportPreviewViewMixin:
     def _setup_rt_preview_toolbar(self, container, mode):
         if not hasattr(self, '_rt_check_menus'):
             self._rt_check_menus = {}
-        toolbar = tk.Frame(container, background="#f8fafc", padx=8, pady=6)
-        toolbar.pack(side='top', fill='x')
+        toolbar, files = self._preview_groups(container)
         ttk.Checkbutton(
             toolbar, text='체크한 항목만 보기', variable=self.show_selected_only,
             command=lambda: self.populate_preview(self._get_mode_info(mode)[2], switch_tab=False, mode=mode)
@@ -1669,6 +1675,7 @@ class ReportPreviewViewMixin:
         edit_menu.add_command(label='선택 행 삭제', command=lambda: self.delete_item(mode))
         edit.configure(menu=edit_menu)
         edit.pack(side='left', padx=3)
+        toolbar = files
 
         self._preview_toolbar_button(
             toolbar, '표 설정', lambda: self.manage_columns(mode)
@@ -1699,19 +1706,18 @@ class ReportPreviewViewMixin:
         self._get_mode_info(mode)[0].heading('selected', text='V ▾', command=lambda: self._show_rt_check_menu(mode))
 
     def _setup_pmi_preview_toolbar(self, container, date_listbox):
-        toolbar = tk.Frame(container, background="#f8fafc", padx=8, pady=6)
-        toolbar.pack(side='top', fill='x')
+        toolbar, files = self._preview_groups(container)
 
         ttk.Checkbutton(
             toolbar,
-            text='체크한 항목만 보기',
+            text='선택만 보기',
             variable=self.show_selected_only,
             command=lambda: self.populate_preview(self.extracted_data, switch_tab=False, mode='PMI'),
         ).pack(side='left', padx=(0, 12))
 
         self._preview_toolbar_button(
             toolbar,
-            '날짜·지점 필터',
+            '날짜·지점',
             lambda: self._open_pmi_filter_dialog(date_listbox),
         ).pack(side='left', padx=3)
 
@@ -1734,6 +1740,7 @@ class ReportPreviewViewMixin:
         edit_menu.add_command(label='선택 행 삭제', command=lambda: self.delete_item('PMI'))
         edit.configure(menu=edit_menu)
         edit.pack(side='left', padx=3)
+        toolbar = files
 
         self._preview_toolbar_button(
             toolbar, '표 설정', lambda: self.manage_columns('PMI')

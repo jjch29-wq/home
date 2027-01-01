@@ -18,32 +18,39 @@ def setup_stock_tab_impl(self):
     action_row = ttk.Frame(control_frame)
     action_row.pack(fill='x', side='top', pady=(0, 5))
     
-    btn_refresh = ttk.Button(action_row, text="🔄 재고 새로고침", command=self.reload_and_update_stock_view, style="Primary.TButton")
-    btn_refresh.pack(side='left', padx=3)
-    
-    btn_alert = ttk.Button(action_row, text="⚠️ 재주문 필요 항목", command=self.show_low_stock, style="Warning.TButton")
-    btn_alert.pack(side='left', padx=3)
-    
-    btn_edit = ttk.Button(action_row, text="✏️ 품목 수정", command=self.open_edit_material_dialog, style="Info.TButton")
-    btn_edit.pack(side='left', padx=3)
-
     from site_apps.central.src.views.stock_history import show_material_history
-    ttk.Button(action_row, text="📜 품목 이력", command=lambda: show_material_history(self), style="Secondary.TButton").pack(side='left', padx=3)
+    actions = (
+        ('재고 새로고침', 'Primary', self.reload_and_update_stock_view),
+        ('재주문 필요 항목', 'Warning', self.show_low_stock),
+        ('품목 수정', 'Info', self.open_edit_material_dialog),
+        ('품목 이력', 'Secondary', lambda: show_material_history(self)),
+        ('품목 삭제', 'Danger', self.delete_selected_material),
+        ('엑셀 내보내기', 'Action', self.export_stock_to_excel),
+        ('전체 선택', 'Secondary', self.select_all_stock),
+        ('새 창에서 열기', 'Info', self.open_detached_stock_view),
+    )
+    buttons = [ttk.Button(action_row, text=text, command=command, style=role + '.TButton')
+               for text, role, command in actions]
+    columns = 0
 
-    btn_delete = ttk.Button(action_row, text="🗑️ 품목 삭제", command=self.delete_selected_material, style="Danger.TButton")
-    btn_delete.pack(side='left', padx=3)
+    def arrange_actions(event):
+        nonlocal columns
+        count = 8 if sum(b.winfo_reqwidth() + 6 for b in buttons) <= event.width else 4
+        if count == columns:
+            return
+        columns = count
+        for i, button in enumerate(buttons):
+            action_row.columnconfigure(i, weight=int(i < count))
+            button.grid(row=i // count, column=i % count, padx=3, pady=2, sticky='ew')
 
-    btn_export = ttk.Button(action_row, text="📊 엑셀 내보내기", command=self.export_stock_to_excel, style="Action.TButton")
-    btn_export.pack(side='left', padx=3)
-    
-    btn_select_all = ttk.Button(action_row, text="전체 선택", command=self.select_all_stock, style="Secondary.TButton")
-    btn_select_all.pack(side='left', padx=3)
-    self.stock_allocation_notice = ttk.Label(control_frame, foreground='#A33A00')
+    action_row.bind('<Configure>', arrange_actions)
+    action_row.configure(height=34)
+    notices = ttk.Frame(control_frame)
+    notices.pack(fill='x')
+    self.stock_count = ttk.Label(notices, foreground='#18568B', font=('맑은 고딕', 10, 'bold'))
+    self.stock_count.pack(side='left', padx=6)
+    self.stock_allocation_notice = ttk.Label(notices, foreground='#A33A00')
     self.stock_allocation_notice.pack(fill='x')
-    
-    # [NEW] Popout Button
-    btn_popout_stock = ttk.Button(action_row, text="🗗 팝업창으로 열기", command=self.open_detached_stock_view, style="Info.TButton")
-    btn_popout_stock.pack(side='right', padx=5)
     
     # Row 2: Search and Filter Frame
     filter_row = ttk.Frame(control_frame)
@@ -52,44 +59,48 @@ def setup_stock_tab_impl(self):
     filter_frame = ttk.LabelFrame(filter_row, text="🔍 검색 필터")
     filter_frame.pack(fill='x', padx=5, pady=2)
     
-    # Row 0 of Filter Frame (Grid)
+    for col in (1, 3, 5, 7):
+        filter_frame.columnconfigure(col, weight=1, minsize=86)
+    options = ttk.Frame(filter_frame)
+    options.grid(row=2, column=0, columnspan=8, sticky='ew', pady=2)
+
     ttk.Label(filter_frame, text="회사:").grid(row=0, column=0, padx=2, pady=2, sticky='e')
     self.cb_filter_co = ttk.Combobox(filter_frame, width=15)
-    self.cb_filter_co.grid(row=0, column=1, padx=2, pady=2)
+    self.cb_filter_co.grid(row=0, column=1, padx=2, pady=2, sticky='ew')
     
     ttk.Label(filter_frame, text="분류:").grid(row=0, column=2, padx=2, pady=2, sticky='e')
     self.cb_filter_class = ttk.Combobox(filter_frame, width=15)
-    self.cb_filter_class.grid(row=0, column=3, padx=2, pady=2)
+    self.cb_filter_class.grid(row=0, column=3, padx=2, pady=2, sticky='ew')
     
     ttk.Label(filter_frame, text="제조사:").grid(row=0, column=4, padx=2, pady=2, sticky='e')
     self.cb_filter_mfr = ttk.Combobox(filter_frame, width=15)
-    self.cb_filter_mfr.grid(row=0, column=5, padx=2, pady=2)
+    self.cb_filter_mfr.grid(row=0, column=5, padx=2, pady=2, sticky='ew')
     
     ttk.Label(filter_frame, text="자재명:").grid(row=0, column=6, padx=2, pady=2, sticky='e')
     self.cb_filter_name = ttk.Combobox(filter_frame, width=25)
-    self.cb_filter_name.grid(row=0, column=7, padx=2, pady=2)
+    self.cb_filter_name.grid(row=0, column=7, padx=2, pady=2, sticky='ew')
     
     # Row 1 of Filter Frame
     ttk.Label(filter_frame, text="S/N:").grid(row=1, column=0, padx=2, pady=2, sticky='e')
     self.cb_filter_sn = ttk.Combobox(filter_frame, width=20)
-    self.cb_filter_sn.grid(row=1, column=1, padx=2, pady=2)
+    self.cb_filter_sn.grid(row=1, column=1, padx=2, pady=2, sticky='ew')
     
     ttk.Label(filter_frame, text="모델명:").grid(row=1, column=2, padx=2, pady=2, sticky='e')
     self.cb_filter_model = ttk.Combobox(filter_frame, width=20)
-    self.cb_filter_model.grid(row=1, column=3, padx=2, pady=2)
+    self.cb_filter_model.grid(row=1, column=3, padx=2, pady=2, sticky='ew')
     
     ttk.Label(filter_frame, text="관리품번:").grid(row=1, column=4, padx=2, pady=2, sticky='e')
     self.cb_filter_eq = ttk.Combobox(filter_frame, width=20)
-    self.cb_filter_eq.grid(row=1, column=5, padx=2, pady=2)
+    self.cb_filter_eq.grid(row=1, column=5, padx=2, pady=2, sticky='ew')
     
     # [UX IMPROVEMENT] 장비 포함 전체 보기 체크박스 추가 (기본 활성화: 자재와 장비 함께 표시)
     self.chk_show_all_equipment_var = tk.BooleanVar(value=True)
     self.chk_show_all_equipment = ttk.Checkbutton(
-        filter_frame, text="☑ 장비 포함 전체 보기", 
+        options, text="장비 포함 전체 보기",
         variable=self.chk_show_all_equipment_var, 
         command=self.update_stock_view
     )
-    self.chk_show_all_equipment.grid(row=0, column=8, columnspan=2, padx=15, pady=2, sticky='w')
+    self.chk_show_all_equipment.pack(side='left', padx=4)
 
     # [NEW] Bind actions to all stock filter comboboxes for consistency and focus handling
     stock_filters = [
@@ -124,23 +135,13 @@ def setup_stock_tab_impl(self):
         self._stock_search_timer = self.root.after(150, self.update_stock_view)
     self.search_var.trace_add('write', _debounced_stock_search)
     self.search_entry = ttk.Entry(filter_frame, textvariable=self.search_var, width=20)
-    self.search_entry.grid(row=1, column=7, padx=2, pady=2)
-    
-    # [NEW] Special handler for Search Entry to move to Results List
-    def on_search_enter(e):
-        self.update_stock_view()
-        self.stock_tree.focus_set()
-        if self.stock_tree.get_children():
-            # Highlight first item for immediate keyboard control
-            self.stock_tree.selection_set(self.stock_tree.get_children()[0])
-    self.search_entry.bind("<Return>", on_search_enter)
+    self.search_entry.grid(row=1, column=7, padx=2, pady=2, sticky='ew')
     
     # Reset Filters Button
-    btn_reset = ttk.Button(filter_frame, text="♻️ 필터 초기화", command=self.reset_stock_filters)
-    btn_reset.grid(row=1, column=8, padx=10, pady=2)
+    btn_reset = ttk.Button(options, text="필터 초기화", style="Secondary.TButton", command=self.reset_stock_filters)
+    btn_reset.pack(side='left', padx=6)
     from site_apps.central.src.views.stock_review import open_stock_review
-    ttk.Button(filter_frame, text="입출고·재고 검증", command=lambda: open_stock_review(self)).grid(
-        row=1, column=9, padx=4, pady=2)
+    ttk.Button(options, text="입출고·재고 검증", style="Info.TButton", command=lambda: open_stock_review(self)).pack(side='right', padx=4)
     
     # Treeview for Stock with Scrollbars
     tree_frame = ttk.Frame(self.tab_stock)
@@ -154,6 +155,8 @@ def setup_stock_tab_impl(self):
     self.stock_tree = ttk.Treeview(tree_frame, columns=columns, show='headings', 
                                   yscrollcommand=vsb.set, xscrollcommand=hsb.set)
     
+    from site_apps.central.src.views.table_search import bind_search
+    bind_search(self.search_entry, self.stock_tree, self.update_stock_view)
     vsb.config(command=self.stock_tree.yview)
     hsb.config(command=self.stock_tree.xview)
     
@@ -238,6 +241,9 @@ def flush_pending_stock_rows_impl(self):
 
 
 def update_stock_view_impl(self):
+    if getattr(self, '_stock_search_timer', None):
+        self.root.after_cancel(self._stock_search_timer)
+        self._stock_search_timer = None
     cancel_pending_stock_rows(self)
     active_trees = []
     if hasattr(self, 'stock_tree') and self.stock_tree.winfo_exists():
@@ -255,7 +261,8 @@ def update_stock_view_impl(self):
         for item in tree.get_children():
             tree.delete(item)
     
-    search_term = self.search_var.get().lower() if hasattr(self, 'search_var') else ''
+    from site_apps.central.src.views.table_search import terms, matches
+    words = terms(self.search_var.get()) if hasattr(self, 'search_var') else ()
     
     # Helper function to safely get value and replace NaN
     def safe_get(val, default=''):
@@ -413,17 +420,18 @@ def update_stock_view_impl(self):
         if filter_mfr != "전체" and str(row[11]) != filter_mfr: continue
         
         # General Search Term
-        if search_term:
-            row_str = ' '.join(str(x).lower() for x in row)
-            if search_term not in row_str:
-                continue
-        
+        if words and not matches(words, row):
+            continue
+
         # [UX IMPROVEMENT] 튜플을 리스트로 변환 후 화면에 보이는 순서대로 순차 번호 부여
         final_row = list(row)
         final_row[0] = str(final_row_idx)
         filtered_rows.append((final_row, row_obj['tag']))
         final_row_idx += 1
 
+    if hasattr(self, 'stock_count'):
+        self.stock_count.configure(text=f'검색 결과 {len(filtered_rows):,} / {len(stock_summary):,}건' if filtered_rows
+                                   else '검색 결과 없음 · 검색어와 필터를 확인하세요')
     sync_batch_size = 100
     chunk_size = 250
     initial_rows = filtered_rows[:sync_batch_size]
