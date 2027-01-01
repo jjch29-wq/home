@@ -1142,6 +1142,9 @@ class InspectionBatch(ttk.LabelFrame):
         current = self.app._get_usage_session_data()
         for key in ('date', 'site', 'company', 'travel_cost', 'meal_cost', 'vehicles', 'main_memo'):
             data[key] = current[key]
+        self.restore_editor(data, index)
+
+    def restore_editor(self, data, index):
         self.app.cb_daily_test_method.set(data['method'])
         self.app.cb_daily_test_method.event_generate('<<ComboboxSelected>>')
         self.app._set_usage_session_data(data)
@@ -1629,6 +1632,9 @@ class InspectionBatch(ttk.LabelFrame):
             return
         # Persistence succeeded: never retain a retryable batch after this point.
         self.clear()
+        recovery = getattr(self.app, 'daily_recovery', None)
+        if recovery:
+            recovery.reset()
         from site_apps.central.src.views.daily_contract_registration import offer_daily_contract_registration
         offer_daily_contract_registration(
             self.app, (plan["common_data"] for plan in plans),
@@ -1637,6 +1643,8 @@ class InspectionBatch(ttk.LabelFrame):
         try:
             self.app.save_tab_config()
             self.app.clear_daily_usage_form_all(keep_date=True, keep_workers=True)
+            if recovery:
+                recovery.reset()
             for field in ('ent_daily_start_date', 'ent_daily_end_date'):
                 widget = getattr(self.app, field)
                 if (field.endswith('start_date') and shared['Date'] < widget.get_date()) or (

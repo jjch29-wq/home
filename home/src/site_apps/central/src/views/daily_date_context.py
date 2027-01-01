@@ -74,6 +74,9 @@ def change_daily_date(app, force=False):
         batch.reset_job_fields()
     app._last_daily_date = selected
     app._daily_recent_date_filter = selected
+    recovery = getattr(app, 'daily_recovery', None)
+    if recovery:
+        recovery.reset()
     status = getattr(app, 'daily_save_status', None)
     if status is not None:
         status.config(text=f'{selected:%Y-%m-%d} · 새 작업 입력')

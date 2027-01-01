@@ -130,7 +130,7 @@ class DailyDateContextTests(unittest.TestCase):
         fn = next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name == 'update_recent_entries_view')
         ns = {'pd':pd}
         exec(compile(ast.Module(body=[fn],type_ignores=[]),'<recent records>','exec'),ns)
-        tv = Mock()
+        tv = Mock(full_display_columns=None)
         tv.get_children.return_value = ['old']
         app = SimpleNamespace(tv_recent=tv, recent_frame=Mock(), recent_scope_status=Mock(), cb_daily_site=Field('중앙지사'),
             _daily_recent_date_filter=datetime.date(2026,10,24),

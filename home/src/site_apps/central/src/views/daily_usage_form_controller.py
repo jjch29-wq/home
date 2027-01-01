@@ -1102,6 +1102,9 @@ def add_daily_usage_entry_impl(self):
         plan = self._add_single_usage_record_logic(mat_id, date_val, site, prepare_only=True)
         saved_count = save_prepared(self, plan)
         if saved_count > 0:
+            recovery = getattr(self, 'daily_recovery', None)
+            if recovery:
+                recovery.reset()
             from site_apps.central.src.views.daily_contract_registration import offer_daily_contract_registration
             common = plan["common_data"]
             offer_daily_contract_registration(
@@ -1137,6 +1140,8 @@ def add_daily_usage_entry_impl(self):
             # [V13_RESET_REQUESTED] Clearing fields after successful entry based on user request
             # [FIX] Keep the current date for consecutive entries on the same day
             self.clear_daily_usage_form_all(keep_date=True, keep_workers=True)
+            if recovery:
+                recovery.reset()
 
             # Reset focus to first logical field (Company)
             self.cb_daily_company.focus_set()

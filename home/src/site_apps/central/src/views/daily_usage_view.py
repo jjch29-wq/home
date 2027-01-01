@@ -101,7 +101,19 @@ def setup_daily_usage_tab_impl(self):
     # Row 1: Primary Actions (고정 width 제거 및 파스텔톤 아기자기 스타일 적용)
     ttk.Label(row1, text='① 검사 입력 → ② 작업 목록 확인 → ③ 저장', style="ToolbarGuide.TLabel").pack(side='left', padx=(2, 6))
     
-    ttk.Button(row1, text="🧹 초기화", command=self.clear_daily_usage_form_all, style="Warning.TButton").pack(side='left', padx=3)
+    def clear_editor():
+        self.clear_daily_usage_form_all()
+        recovery = getattr(self, 'daily_recovery', None)
+        if recovery and recovery.ready:
+            if self.inspection_batch.plans:
+                recovery.flush()
+            else:
+                recovery.reset()
+
+    ttk.Button(row1, text="🧹 초기화", command=clear_editor, style="Warning.TButton").pack(side='left', padx=3)
+    if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+        self.daily_draft_status = ttk.Label(row1, text='임시저장 준비 중')
+        self.daily_draft_status.pack(side='left', padx=4)
     self.daily_save_status = ttk.Label(row1, text='')
     self.daily_save_status.pack(side='left', padx=4)
 
@@ -2803,7 +2815,7 @@ def update_daily_usage_view_impl(self):
         # Header renames & column alignment
         for col in final_visible:
             disp_title = "자재명" if col == "품목명" else ("검사금액" if col == "검사비" else col)
-            if smb_history and col == '업체명':
+            if is_smb_history and col == '업체명':
                 disp_title = '시공사'
             if sinincheon_hours:
                 disp_title = {'작업시간': '기본 작업시간', 'OT금액': 'OT금액(원)'}.get(col, disp_title)

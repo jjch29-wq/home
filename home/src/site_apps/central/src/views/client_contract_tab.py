@@ -84,6 +84,9 @@ class ClientContractTab(ttk.Frame):
 
         catalog_btns = ttk.Frame(left)
         catalog_btns.pack(fill="x", pady=(0, 6))
+        if self.profile.site_type == "smb_general":
+            ttk.Button(catalog_btns, text="청구·수금 관리", style="Primary.TButton",
+                       command=self._open_receivables).pack(side="left", padx=2)
         ttk.Button(
             catalog_btns,
             text="📂 전체 스캔",
@@ -229,7 +232,11 @@ class ClientContractTab(ttk.Frame):
         return sel[0] if sel else None
 
     def refresh_all(self):
-        store = load_client_contract_store(self.profile)
+        try:
+            store = load_client_contract_store(self.profile, strict=True)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("거래처 조회 오류", str(error), parent=self)
+            return
         self._clients_by_id = {c["client_id"]: c for c in store["clients"]}
         self._contracts_by_id = {ct["contract_id"]: ct for ct in store["contracts"]}
 
@@ -389,7 +396,11 @@ class ClientContractTab(ttk.Frame):
         name = self._clients_by_id[cid].get("name", cid)
         if not messagebox.askyesno("삭제 확인", f"거래처 '{name}' 및 소속 계약을 삭제하시겠습니까?", parent=self):
             return
-        delete_client(cid, profile=self.profile)
+        try:
+            delete_client(cid, profile=self.profile)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("거래처 삭제 오류", str(error), parent=self)
+            return
         self.refresh_all()
         self._notify_app_companies_changed()
 
@@ -693,7 +704,11 @@ class ClientContractTab(ttk.Frame):
         name = self._contracts_by_id[ct_id].get("contract_name", ct_id)
         if not messagebox.askyesno("삭제 확인", f"계약 '{name}'을(를) 삭제하시겠습니까?", parent=self):
             return
-        delete_contract(ct_id, profile=self.profile)
+        try:
+            delete_contract(ct_id, profile=self.profile)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("계약 삭제 오류", str(error), parent=self)
+            return
         self.refresh_all()
 
     def _build_inspection_design_list(self, parent, design_path):
@@ -892,7 +907,14 @@ class ClientContractTab(ttk.Frame):
                 }
             )
         result = calculate_flexible_billing(contract, usage)
-        export_flexible_billing_excel(contract, client, result, fp)
+        try:
+            export_flexible_billing_excel(
+                contract, client, result, fp,
+                protect_existing=getattr(self.profile, "site_type", "") == "smb_general",
+            )
+        except OSError as error:
+            messagebox.showerror("청구서 저장 오류", str(error), parent=self)
+            return
         messagebox.showinfo(
             "발행 완료",
             f"공급가액: {result['supply_total']:,}원\n"
@@ -972,6 +994,10 @@ class ClientContractTab(ttk.Frame):
             tree.insert('', 'end', values=(*(row[key] for key in columns[:4]), f"{row['qty']:g}",
                                           *(f'{row[key]:,}원' for key in columns[5:])))
 
+    def _open_receivables(self, client_id=None, preset=None):
+        from site_apps.central.src.views.smb_receivables import open_ledger
+        open_ledger(self, self.profile, client_id or self._selected_client_id(), preset)
+
     def _export_smb_actual_billing(self, contract, client):
         from site_apps.central.src.services.smb_statement_exporter import export_smb_statement_excel
 
@@ -1012,11 +1038,17 @@ class ClientContractTab(ttk.Frame):
         if not filename:
             return
         try:
-            export_smb_statement_excel(records, filename, contract_name=contract_name, **filters)
+            export_smb_statement_excel(
+                records, filename, contract_name=contract_name,
+                protect_existing=getattr(self.profile, "site_type", "") == "smb_general", **filters
+            )
         except Exception as error:
             messagebox.showerror('발행 오류', str(error), parent=self)
             return
-        messagebox.showinfo('발행 완료', f'{totals}\n\n{filename}', parent=self)
+        if messagebox.askyesno('발행 완료', f'{totals}\n\n{filename}\n\n청구 등록 화면을 열까요?',
+                               parent=self, default='no'):
+            self._open_receivables(client["client_id"], (Path(filename).stem, summary["grand_total"],
+                                                        f"{period} {contract_name}"))
 
     def _register_template(self):
         fp = filedialog.askopenfilename(

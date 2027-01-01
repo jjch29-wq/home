@@ -510,7 +510,10 @@ def on_tab_changed_impl(self, event=None):
             self.update_monthly_usage_view()
             self.root.after(50, self._ensure_monthly_sash_visibility)
         elif tab_text == '공사실행예산서':
-            _refresh_history_tab_on_entry(self, "budget", self.update_budget_site_view)
+            def _refresh_budget_tab():
+                self.refresh_inquiry_filters()
+                return self.update_budget_site_view()
+            _refresh_history_tab_on_entry(self, "budget", _refresh_budget_tab)
         elif tab_text == '입출고 관리':
             print("In/Out Management tab selected - refreshing history")
             _refresh_history_tab_on_entry(self, "inout", self.refresh_inout_history)
@@ -532,6 +535,11 @@ def on_closing_impl(self):
             parent=self.root,
         )
         return
+    recovery = getattr(self, 'daily_recovery', None)
+    if recovery and recovery.ready and not recovery.flush():
+        if not messagebox.askyesno('임시저장 실패', '최근 입력을 복구하지 못할 수 있습니다. 종료할까요?',
+                                   parent=self.root, default='no'):
+            return
     _cancel_tab_config_save(self)
     if work_log is not None and hasattr(work_log, 'capture_visible_sash_before_close'):
         work_log.capture_visible_sash_before_close()
@@ -544,6 +552,8 @@ def on_closing_impl(self):
         except Exception:
             pass
     self.is_ready = False  # 프로그램 종료 중 발생하는 UI 이벤트가 설정을 덮어쓰는 것 방지
+    if recovery:
+        recovery.stop()
     self.root.destroy()
 
 

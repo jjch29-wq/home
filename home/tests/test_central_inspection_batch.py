@@ -413,11 +413,15 @@ class BatchTests(unittest.TestCase):
         app.SIZE_LENGTH = {'250A': 0.8401, '400A': 1.2767, '100A': .3591}
         view = ast.parse((SRC / 'site_apps/central/src/views/daily_usage_view.py').read_text(encoding='utf-8'))
         setup = next(n for n in view.body if isinstance(n, ast.FunctionDef) and n.name == 'setup_daily_usage_tab_impl')
-        functions = [n for n in setup.body if isinstance(n, ast.FunctionDef) and n.name in ('_calculate_ndt_fee', 'on_batch_pipe_change')]
+        functions = [n for n in setup.body if isinstance(n, ast.FunctionDef) and n.name in (
+            '_calculate_ndt_fee', 'calculate_daily_ndt_fee', 'on_batch_pipe_change')]
         rates = ast.parse((SRC / 'site_apps/central/src/ndt_billing_tab.py').read_text(encoding='utf-8'))
         config = next(ast.literal_eval(n.value) for n in rates.body if isinstance(n, ast.Assign)
                       and any(isinstance(t, ast.Name) and t.id == 'DEFAULT_CONFIG' for t in n.targets))
-        namespace = {'self': app, 'tk': SimpleNamespace(END='end')}
+        from site_apps.central.src.services.inspection_quantity import RT_STANDARD_FILM, quantity_per_joint
+        namespace = {'self': app, 'tk': SimpleNamespace(END='end'), 'is_smb': False,
+                     'power_inspections_enabled': False,
+                     'RT_STANDARD_FILM': RT_STANDARD_FILM, 'quantity_per_joint': quantity_per_joint}
         exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])), '<actual PAUT calculation>', 'exec'), namespace)
         module = SimpleNamespace(MATERIAL_COST=config['MATERIAL_COST'], LABOR_COST=config['LABOR_COST'])
         with patch.dict(sys.modules, {'site_apps.central.src.ndt_billing_tab': module}):

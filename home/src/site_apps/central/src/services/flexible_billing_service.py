@@ -10,6 +10,7 @@ import os
 from typing import Any
 
 import openpyxl
+from site_apps.central.src.services.smb_output import save_new_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 
@@ -136,6 +137,7 @@ def export_flexible_billing_excel(
     *,
     period_label: str = "",
     round_no: int = 1,
+    protect_existing: bool = False,
 ) -> dict[str, Any]:
     """Export a 2-sheet Excel billing statement (청구서 요약 + 기성·거래내역)."""
     wb = openpyxl.Workbook()
@@ -270,6 +272,9 @@ def export_flexible_billing_excel(
         ws_det.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = width
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    wb.save(output_path)
+    if protect_existing:
+        save_new_workbook(wb, output_path)
+    else:
+        wb.save(output_path)
     return billing_result
 

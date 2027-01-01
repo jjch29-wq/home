@@ -43,6 +43,15 @@ from site_apps.central.src.views.client_contract_tab import ClientContractTab
 
 
 class MultiNDTAppFeaturesTests(unittest.TestCase):
+    def test_smb_history_column_header_uses_defined_profile_flag(self):
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "src/site_apps/central/src/views/daily_usage_view.py"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("if is_smb_history and col == '업체명':", source)
+        self.assertNotIn("if smb_history and col == '업체명':", source)
+
     def test_brand_window_title_and_clients_tab_enablement(self):
         central = site_profile.load_site_profile("central")
         smb = site_profile.load_site_profile("smb_general")

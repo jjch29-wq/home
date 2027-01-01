@@ -946,11 +946,23 @@ class LaborCostDetailWidget(ttk.Frame):
             self._on_input_change(key)
 
     def reset(self):
-        """Clear all entries"""
+        """Clear personnel/period entries while restoring standard daily/OT unit prices."""
+        ot_defaults = {"연장근무": 4000, "야간근무": 5000, "휴일근무": 7500}
         for key, widgets in self.entries.items():
             widgets['personnel'].delete(0, tk.END)
             widgets['period'].delete(0, tk.END)
             widgets['unit_price'].delete(0, tk.END)
+            if key in self.base_salaries:
+                exact_daily = self.base_salaries[key] / 240
+                widgets['unit_price'].insert(0, f"{round(exact_daily):,.0f}")
+                widgets['unit_price']._exact_val = exact_daily
+            elif key in ot_defaults:
+                widgets['unit_price'].insert(0, f"{ot_defaults[key]:,.0f}")
+                widgets['unit_price']._exact_val = float(ot_defaults[key])
+            else:
+                widgets['unit_price']._exact_val = None
+            if key in self.totals:
+                self.totals[key].config(text="0")
         self.calculate_all()
 
 
@@ -1158,7 +1170,7 @@ class ExpenseProfitDetailWidget(ttk.Frame):
     Comprehensive expense and profit calculation widget.
     Sections: 1) Site Expenses, 2) Rental, 3) Outsource, 4) Insurance, 5) Depreciation, 6) Indirect Cost, 7) Profit
     """
-    def __init__(self, parent, on_change_callback=None, get_labor_total_func=None, get_material_total_func=None, get_revenue_func=None, budget_mode=None, master_app=None, prefill_outsource=True, **kwargs):
+    def __init__(self, parent, on_change_callback=None, get_labor_total_func=None, get_material_total_func=None, get_revenue_func=None, budget_mode=None, master_app=None, prefill_outsource=True, prefill_quantities=True, **kwargs):
         super().__init__(parent, **kwargs)
         self.on_change_callback = on_change_callback
         self.get_labor_total = get_labor_total_func
@@ -1181,10 +1193,10 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             while self.master_app and not hasattr(self.master_app, 'get_expense_defaults'):
                 self.master_app = getattr(self.master_app, 'master', None)
             
-        self._create_widgets(prefill_outsource)
+        self._create_widgets(prefill_outsource, prefill_quantities)
         self._default_state = self.get_data()
 
-    def _create_widgets(self, prefill_outsource):
+    def _create_widgets(self, prefill_outsource, prefill_quantities=True):
         style = ttk.Style()
         style.configure("ExpHeader.TLabel", font=('Malgun Gothic', 10, 'bold'), background='#e0e0e0', relief='solid')
         style.configure("ExpTotal.TLabel", font=('Malgun Gothic', 10, 'bold'), background='#ffff00', relief='solid')
@@ -1224,7 +1236,8 @@ class ExpenseProfitDetailWidget(ttk.Frame):
             ]
         
         for i, (cat, cont, ppl, qty, unit, price) in enumerate(defaults_s1):
-            self._add_row_s1(cat, cont, ppl, qty, unit, price)
+            init_qty = qty if prefill_quantities else ""
+            self._add_row_s1(cat, cont, ppl, init_qty, unit, price)
             
         s1_footer = ttk.Frame(s1_frame)
         s1_footer.pack(fill='x')
@@ -1340,12 +1353,12 @@ class ExpenseProfitDetailWidget(ttk.Frame):
         enable_column_resize(self.s5_table, len(headers5))
             
         defaults_s5 = [
-            ("PAUT 장비", "", 5, 1, "" if self.budget_mode == 'actual' else 120, 5333333/120),
-            ("PAUT SCANNER (MANUAL)", "", 5, 1, "" if self.budget_mode == 'actual' else 120, 666667/120),
-            ("PAUT SCANNER (COBRA)", "", 5, 1, "" if self.budget_mode == 'actual' else 120, 2000000/120),
-            ("YOKE", "", 5, 1, "" if self.budget_mode == 'actual' else 10, 2222/10),
-            ("현장용 탑차(5년간 보험비 포함)", "현장별 차량기입시 탑차 구분 기입", 5, 1, "" if self.budget_mode == 'actual' else 30, 500000/30),
-            ("스타렉스(5년간 보험비 포함)", "현장별 차량기입시 스타렉스 구분 기입", 5, 1, "" if self.budget_mode == 'actual' else 160, 2666667/160)
+            ("PAUT 장비", "", 5, 1, "" if (self.budget_mode == 'actual' or not prefill_quantities) else 120, 5333333/120),
+            ("PAUT SCANNER (MANUAL)", "", 5, 1, "" if (self.budget_mode == 'actual' or not prefill_quantities) else 120, 666667/120),
+            ("PAUT SCANNER (COBRA)", "", 5, 1, "" if (self.budget_mode == 'actual' or not prefill_quantities) else 120, 2000000/120),
+            ("YOKE", "", 5, 1, "" if (self.budget_mode == 'actual' or not prefill_quantities) else 10, 2222/10),
+            ("현장용 탑차(5년간 보험비 포함)", "현장별 차량기입시 탑차 구분 기입", 5, 1, "" if (self.budget_mode == 'actual' or not prefill_quantities) else 30, 500000/30),
+            ("스타렉스(5년간 보험비 포함)", "현장별 차량기입시 스타렉스 구분 기입", 5, 1, "" if (self.budget_mode == 'actual' or not prefill_quantities) else 160, 2666667/160)
         ]
         for item, spec, life, qty, days, rate in defaults_s5:
             self._add_row_s5(item, spec, life, qty, days, rate)
@@ -1618,15 +1631,18 @@ class ExpenseProfitDetailWidget(ttk.Frame):
         # 6. Sales Cost (Labor + Material + Expense + Outsource)
         mat_total = self.get_material_total() if self.get_material_total else 0.0
         direct_cost = labor_total + mat_total + exp_total + t3
+        self.direct_cost = round(direct_cost)
         self.lbl_sales_cost_total.config(text=f"₩ {direct_cost:,.0f}")
         
         # 7. Indirect Cost (2026년 기준: 산출 직접비(외주비 제외) × 17%)
         direct_without_outsource = direct_cost - t3
         self.lbl_indirect_base.config(text=f"₩ {direct_without_outsource:,.0f}")
-        indirect_cost = direct_without_outsource * 0.17
+        indirect_cost = round(max(0, direct_without_outsource) * 0.17)
+        self.indirect_cost = indirect_cost
         self.lbl_indirect_total.config(text=f"₩ {indirect_cost:,.0f}")
         
-        grand_total_cost = direct_cost + indirect_cost
+        grand_total_cost = round(direct_cost) + indirect_cost
+        self.grand_total = grand_total_cost
         self.lbl_grand_total_cost.config(text=f"₩ {grand_total_cost:,.0f}")
         
         # 8. Profit

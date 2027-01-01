@@ -25,6 +25,28 @@ def compile_function(fn, namespace):
 
 
 class MonthlyAggregationTests(unittest.TestCase):
+    def test_billed_total_is_defined_before_monthly_rows_use_it(self):
+        function = next(
+            node for node in TREE.body
+            if isinstance(node, ast.FunctionDef) and node.name == 'update_monthly_usage_view_impl'
+        )
+        stores = [
+            node.lineno for node in ast.walk(function)
+            if isinstance(node, ast.Name)
+            and node.id == 'billed_total'
+            and isinstance(node.ctx, ast.Store)
+        ]
+        loads = [
+            node.lineno for node in ast.walk(function)
+            if isinstance(node, ast.Name)
+            and node.id == 'billed_total'
+            and isinstance(node.ctx, ast.Load)
+        ]
+
+        self.assertTrue(stores)
+        self.assertTrue(loads)
+        self.assertLess(min(stores), min(loads))
+
     def test_base_unit_amount_excludes_travel_inclusive_inspection_fee(self):
         frame = pd.DataFrame([{
             '검사량': 15,

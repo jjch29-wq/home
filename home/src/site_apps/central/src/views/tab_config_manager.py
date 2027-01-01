@@ -1149,6 +1149,9 @@ class TabConfigMixin:
                             try:
                                 self.clear_daily_usage_form_all()
                             except: pass
+                            if hasattr(self, 'daily_draft_status'):
+                                from site_apps.central.src.views.smb_daily_recovery import start_recovery
+                                start_recovery(self)
                             
                             # [PERF] 활성 탭만 필요한 뷰를 갱신하고 비활성 탭의 불필요한 중복 렌더링 방지
                             print("[STARTUP] Refreshing views...")
@@ -1178,6 +1181,9 @@ class TabConfigMixin:
                     self.root.after(300, delayed_restore)
                 except Exception as outer_err:
                     messagebox.showerror("Initialization Error", f"Critical error during initialization: {outer_err}")
+            elif hasattr(self, 'daily_draft_status'):
+                from site_apps.central.src.views.smb_daily_recovery import start_recovery
+                start_recovery(self)
 
         except Exception as e:
             print(f"Failed to load tab config: {e}")
@@ -1186,6 +1192,9 @@ class TabConfigMixin:
                 try:
                     if hasattr(self, 'root') and self.root.winfo_exists():
                         self.is_ready = True
+                        if hasattr(self, 'daily_draft_status'):
+                            from site_apps.central.src.views.smb_daily_recovery import start_recovery
+                            start_recovery(self)
                 except tk.TclError:
                     pass
             try:

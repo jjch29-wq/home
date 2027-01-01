@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from site_apps.central.src.services.smb_output import save_new_workbook
 import os
 from typing import Any
 
@@ -37,6 +38,10 @@ def _clean_str(val: Any) -> str:
         pass
     text = str(val).strip()
     return "" if text.lower() in ("nan", "none", "nat") else text
+
+
+def statement_amount(qty, unit_price, trip_fee, lump_sum, explicit_fee):
+    return explicit_fee if explicit_fee > 0 else qty * unit_price + trip_fee + lump_sum
 
 
 def build_statement_rows(
@@ -91,10 +96,7 @@ def build_statement_rows(
         lump_sum = _to_float(rec.get("일식"))
         explicit_fee = _to_float(rec.get("검사비"))
 
-        if explicit_fee > 0:
-            supply = explicit_fee
-        else:
-            supply = (qty * unit_price) + trip_fee + lump_sum
+        supply = statement_amount(qty, unit_price, trip_fee, lump_sum, explicit_fee)
 
         method = _clean_str(rec.get("검사방법"))
         item_name = _clean_str(rec.get("검사품명")) or _clean_str(rec.get("적용코드"))
@@ -142,6 +144,7 @@ def export_smb_statement_excel(
     company: str | None = None,
     profile_name: str = "",
     contract_name: str = "",
+    protect_existing: bool = False,
 ) -> dict[str, Any]:
     """Generate a formatted Excel billing statement (거래명세서/청구서) from daily usage records."""
     summary = build_statement_rows(
@@ -282,6 +285,9 @@ def export_smb_statement_excel(
     ws.sheet_properties.pageSetUpPr.fitToPage = True
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    wb.save(output_path)
+    if protect_existing:
+        save_new_workbook(wb, output_path)
+    else:
+        wb.save(output_path)
     return summary
 

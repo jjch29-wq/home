@@ -2411,22 +2411,60 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         from site_apps.central.src.views.budget_view import _update_budget_kpis_impl
         return _update_budget_kpis_impl(self, *args, **kwargs)
 
+    def confirm_smb_budget_cost(self, *args, **kwargs):
+        from site_apps.central.src.views.budget_view import confirm_smb_budget_cost_impl
+        return confirm_smb_budget_cost_impl(self, *args, **kwargs)
+
+    def open_smb_budget_for_company(self, company, period=None, auto_fill=True):
+        from site_apps.central.src.views.budget_view import open_smb_budget_for_company_impl
+        return open_smb_budget_for_company_impl(self, company, period=period, auto_fill=auto_fill)
+
     def _load_budget_to_form(self, site, silent=False):
         """선택한 현장의 예산서를 상단 입력 폼에 로드한다."""
         previous_site = getattr(self, '_budget_loaded_site', '')
+        is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+        target_kind = "시공사" if is_smb else "현장"
         if not site:
-            if not silent: messagebox.showwarning("현장 미선택", "현장을 먼저 선택해주세요.")
+            if not silent: messagebox.showwarning(f"{target_kind} 미선택", f"{target_kind}를 먼저 선택해주세요.")
             self.cb_budget_site.set(previous_site)
             return
-        if not hasattr(self, 'budget_df') or self.budget_df.empty:
-            if not silent: messagebox.showinfo("데이터 없음", f"'{site}' 현장의 저장된 예산서가 없습니다.")
+        has_match = (
+            hasattr(self, 'budget_df')
+            and not self.budget_df.empty
+            and 'Site' in self.budget_df.columns
+            and not self.budget_df[self.budget_df['Site'] == site].empty
+        )
+        if not has_match:
+            if silent or is_smb:
+                # 저장된 사전예산이 없는 신규 시공사/현장을 선택했을 때 선택값이 빈칸으로 되돌아가지 않도록 유지한다.
+                if previous_site and previous_site != site:
+                    current = self._capture_budget_input()
+                    baseline = getattr(self, '_budget_baseline', None)
+                    dirty = current != baseline if baseline is not None else any(
+                        str(value).strip() not in ('', '0', '0.0') for value in current['fields'].values()
+                    )
+                    if dirty and not messagebox.askyesno(
+                        '예산 대상 변경',
+                        f"저장하지 않은 작성 내용을 버리고 '{site}' {target_kind}로 전환할까요?",
+                        parent=self.root,
+                    ):
+                        self.cb_budget_site.set(previous_site)
+                        return
+                    self.clear_budget_form()
+                self.cb_budget_site.set(site)
+                self._budget_loaded_site = site
+                self._budget_baseline = self._capture_budget_input()
+                if not silent:
+                    messagebox.showinfo(
+                        "저장된 예산 없음",
+                        f"'{site}' {target_kind}의 저장된 사전예산이 없습니다.\n"
+                        f"{target_kind}명을 선택해 두었으니 '실적 데이터 채우기' 또는 사전예산 입력을 진행하세요.",
+                    )
+                return
+            messagebox.showinfo("데이터 없음", f"'{site}' 현장의 저장된 예산서가 없습니다.")
             self.cb_budget_site.set(previous_site)
             return
         match = self.budget_df[self.budget_df['Site'] == site]
-        if match.empty:
-            if not silent: messagebox.showinfo("데이터 없음", f"'{site}' 현장의 저장된 예산서가 없습니다.")
-            self.cb_budget_site.set(previous_site)
-            return
 
         current = self._capture_budget_input()
         baseline = getattr(self, '_budget_baseline', None)
@@ -3928,22 +3966,88 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 if not self.cb_daily_filter_site.get(): self.cb_daily_filter_site.set('전체')
             if hasattr(self, 'cb_filter_site_monthly'):
                 self.cb_filter_site_monthly['values'] = ['전체'] + unique_sites
-            # [FIX] 공사실행예산서 상단 현장 콤보박스 → budget_df 현장만 표시
-            # (삭제 후 목록에서 즉시 사라지게 하기 위해 daily_usage_df 현장은 제외)
-            if hasattr(self, 'cb_budget_site'):
-                budget_sites = []
-                if hasattr(self, 'budget_df') and not self.budget_df.empty and 'Site' in self.budget_df.columns:
-                    budget_sites = sorted([
-                        s for s in self.budget_df['Site'].dropna().astype(str).apply(self.normalize_site_name).unique()
-                        if s and str(s).lower() != 'nan'
-                    ])
-                self.budget_sites[:] = budget_sites  # [FIX] 자동완성 목록 동기화
-                current_val = self.cb_budget_site.get()
-                self.cb_budget_site['values'] = budget_sites
-                if current_val: self.cb_budget_site.set(current_val)
-            # 하단 실적 조회 콤보박스 → 모든 현장(daily_usage_df + budget_df) 표시
-            if hasattr(self, 'cb_budget_view_site'):
-                self.cb_budget_view_site['values'] = unique_sites
+            # [FIX] 공사실행예산서 상단 현장/시공사 콤보박스
+            is_smb_profile = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+            if is_smb_profile:
+                from site_apps.central.src.services.smb_budget import (
+                    collect_smb_companies,
+                    collect_smb_months,
+                    latest_record_info,
+                    month_bounds,
+                )
+                smb_companies = collect_smb_companies(
+                    getattr(self, 'site_profile', None),
+                    getattr(self, 'daily_usage_df', None),
+                    getattr(self, 'budget_df', None),
+                )
+                latest_company, latest_month = latest_record_info(getattr(self, 'daily_usage_df', None))
+                if hasattr(self, 'smb_budget_month'):
+                    month_options = collect_smb_months(
+                        getattr(self, 'site_profile', None),
+                        getattr(self, 'daily_usage_df', None),
+                    )
+                    cur_m_val = self.smb_budget_month.get().strip()
+                    if cur_m_val and cur_m_val not in month_options:
+                        month_options = sorted([cur_m_val, *month_options], reverse=True)
+                    self.smb_budget_month['values'] = month_options
+                if hasattr(self, 'cb_budget_site'):
+                    self.budget_sites[:] = smb_companies
+                    current_val = self.cb_budget_site.get().strip()
+                    self.cb_budget_site['values'] = smb_companies
+                    if current_val:
+                        self.cb_budget_site.set(current_val)
+                    elif latest_company and latest_company in smb_companies:
+                        self.cb_budget_site.set(latest_company)
+                        self._budget_loaded_site = latest_company
+                    elif smb_companies:
+                        self.cb_budget_site.set(smb_companies[0])
+                        self._budget_loaded_site = smb_companies[0]
+                if hasattr(self, 'cb_budget_view_site'):
+                    current_view_val = self.cb_budget_view_site.get().strip()
+                    self.cb_budget_view_site['values'] = ['전체'] + smb_companies
+                    if current_view_val and current_view_val != '전체':
+                        self.cb_budget_view_site.set(current_view_val)
+                    elif hasattr(self, 'cb_budget_site') and self.cb_budget_site.get().strip():
+                        self.cb_budget_view_site.set(self.cb_budget_site.get().strip())
+                    else:
+                        self.cb_budget_view_site.set('전체')
+                if (
+                    latest_month
+                    and hasattr(self, 'smb_budget_month')
+                    and not getattr(self, '_smb_budget_period_initialized', False)
+                ):
+                    cur_month = self.smb_budget_month.get().strip()
+                    try:
+                        c_start, c_end = month_bounds(cur_month)
+                        from site_apps.central.src.services.smb_budget import filter_period_company
+                        cur_all, _, _ = filter_period_company(self.daily_usage_df, c_start, c_end, '전체')
+                        if cur_all.empty and cur_month != latest_month:
+                            l_start, l_end = month_bounds(latest_month)
+                            self.smb_budget_month.delete(0, tk.END)
+                            self.smb_budget_month.insert(0, latest_month)
+                            if hasattr(self, 'budget_view_start'):
+                                self.budget_view_start.set_date(l_start)
+                            if hasattr(self, 'budget_view_end'):
+                                self.budget_view_end.set_date(l_end)
+                    except ValueError:
+                        pass
+                    self._smb_budget_period_initialized = True
+            else:
+                # (삭제 후 목록에서 즉시 사라지게 하기 위해 daily_usage_df 현장은 제외)
+                if hasattr(self, 'cb_budget_site'):
+                    budget_sites = []
+                    if hasattr(self, 'budget_df') and not self.budget_df.empty and 'Site' in self.budget_df.columns:
+                        budget_sites = sorted([
+                            s for s in self.budget_df['Site'].dropna().astype(str).apply(self.normalize_site_name).unique()
+                            if s and str(s).lower() != 'nan'
+                        ])
+                    self.budget_sites[:] = budget_sites  # [FIX] 자동완성 목록 동기화
+                    current_val = self.cb_budget_site.get()
+                    self.cb_budget_site['values'] = budget_sites
+                    if current_val: self.cb_budget_site.set(current_val)
+                # 하단 실적 조회 콤보박스 → 모든 현장(daily_usage_df + budget_df) 표시
+                if hasattr(self, 'cb_budget_view_site'):
+                    self.cb_budget_view_site['values'] = unique_sites
 
             # 2. Collect Material Info (History Only)
             raw_materials = set()

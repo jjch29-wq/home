@@ -33,6 +33,22 @@ def _add_base_unit_amount(frame):
         frame['_기본단가금액'] = 0.0
 
 
+def _smb_supply(row):
+    from site_apps.central.src.services.smb_statement_exporter import statement_amount, _to_float
+    values = [_to_float(row.get(k)) for k in ("검사량", "단가", "출장비", "일식", "검사비")]
+    supply = statement_amount(*values)
+    if not math.isfinite(supply) or (supply <= 0 and not str(row.get("검사방법", "")).strip() and values[0] <= 0):
+        return 0
+    return round(supply)
+
+
+def _fee_cells(smb, fee, trip, lump, supply, *, summary=False):
+    if smb:
+        return (f"{lump:,.0f}" if lump else "", f"{supply:,.0f}")
+    return tuple(f"{value:,.0f}" if (abs(value) > 0.001 if summary else value > 0) else ""
+                 for value in (fee, trip))
+
+
 def setup_monthly_usage_tab_impl(self):
     """Setup the monthly usage aggregation tab (auto-aggregated from daily usage)"""
     smb_monthly = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
@@ -87,7 +103,11 @@ def setup_monthly_usage_tab_impl(self):
     btn_filter = ttk.Button(filter_frame, text="🔍 조회", command=lambda: self.update_monthly_usage_view(force=True), style="Primary.TButton")
     btn_filter.pack(side='left', padx=6)
     
-    btn_export = ttk.Button(filter_frame, text="📊 엑셀 내보내기", command=self.export_monthly_usage_history, style="Action.TButton")
+    output_bar = filter_frame
+    if smb_monthly:
+        output_bar = ttk.Frame(display_frame)
+        output_bar.pack(fill="x", padx=10, pady=(0, 5))
+    btn_export = ttk.Button(output_bar, text="📊 엑셀 내보내기", command=self.export_monthly_usage_history, style="Action.TButton")
     btn_export.pack(side='left', padx=4)
 
     def _export_client_statement():
@@ -116,6 +136,7 @@ def setup_monthly_usage_tab_impl(self):
                 month=month_val,
                 site=None if smb_monthly else site_val,
                 company=site_val if smb_monthly else None,
+                protect_existing=smb_monthly,
                 profile_name=profile_name,
             )
             messagebox.showinfo(
@@ -128,11 +149,25 @@ def setup_monthly_usage_tab_impl(self):
         except Exception as err:
             messagebox.showerror("저장 오류", f"거래명세서 생성 중 오류가 발생했습니다.\n{err}")
 
-    btn_statement = ttk.Button(filter_frame, text="📄 거래명세서 출력", command=_export_client_statement, style="Success.TButton")
+    btn_statement = ttk.Button(output_bar, text="📄 거래명세서 출력", command=_export_client_statement, style="Success.TButton")
     btn_statement.pack(side='left', padx=4)
 
-    btn_popout = ttk.Button(filter_frame, text="🗗 팝업창 분리", command=self.open_detached_monthly_usage_view, style="Info.TButton")
+    btn_popout = ttk.Button(output_bar, text="🗗 팝업창 분리", command=self.open_detached_monthly_usage_view, style="Info.TButton")
     btn_popout.pack(side='left', padx=4)
+
+    if smb_monthly:
+        from site_apps.central.src.views.smb_monthly_review import open_review
+        review_bar = output_bar
+        from site_apps.central.src.views.smb_dashboard import open_dashboard
+        ttk.Button(review_bar, text="업무 대시보드", style="Primary.TButton",
+                   command=lambda: open_dashboard(self)).pack(side="left", padx=(0, 6))
+        ttk.Button(review_bar, text="월 마감 점검", style="Primary.TButton",
+                   command=lambda: open_review(self)).pack(side="left")
+        from site_apps.central.src.views.smb_profit import open_profit
+        ttk.Button(review_bar, text="업체별 손익 분석", style="Primary.TButton",
+                   command=lambda: open_profit(self)).pack(side="left", padx=6)
+        ttk.Label(review_bar, text="명세서·분석 기준  연도 / 월 / 시공사명").pack(
+            side="left", padx=10)
     
     # Use a PanedWindow to allow resizing between main tree and summaries
     self.monthly_paned = ttk.PanedWindow(display_frame, orient="vertical")
@@ -152,6 +187,8 @@ def setup_monthly_usage_tab_impl(self):
                'OT1', 'OT2', 'OT3', 'OT4', 'OT5', 'OT6', 'OT7', 'OT8', 'OT9', 'OT10', 
                '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계', 
                '형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제', '비고', '(Full작업자)')
+    if smb_monthly:
+        columns = columns[:9] + ('일식',) + columns[9:]
     self.monthly_usage_tree = ttk.Treeview(tree_frame, columns=columns, show='headings',
                                            yscrollcommand=vsb.set, xscrollcommand=hsb.set)
     
@@ -230,6 +267,8 @@ def setup_monthly_usage_tab_impl(self):
     
     site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '검사금액', '출장비', '합계금액', '형광자분', '흑색자분', '백색페인트',
                  '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
+    if smb_monthly:
+        site_cols = site_cols[:7] + ('일식',) + site_cols[7:]
     self.site_summary_tree = ttk.Treeview(site_frame, columns=site_cols, show='headings')
     for col in site_cols:
         heading = ("자재명" if col == "품목명" else
@@ -557,6 +596,9 @@ def update_monthly_usage_view_impl(self, force=False):
     # Prepare aggregation dictionary for all numeric fields
     _add_base_unit_amount(df)
     agg_dict = {'Usage': 'sum', '_기본단가금액': 'sum'}
+    if smb_monthly:
+        df['_smb_supply'] = df.apply(_smb_supply, axis=1)
+        agg_dict['_smb_supply'] = 'sum'
     
     # Helper for joining workers - clean internal spaces to avoid "11시간" vs "11 시간" mismatch
     def join_unique_non_empty(series):
@@ -777,7 +819,7 @@ def update_monthly_usage_view_impl(self, force=False):
         ot_hours = entry.get('OT시간', 0.0)
         ot_amount = entry.get('OT금액', 0.0)
         test_amount = entry.get('검사량', 0.0)
-        test_fee = entry.get('검사비', 0.0)
+        billed_total = entry.get('검사비', 0.0)
         base_unit_amount = entry.get('_기본단가금액', 0.0)
         unit_price = (base_unit_amount / test_amount) if test_amount > 0 else 0.0
         travel_cost = entry.get('출장비', 0.0)
@@ -823,7 +865,7 @@ def update_monthly_usage_view_impl(self, force=False):
         total_base_unit_amount += base_unit_amount
         total_travel_cost += travel_cost
         total_meal_cost += meal_cost
-        total_test_fee += test_fee
+        total_test_fee += entry['_smb_supply'] if smb_monthly else test_fee
         total_overhead_cost += overhead_cost
         total_tech_fee += tech_fee
         total_total_billing += total_billing
@@ -904,8 +946,7 @@ def update_monthly_usage_view_impl(self, force=False):
             f"{unit_price:,.0f}" if unit_price > 0 else '',
             f"{base_unit_amount:,.0f}" if base_unit_amount > 0 else '',
             f"{travel_cost:,.0f}" if travel_cost > 0 else '',
-            f"{test_fee:,.0f}" if test_fee > 0 else '',
-            f"{travel_cost:,.0f}" if travel_cost > 0 else '',
+            *_fee_cells(smb_monthly, test_fee, travel_cost, meal_cost, entry.get('_smb_supply')),
             worker_str,
             f"{ot_hours:.1f}" if ot_hours > 0 else '',
             f"{ot_amount:,.0f}" if ot_amount > 0 else '',
@@ -951,8 +992,7 @@ def update_monthly_usage_view_impl(self, force=False):
             f"{overall_unit_price:,.0f}" if overall_unit_price > 0 else '',
             f"{total_base_unit_amount:,.0f}" if total_base_unit_amount > 0 else '',
             f"{total_travel_cost:,.0f}" if total_travel_cost > 0 else '',
-            f"{total_test_fee:,.0f}" if total_test_fee > 0 else '',
-            f"{total_travel_cost:,.0f}" if total_travel_cost > 0 else '',
+            *_fee_cells(smb_monthly, total_test_fee, total_travel_cost, total_meal_cost, total_test_fee),
             '', # 작업자
             f"{total_ot_hours:.1f}" if total_ot_hours > 0 else '',
             f"{total_ot_amount:,.0f}" if total_ot_amount > 0 else '',
@@ -1007,6 +1047,7 @@ def update_monthly_usage_view_impl(self, force=False):
         if not is_active_m(overall_unit_price): monthly_hide.add('단가')
         if not is_active_m(total_base_unit_amount): monthly_hide.add('검사금액')
         if not is_active_m(total_travel_cost): monthly_hide.add('출장비')
+        if smb_monthly and not is_active_m(total_meal_cost): monthly_hide.add('일식')
         if not is_active_m(total_test_fee): monthly_hide.add('합계금액')
         if not is_active_m(total_test_amount): monthly_hide.add('수량')
         if not is_active_m(total_ot_hours): monthly_hide.add('OT시간')
@@ -1169,6 +1210,13 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
     if 'MaterialID' in site_agg_dict:
         del site_agg_dict['MaterialID']
 
+    smb_monthly = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
+    if smb_monthly:
+        if '_smb_supply' not in df:
+            df['_smb_supply'] = df.apply(_smb_supply, axis=1)
+        site_agg_dict['_smb_supply'] = 'sum'
+        df['일식'] = df['일식'].map(_numeric_value) if '일식' in df else 0
+        site_agg_dict['일식'] = 'sum'
     site_keys = ['_MonthlyGroup', '검사방법', '_MatGroup', '_UnitPrice']
     site_summary = df.groupby(site_keys, dropna=False).agg(site_agg_dict).reset_index()
     linked_sites, linked_site_total = _linked_chemical_rollup(df, site_keys)
@@ -1176,6 +1224,8 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
     # [NEW] Track active columns for dynamic hiding
     site_cols = ('현장', '검사방법', '품목명', '수량', '단가', '검사금액', '출장비', '합계금액', '형광자분', '흑색자분', '백색페인트',
                  '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
+    if smb_monthly:
+        site_cols = self.site_summary_tree['columns']
     active_cols = set(['현장', '검사방법', '품목명', '수량', '단가', '검사금액', '합계금액']) # Mandatory columns
 
     # Define a robust active check for numeric data
@@ -1221,7 +1271,9 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
         rtk_sum = r_center + r_density + r_marking + r_film + r_careless + r_customer + r_other
 
         qty_v = row.get('검사량', 0.0)
-        test_fee_v = row.get('검사비', 0.0)
+        test_fee_v = row['_smb_supply'] if smb_monthly else row.get('검사비', 0.0)
+        if smb_monthly and row['일식']:
+            active_cols.add('일식')
         travel_cost_v = row.get('출장비', 0.0)
         base_unit_amount_v = row.get('_기본단가금액', 0.0)
         unit_price_v = (base_unit_amount_v / qty_v) if qty_v > 0 else 0.0
@@ -1292,8 +1344,7 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
             f"{unit_price_v:,.0f}" if is_active(unit_price_v) else '',
             f"{base_unit_amount_v:,.0f}" if is_active(base_unit_amount_v) else '',
             f"{travel_cost_v:,.0f}" if is_active(travel_cost_v) else '',
-            f"{test_fee_v:,.0f}" if is_active(test_fee_v) else '',
-            f"{travel_cost_v:,.0f}" if is_active(travel_cost_v) else '',
+            *_fee_cells(smb_monthly, test_fee_v, travel_cost_v, row.get('일식'), test_fee_v, summary=True),
             *_chemical_cells(
                 (row.get('NDT_형광자분', 0.0), black_mag, white_paint, pt_pen, pt_cln, pt_dev, pt_fluoro), linked,
             ),
@@ -1322,8 +1373,8 @@ def _populate_monthly_summary_trees_impl(self, df, has_note=None):
             f"{overall_site_unit_price:,.0f}" if is_active(overall_site_unit_price) else '',
             f"{tot_site_base_unit_amount:,.0f}" if is_active(tot_site_base_unit_amount) else '',
             f"{tot_site_travel_cost:,.0f}" if is_active(tot_site_travel_cost) else '',
-            f"{tot_site_test_fee:,.0f}" if is_active(tot_site_test_fee) else '',
-            f"{tot_site_travel_cost:,.0f}" if is_active(tot_site_travel_cost) else '',
+            *_fee_cells(smb_monthly, tot_site_test_fee, tot_site_travel_cost,
+                        site_summary['일식'].sum() if smb_monthly else 0, tot_site_test_fee, summary=True),
             *_chemical_cells((0, tot_site_black_mag, tot_site_white_paint, 0, 0, 0, 0), linked_site_total),
             '', '', '', '', '', '', '', # RTK 세부
             f"{tot_site_rtk:.1f}" if is_active(tot_site_rtk) else ''
@@ -1696,6 +1747,8 @@ def open_detached_monthly_usage_view_impl(self):
                '수량', '단가', '출장비', '일식', '검사비', '품목명', '센터미스', '농도', '마킹미스', '필름마크', 
                '취급부주의', '고객불만', '기타', 'RTK총계', '형광자분', '흑색자분', '백색페인트', '침투제', '세척제', '현상제', '형광침투제', '비고', '(Full작업자)')
 
+    if smb_monthly:
+        columns = self.monthly_usage_tree['columns']
     tree = ttk.Treeview(tree_frame, columns=columns, show='headings', yscrollcommand=vsb.set, xscrollcommand=hsb.set)
     tree['displaycolumns'] = [c for c in columns if c != '(Full작업자)']
 
@@ -1723,6 +1776,8 @@ def open_detached_monthly_usage_view_impl(self):
     paned.add(site_frame, weight=1)
     site_cols = ('현장', '검사방법', '품목명', '수량', '검사비', '출장비', '제경비', '기술료', '환산물량', '재료비', '인건비', '형광자분', '흑색자분', '백색페인트', 
                  '침투제', '세척제', '현상제', '형광침투제', '센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타', 'RTK총계')
+    if smb_monthly:
+        site_cols = self.site_summary_tree['columns']
     site_tree = ttk.Treeview(site_frame, columns=site_cols, show='headings')
     site_vsb = ttk.Scrollbar(site_frame, orient="vertical", command=site_tree.yview)
     site_tree.configure(yscrollcommand=site_vsb.set)

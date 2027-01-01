@@ -5,6 +5,8 @@ from copy import deepcopy
 from datetime import datetime
 import json
 import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import uuid
 from typing import Any
 
@@ -31,8 +33,44 @@ def _empty_store() -> dict[str, Any]:
     return {"version": 1, "clients": [], "contracts": []}
 
 
-def load_client_contract_store(profile: SiteProfile | None = None) -> dict[str, Any]:
+class _Snapshot(dict):
+    original: bytes | None
+
+
+def _read_bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _validate(data):
+    for key, field in (("clients", "client_id"), ("contracts", "contract_id")):
+        rows = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError(f"거래처 파일의 {key} 목록을 확인하세요.")
+        seen = set()
+        for row in rows:
+            value = row.get(field) if isinstance(row, dict) else None
+            if not isinstance(value, str) or not value.strip() or value in seen:
+                raise ValueError(f"거래처 파일의 {field} 누락 또는 중복입니다.")
+            seen.add(value)
+
+
+def load_client_contract_store(profile: SiteProfile | None = None, *, strict=False) -> dict[str, Any]:
     path = get_client_contract_store_path(profile)
+    if getattr(profile or get_active_profile(), "site_type", "") == "smb_general":
+        try:
+            raw = _read_bytes(Path(path))
+            data = _empty_store() if raw is None else json.loads(raw)
+            _validate(data)
+            snapshot = _Snapshot(data)
+            snapshot.original = raw
+            return snapshot
+        except (OSError, ValueError) as exc:
+            if strict:
+                raise ValueError(f"거래처 자료를 읽지 못했습니다. 원본을 확인하세요.\n{path}\n{exc}") from exc
+            return _empty_store()
     if not os.path.isfile(path):
         return _empty_store()
     try:
@@ -51,11 +89,53 @@ def load_client_contract_store(profile: SiteProfile | None = None) -> dict[str, 
 def save_client_contract_store(store: dict[str, Any], profile: SiteProfile | None = None) -> str:
     path = get_client_contract_store_path(profile)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    if getattr(profile or get_active_profile(), "site_type", "") == "smb_general":
+        _save_snapshot(Path(path), store)
+        return path
     tmp_path = path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as stream:
         json.dump(store, stream, ensure_ascii=False, indent=2)
     os.replace(tmp_path, path)
     return path
+
+
+def _save_snapshot(path: Path, store: dict) -> None:
+    _validate(store)
+    original = getattr(store, "original", None)
+    lock = path.with_suffix(".json.lock")
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise OSError(f"거래처 저장 잠금을 확인하세요.\n{lock}") from exc
+    tmp = None
+    try:
+        if _read_bytes(path) != original:
+            raise ValueError("거래처 자료가 변경되었습니다. 다시 조회하세요.")
+        payload = json.dumps(store, ensure_ascii=False, indent=2, allow_nan=False).encode()
+        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+            stream.write(payload)
+        if tmp.read_bytes() != payload:
+            raise OSError("거래처 임시 파일 검증 실패")
+        if original is not None:
+            folder = path.parent / "backups"
+            folder.mkdir(exist_ok=True)
+            backup = folder / f"clients_contracts_{datetime.now():%Y%m%d_%H%M%S_%f}.json"
+            with backup.open("xb") as stream:
+                stream.write(original)
+            if backup.read_bytes() != original:
+                raise OSError("거래처 백업 검증 실패")
+        if _read_bytes(path) != original:
+            raise ValueError("저장 중 거래처 자료가 변경되었습니다. 다시 조회하세요.")
+        os.replace(tmp, path)
+        if isinstance(store, _Snapshot):
+            store.original = payload
+    finally:
+        try:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+        finally:
+            lock.rmdir()
 
 
 def upsert_client(
@@ -67,7 +147,7 @@ def upsert_client(
     if not name:
         raise ValueError("거래처명을 입력하세요.")
 
-    store = load_client_contract_store(profile)
+    store = load_client_contract_store(profile, strict=True)
     client_id = str(client_data.get("client_id") or "").strip() or f"CLI-{uuid.uuid4().hex[:8].upper()}"
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -99,7 +179,13 @@ def upsert_client(
 
 
 def delete_client(client_id: str, *, profile: SiteProfile | None = None) -> bool:
-    store = load_client_contract_store(profile)
+    store = load_client_contract_store(profile, strict=True)
+    if isinstance(store, _Snapshot):
+        invoices = store.get("receivables", [])
+        if not isinstance(invoices, list) or any(not isinstance(b, dict) or not b.get("client_id") for b in invoices):
+            raise ValueError("청구 내역 형식을 확인한 뒤 거래처를 삭제하세요.")
+        if any(b["client_id"] == client_id for b in invoices):
+            raise ValueError("청구 이력이 있는 거래처는 삭제할 수 없습니다. 취소 이력도 보존됩니다.")
     before = len(store["clients"])
     store["clients"] = [c for c in store["clients"] if c.get("client_id") != client_id]
     if len(store["clients"]) == before:
@@ -183,7 +269,7 @@ def upsert_contract(
     if not client_id:
         raise ValueError("거래처를 선택하세요.")
 
-    store = load_client_contract_store(profile)
+    store = load_client_contract_store(profile, strict=True)
     contract_id = str(contract_data.get("contract_id") or "").strip() or f"CTR-{uuid.uuid4().hex[:8].upper()}"
     contract_type = str(contract_data.get("contract_type") or "annual_unit").strip()
     if contract_type not in CONTRACT_TYPE_LABELS:
@@ -224,7 +310,7 @@ def upsert_contract(
 
 
 def delete_contract(contract_id: str, *, profile: SiteProfile | None = None) -> bool:
-    store = load_client_contract_store(profile)
+    store = load_client_contract_store(profile, strict=True)
     before = len(store["contracts"])
     store["contracts"] = [c for c in store["contracts"] if c.get("contract_id") != contract_id]
     if len(store["contracts"]) == before:
