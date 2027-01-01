@@ -1341,6 +1341,7 @@ class MonthlyReportManager(MonthlyReportPaginationMixin, MonthlyReportSectionsMi
         self._compact_ndt_method_spacers(ws)
         self._ensure_pt_continuation_header(ws)
         self._compact_weld_defect_trailing_spacers(ws)
+        self._balance_weld_defect_page_spacing(ws)
         self._collapse_blank_rows_before_report_headers(ws)
         self._normalize_repeated_report_header_text(ws, doc_num)
         self._fit_long_section_headers(ws)
