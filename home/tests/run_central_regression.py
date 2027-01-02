@@ -18,6 +18,7 @@ TESTS = (
     'test_central_table_search',
     'test_sinincheon_shortcuts',
     'test_sinincheon_history',
+    'test_executive',
     'test_site_isolation',
 )
 

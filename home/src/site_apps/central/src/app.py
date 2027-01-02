@@ -1208,6 +1208,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         banner_inner = tk.Frame(self._profile_banner, bg=theme["bg"])
         banner_inner.pack(fill='x', pady=(0, 1))
         self._profile_banner_inner = banner_inner
+        from site_apps.central.src.views.executive import open_dashboard
+        ttk.Button(banner_inner, text='통합 경영 현황', style='Primary.TButton',
+                   command=lambda: open_dashboard(self)).pack(side='right', padx=6, pady=2)
         tk.Frame(banner_inner, width=6, bg=theme["accent"]).pack(side='left', fill='y')
         tk.Label(
             banner_inner,

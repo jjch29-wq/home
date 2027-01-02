@@ -2052,6 +2052,10 @@ def fill_budget_from_actuals_impl(self, silent=False):
     # [NEW] 통일된 직접원가 + 간접원가(17%) 기준으로 요약 산출
     try:
         _, actual_summary = _collect_budget_pair(self)
+        if power:
+            self._power_actual_preview = (
+                site, start_ts, end_ts, self.daily_usage_df.copy(), self.budget_df.copy(),
+                (actual_summary['revenue'], actual_summary['cost'] or None))
         margin_txt = f"{actual_summary['margin']:.1f}%" if actual_summary['margin'] is not None else "-"
         if hasattr(self, 'budget_fill_status'):
             extra = f" · 날짜 미상 제외 {undated_count}건" if undated_count else ""
