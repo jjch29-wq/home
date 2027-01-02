@@ -22,6 +22,29 @@ def editor(tmp_path):
     return fields, draft
 
 
+def test_sinincheon_draft_isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    data, first = editor(tmp_path)
+    smb = recovery.recovery_path(first.app)
+    profile = SimpleNamespace(profile_id="sinincheon", site_type="annual_contract")
+    first.app.site_profile = profile
+    recovery.start_recovery(first.app)
+    draft = first.app.daily_recovery
+    try:
+        data.update(site="1CC", main_memo="MT")
+        assert draft.flush() and draft.path.exists() and not smb.exists()
+    finally:
+        draft.stop()
+    _, second = editor(tmp_path)
+    second.app.site_profile = profile
+    with patch.object(recovery.messagebox, "askyesno", return_value=True):
+        recovery.start_recovery(second.app)
+    try:
+        assert second.app.inspection_batch.restore_editor.call_args.args[0]["site"] == "1CC"
+    finally:
+        second.app.daily_recovery.stop()
+
+
 def test_checkpoint_and_recovery_after_restart(tmp_path):
     data, first = editor(tmp_path)
     first.start()

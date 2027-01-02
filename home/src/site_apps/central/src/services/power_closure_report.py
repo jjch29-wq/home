@@ -43,7 +43,7 @@ def _confirmation_path(profile, scope):
 
 def closure_draft(profile, scope, cutoff, contract):
     from site_apps.central.src.power_billing_view import compare_daily_inspections, design_path, display_contract_lines, load_dated_rows
-    from site_apps.central.src.services.power_billing_claims import decimal, won
+    from site_apps.central.src.services.power_billing_claims import contract_covers, decimal, won
     from site_apps.central.src.site_profile import get_power_report_data_dir
 
     if not enabled(profile) or scope not in NEW_SCOPES:
@@ -52,7 +52,7 @@ def closure_draft(profile, scope, cutoff, contract):
     dated = load_dated_rows(get_power_report_data_dir(profile), profile.profile_id, cutoff)
     from site_apps.central.src.power_inspection_log import inspection_scope
 
-    scoped = [(day, row) for day, row in dated if inspection_scope(row) == scope]
+    scoped = [(day, row) for day, row in dated if inspection_scope(row) == scope and contract_covers(contract, day)]
     completed = [(day, row) for day, row in scoped if row.get("status") == "검사완료"]
     totals, linked, pending = compare_daily_inspections(design, completed)
     groups, _ = display_contract_lines(contract, design["sections"])
@@ -176,6 +176,7 @@ def write_report(template, target, closure, cells):
             sheet[f"D{row}"] = float(closure["quantities"][method])
         sheet["G24"] = None
         sheet["I32"] = None
-        workbook.save(target)
+        from .smb_output import save_new_workbook
+        save_new_workbook(workbook, target)
     finally:
         workbook.close()

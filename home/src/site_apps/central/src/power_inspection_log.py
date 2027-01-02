@@ -48,6 +48,12 @@ def catalog_path(profile):
     return Path(get_profiles_root(), profile.profile_id, "power_inspection_items.json")
 
 
+def settlement_hold(row):
+    if row.get("status") == "재검":
+        return "재검 · 계약상 청구 근거 확인 필요"
+    return "" if row.get("status") == "검사완료" else "검사완료 전"
+
+
 def inspection_scope(row):
     return (row.get("scope") or (row.get("design_ref") or {}).get("scope")
             or (row.get("conversion") or {}).get("scope") or "")
@@ -332,13 +338,10 @@ def save_rows(path, rows):
 
 
 def contract_progress(design, data_dir, date, rows):
+    from .power_billing_view import compare_daily_inspections
     sections = design.get("sections", {})
     scopes = [scope for scope in sections if any(inspection_scope(row) == scope for row in rows)]
     units = {"ECT": "본", "UT": "m", "MT": "m", "PT": "m"}
-    groups = {
-        (scope, item["code"]): item["group"]
-        for scope in scopes for item in sections[scope]["items"]
-    }
     totals = {
         (scope, group): [round(Decimal(str(quantity)), 10), Decimal(0), Decimal(0)]
         for scope in scopes for group, quantity in sections[scope]["qty"].items()
@@ -348,16 +351,15 @@ def contract_progress(design, data_dir, date, rows):
 
     def add(entries, index):
         nonlocal omitted
-        for row in entries:
-            scope = inspection_scope(row)
-            if scope not in scopes or row.get("status") in {"미시행", "제외"}:
-                continue
-            code = (row.get("design_ref") or {}).get("code")
-            group = groups.get((scope, code))
-            if (scope, group) not in totals or row.get("settled_unit") != units[group] or not row.get("settled"):
+        selected = [(date, row) for row in entries if inspection_scope(row) in scopes]
+        _, linked, pending = compare_daily_inspections(design, selected)
+        omitted += len(pending)
+        for row in linked:
+            key = (row["scope"], row["group"])
+            if key not in totals:
                 omitted += 1
                 continue
-            totals[scope, group][index] += Decimal(str(row["settled"]))
+            totals[key][index] += Decimal(str(row["settled"]))
 
     for previous in data_dir.glob("power_inspection_????-??-??.json"):
         if previous.stem.removeprefix("power_inspection_") < date:
@@ -380,6 +382,8 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
     progress, omitted = contract_progress(design, data_dir, date, rows) if design and data_dir is not None else ([], 0)
     book = Workbook()
     for index, (name, fields) in enumerate((("감독일보", REPORT_FIELDS), ("정산 근거", REPORT_FIELDS[:5] + SETTLEMENT_FIELDS))):
+        if index == 1 and supervision is not None:
+            fields += (("status", "진행 상태"), ("settlement_hold", "정산 보류 사유"))
         if index == 0 and progress:
             fields = fields[:7] + (("converted_quantity", "금일 환산량"),) + fields[7:]
         if index == 0 and supervision is not None:
@@ -434,7 +438,7 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
                 if omitted:
                     note_row = sheet.max_row + 1
                     sheet.merge_cells(f"A{note_row}:{last_col}{note_row}")
-                    sheet.cell(note_row, 1, f"설계코드 또는 환산량·단위를 확인할 기록 {omitted}건은 계약 누계에서 제외했습니다.")
+                    sheet.cell(note_row, 1, f"재검·미완료 또는 정산 근거 확인이 필요한 기록 {omitted}건은 계약 누계에서 제외했습니다.")
                 detail_row = sheet.max_row + 2
                 sheet.merge_cells(f"A{detail_row}:{last_col}{detail_row}")
                 sheet.cell(detail_row, 1, "2. 금일 검사 상세")
@@ -452,6 +456,8 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
             for key, _ in fields:
                 if key == "scope":
                     value = inspection_scope(row)
+                elif key == "settlement_hold":
+                    value = settlement_hold(row)
                 elif key == "converted_quantity":
                     value = f"{row['settled']} {row['settled_unit']}" if row.get("settled") and row.get("settled_unit") else ""
                 else:
@@ -561,7 +567,26 @@ def export_rows(path, title, date, rows, *, design=None, data_dir=None, resource
                             sheet.row_dimensions[row_index].height = min(409, max(24, 18 * lines))
             sheet.print_area = f"A1:{last_col}{sheet.max_row}"
             sheet.print_options.horizontalCentered = True
-    book.save(path)
+        if supervision is not None:
+            from .services.power_print import print_table
+            if index == 0:
+                widths = (10, 11, 13, 12, 22, 24, 13, 9, 13, 14, 17)
+                if progress:
+                    widths = (*widths[:7], 13, *widths[7:])
+                widths = (*widths, 16)
+            else:
+                widths = (7, 9, 12, 10, 18, 18, 12, 8, 28, 12, 9, 10, 18)
+            for col, width in enumerate(widths, 1):
+                sheet.column_dimensions[get_column_letter(col)].width = width
+            print_table(sheet, header=header_row)
+    try:
+        if supervision is not None:
+            from .services.smb_output import save_new_workbook
+            save_new_workbook(book, path)
+        else:
+            book.save(path)
+    finally:
+        book.close()
 
 
 RESOURCE_FIELDS = ("personnel", "chemicals", "equipment")
@@ -604,7 +629,8 @@ def resource_value(entry, key):
             overtime = sum(Decimal(person.get("ot_hours") or "0") for person in people)
             details = ", ".join(
                 f"{person['name']} {person.get('worktime') or (person['hours'] + '시간')}" +
-                (f" + OT {person['ot_hours']}시간" if person.get("ot_hours") else "")
+                ((f" (OT {person['ot_hours']}시간 포함)" if person.get("worktime")
+                  else f" + OT {person['ot_hours']}시간") if person.get("ot_hours") else "")
                 for person in people
             )
             total = format(round(regular + overtime, 2).normalize(), "f")
@@ -1571,10 +1597,14 @@ def build_power_inspection_log(window, profile, *, worker_names=tuple, worktimes
 
     def commit(next_rows):
         try:
-            if read_inspections(path, profile.profile_id) != rows:
+            if profile.profile_id == "sinincheon":
+                from .services.power_record_guard import save_inspections
+                save_inspections(profile, path, rows, next_rows)
+            elif read_inspections(path, profile.profile_id) != rows:
                 raise ValueError("다른 창에서 일보가 변경됐습니다. 창을 닫고 다시 열어 주세요.")
-            save_rows(path, next_rows)
-        except (OSError, ValueError) as error:
+            else:
+                save_rows(path, next_rows)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             messagebox.showerror("저장 오류", str(error), parent=window)
             return False
         rows[:] = next_rows

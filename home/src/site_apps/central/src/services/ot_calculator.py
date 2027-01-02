@@ -6,6 +6,14 @@ import pandas as pd
 RATES = (4000, 5000, 7500)
 
 
+def sinincheon_basic_hours(interval, overtime, counted):
+    """Separate non-OT time above the existing daily cap from credited hours."""
+    elapsed = (interval[1] - interval[0]) / 60
+    non_ot = max(0.0, elapsed - overtime)
+    basic = min(max(0.0, 8.0 - counted), non_ot)
+    return basic, non_ot - basic
+
+
 def ot_breakdown(worktime, date, legacy_ot=''):
     text = str(worktime or '').strip()
     match = re.search(r'(\d{1,2}):(\d{2})\s*[~−-]\s*(?:익일\s*)?(\d{1,2}):(\d{2})', text)

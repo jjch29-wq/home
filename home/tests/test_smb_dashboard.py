@@ -114,7 +114,12 @@ def test_dashboard_tk_refresh_and_ledger(profile, monkeypatch):
         win.withdraw()
         root.update_idletasks()
         assert win.cards["현재 미수금"]["text"] == "160,000"
+        assert win.cards["손익"]["text"] != "—"
+        win.include_estimated.set(False)
+        win.refresh()
         assert win.cards["손익"]["text"] == "—"
+        win.include_estimated.set(True)
+        win.refresh()
         assert [len(t.get_children()) for t in win.tables] == [2, 3, 1, 2]
         win.tables[3].selection_set("B")
         monkeypatch.setattr(ui, "open_ledger", lambda parent, prof, cid: cid)

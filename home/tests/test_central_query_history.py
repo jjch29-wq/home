@@ -38,7 +38,7 @@ class QueryHistoryTests(unittest.TestCase):
     def setUp(self):
         self.messages = Mock()
         ns = {'pd':pd,'messagebox':self.messages}
-        for name in ('save_daily_usage_edits','delete_daily_usage_entry'):
+        for name in ('save_daily_usage_edits','delete_daily_usage_entry','delete_recent_entry'):
             fn = next(n for n in ast.walk(TREE) if isinstance(n,ast.FunctionDef) and n.name == name)
             exec(compile(ast.Module(body=[fn],type_ignores=[]),str(SOURCE),'exec'),ns)
         self.methods = ns
@@ -97,6 +97,18 @@ class QueryHistoryTests(unittest.TestCase):
         self.app.save_data.return_value=False
         self.assertFalse(self.methods['save_daily_usage_edits'](self.app,7,dict(self.data,**{'NDT_세척제':0})))
         pd.testing.assert_frame_equal(self.app.daily_usage_df,before)
+
+    def test_sinincheon_query_checks_selected_tree_before_delete(self):
+        self.app.site_profile = SimpleNamespace(profile_id='sinincheon')
+        self.app.delete_recent_entry = self.methods['delete_recent_entry'].__get__(self.app)
+        self.app.daily_usage_df.loc[7, 'ClientRequestID'] = 'power-inspection:sinincheon:a'
+        from unittest.mock import patch
+        with patch('site_apps.central.src.services.power_record_guard.check_daily_delete',
+                   side_effect=ValueError('기성 청구')) as check:
+            self.methods['delete_daily_usage_entry'](self.app)
+        self.assertEqual(check.call_args.args[1].index.tolist(), [7])
+        self.app.save_data.assert_not_called()
+        self.messages.showwarning.assert_called_once()
 
     def test_delete_preserves_other_record_ids_and_transactions(self):
         original = self.app.transactions_df.copy(deep=True)

@@ -25,6 +25,7 @@ def design_path(profile):
 
 
 def compare_daily_inspections(design, dated_rows):
+    from .power_inspection_log import settlement_hold
     index = {(scope, item["code"]): item for scope, section in design["sections"].items()
              for item in section["items"]}
     totals, linked, pending = {}, [], []
@@ -42,7 +43,10 @@ def compare_daily_inspections(design, dated_rows):
                 raise InvalidOperation
         except InvalidOperation:
             quantity = None
-        if not item or reference.get("scope") != scope:
+        hold = settlement_hold(row)
+        if hold:
+            reason = hold
+        elif not item or reference.get("scope") != scope:
             reason = "CC·설계 항목 연결 필요"
         elif row.get("method") != item["method"]:
             reason = "설계 검사방법과 다름"
@@ -152,7 +156,7 @@ class PowerBillingView(ttk.Frame):
         self.contract_choice = ttk.Combobox(toolbar, state="readonly", width=34)
         self.contract_choice.pack(side="right", padx=6)
         ttk.Label(toolbar, text="확정 계약").pack(side="right")
-        self.contract_choice.bind("<<ComboboxSelected>>", self.render)
+        self.contract_choice.bind("<<ComboboxSelected>>", self.refresh)
         self.message = StringVar(self)
         ttk.Label(self, textvariable=self.message).pack(anchor="w", pady=(0, 6))
         self.claim_message = StringVar(self)
@@ -214,8 +218,7 @@ class PowerBillingView(ttk.Frame):
             from site_apps.central.src.services.power_closure_report import load_closures
             self.closures = load_closures(self.profile)
             rows = load_dated_rows(self.report_folder, self.profile.profile_id, end)
-            self.totals, self.linked, self.pending = compare_daily_inspections(self.design, rows)
-            store = load_client_contract_store(self.profile)
+            store = load_client_contract_store(self.profile, strict=True)
             self.clients = {item["client_id"]: item for item in store["clients"]}
             self.contracts = {
                 f"{item['contract_name']} [{item['contract_id']}]": item for item in store["contracts"]
@@ -224,6 +227,10 @@ class PowerBillingView(ttk.Frame):
             selected = self.contract_choice.get()
             self.contract_choice["values"] = tuple(self.contracts)
             self.contract_choice.set(selected if selected in self.contracts else next(iter(self.contracts), ""))
+            from .services.power_billing_claims import contract_covers
+            contract = self.contracts.get(self.contract_choice.get())
+            included = [(day, row) for day, row in rows if not contract or contract_covers(contract, day)]
+            self.totals, self.linked, self.pending = compare_daily_inspections(self.design, included)
         except (OSError, ValueError, TypeError, KeyError) as error:
             self.totals, self.linked, self.pending = {}, [], []
             self.load_failed = True
@@ -233,7 +240,9 @@ class PowerBillingView(ttk.Frame):
             self.claim_message.set("")
             return
         self.load_failed = False
-        self.message.set(f"{end.isoformat()}까지 저장된 검사일보 · 설계 기준 {self.design['source']}")
+        excluded = len(rows) - len(included)
+        note = f" · 계약기간 외 {excluded}건 제외" if excluded else ""
+        self.message.set(f"{end.isoformat()}까지 저장된 검사일보 · 설계 기준 {self.design['source']}{note}")
         self.render()
 
     def render(self, _event=None):
@@ -433,6 +442,7 @@ class PowerBillingView(ttk.Frame):
         try:
             history = read_claim_history(path)
             rates = contract_lines(contract, self.design["sections"])
+            initial_closures = self.closures.copy()
             closed_scopes = self.closed_scopes()
             active_rates = {key: rate for key, rate in rates.items()
                             if key[0] not in closed_scopes and self.scope.get() not in closed_scopes}
@@ -502,7 +512,7 @@ class PowerBillingView(ttk.Frame):
                 latest_rows = load_dated_rows(self.report_folder, self.profile.profile_id, cutoff)
                 _, linked, _ = compare_daily_inspections(self.design, latest_rows)
                 linked = [row for row in linked if row["scope"] not in closed_scopes]
-                current_store = load_client_contract_store(self.profile)
+                current_store = load_client_contract_store(self.profile, strict=True)
                 if contract not in current_store["contracts"] or client not in current_store["clients"]:
                     raise ValueError("거래처 또는 계약 정보가 변경되었습니다. 다시 조회해 주세요.")
                 claim = build_claim(contract, client, self.design["sections"], history, linked,
@@ -531,7 +541,12 @@ class PowerBillingView(ttk.Frame):
             ):
                 return
             try:
-                append_claim(path, history, claim)
+                def recheck():
+                    from .services.power_closure_report import load_closures
+                    if load_closures(self.profile) != initial_closures:
+                        raise ValueError("준공 마감 상태가 변경되었습니다. 다시 조회해 주세요.")
+                    return preview()
+                append_claim(path, history, claim, recheck=recheck)
             except (OSError, ValueError) as error:
                 messagebox.showerror("기성 회차 저장", str(error), parent=window)
                 return

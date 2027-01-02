@@ -361,7 +361,7 @@ def commit_power_consumables(app, plans):
 def power_import_prices(rows, profile, day, client_name):
     from site_apps.central.src.power_billing_view import compare_daily_inspections, design_path, display_contract_lines
     from site_apps.central.src.services.client_contract_store import load_client_contract_store
-    from site_apps.central.src.services.power_billing_claims import decimal, won
+    from site_apps.central.src.services.power_billing_claims import contract_covers, decimal, won
     from decimal import DecimalException
 
     path = design_path(profile)
@@ -370,7 +370,7 @@ def power_import_prices(rows, profile, day, client_name):
     design = json.loads(path.read_text(encoding="utf-8"))
     from site_apps.central.src.services.power_closure_report import load_closures
     closures = load_closures(profile)
-    store = load_client_contract_store(profile)
+    store = load_client_contract_store(profile, strict=True)
     clients = {row["client_id"]: row["name"] for row in store["clients"]}
     day_text = day.isoformat()
     contracts = []
@@ -378,7 +378,7 @@ def power_import_prices(rows, profile, day, client_name):
         client = clients.get(contract["client_id"], "")
         if not client or (client_name and client != client_name) or contract["contract_type"] != "annual_unit":
             continue
-        if not (contract.get("start_date") or "0000") <= day_text <= (contract.get("end_date") or "9999"):
+        if not contract_covers(contract, day_text):
             continue
         try:
             groups, items = display_contract_lines(contract, design["sections"])
@@ -412,7 +412,7 @@ def power_import_prices(rows, profile, day, client_name):
 
 
 def power_inspection_plans(rows, profile, day, existing_ids, prices=None):
-    from site_apps.central.src.power_inspection_log import inspection_scope
+    from site_apps.central.src.power_inspection_log import inspection_scope, settlement_hold
 
     plans = []
     for row in rows:
@@ -433,6 +433,8 @@ def power_inspection_plans(rows, profile, day, existing_ids, prices=None):
                 f"정산 {row['settled']} {row.get('settled_unit', '')}" if row.get('settled') else '',
             ) if text)
         pricing = (prices or {}).get(row["id"], {})
+        if profile.profile_id == "sinincheon" and settlement_hold(row):
+            pricing = {"reason": settlement_hold(row)}
         record = {
             'ClientRequestID': source, 'Date': day, 'Site': profile.work_site_name,
             'EntryTime': datetime.now(), '검사방법': row['method'], '검사품명': row['item'],
@@ -440,7 +442,7 @@ def power_inspection_plans(rows, profile, day, existing_ids, prices=None):
             '업체명': '', '구분': '발전설비', '검사구분': 'REP' if row.get('status') == '재검' else 'ORI',
             '단가': pricing.get('price', 0), '검사비': pricing.get('amount', 0),
             '조건1': pricing.get('note', pricing.get('reason', '')),
-            'Note': ' / '.join(filter(None, (note, pricing.get('note')))),
+            'Note': ' / '.join(filter(None, (note, pricing.get('note') or pricing.get('reason')))),
         }
         if row.get('settled'):
             record['환산물량'] = number(row['settled'], '정산물량')
@@ -450,6 +452,48 @@ def power_inspection_plans(rows, profile, day, existing_ids, prices=None):
     return plans
 
 
+def power_source_snapshot(row, resources):
+    # Evidence can be attached after import without changing work or pricing.
+    return {"inspection": {k: v for k, v in row.items() if k not in ("photos", "evidence")},
+            "resources": deepcopy(resources)}
+
+
+def supervisor_resources_by_group(usage):
+    groups = {}
+    for entry in usage:
+        key = (entry["scope"], entry["method"])
+        if key in groups:
+            raise ValueError(f"{key[0]} {key[1]} 감독일보에 중복된 투입 내역이 있습니다.")
+        groups[key] = entry
+    return groups
+
+
+def verify_power_import(plans, profile, day, client):
+    from .power_inspection_log import read_inspections, read_rows, inspection_scope, settlement_hold
+    from .site_profile import get_power_report_data_dir
+
+    folder = get_power_report_data_dir(profile)
+    rows = read_inspections(folder / f"power_inspection_{day.isoformat()}.json", profile.profile_id)
+    by_id = {f"{POWER_SOURCE_PREFIX}{profile.profile_id}:{row['id']}": row for row in rows}
+    if len(by_id) != len(rows):
+        raise ValueError("검사일보에 중복된 검사 번호가 있습니다.")
+    usage = supervisor_resources_by_group(read_rows(folder / f"power_resource_usage_{day.isoformat()}.json"))
+    prices = power_import_prices(rows, profile, day, client)
+    for plan in plans:
+        source = str(plan["common_data"].get("ClientRequestID", ""))
+        if not source.startswith(POWER_SOURCE_PREFIX):
+            continue
+        row = by_id.get(source)
+        if row is None:
+            raise ValueError("원본 검사 기록이 없습니다. 작업 목록과 검사일보를 확인하세요.")
+        group = (inspection_scope(row), row["method"])
+        if plan.get("power_source") != power_source_snapshot(row, usage.get(group, {})):
+            raise ValueError(f"{group[0]} {group[1]} 검사·감독일보의 최신 자료를 다시 가져와 주세요.")
+        current = {"reason": settlement_hold(row)} if settlement_hold(row) else prices.get(row["id"], {})
+        if plan.get("power_pricing") != current:
+            raise ValueError(f"{group[0]} {group[1]} 계약단가 또는 정산 근거가 바뀌었습니다. 다시 가져와 주세요.")
+
+
 def link_supervisor_resources(plans, rows, usage, profile_id, day, saved_ids, staged):
     from site_apps.central.src.power_inspection_log import inspection_scope, resource_equipment_role
     from site_apps.central.src.services.ot_calculator import ot_breakdown
@@ -457,7 +501,8 @@ def link_supervisor_resources(plans, rows, usage, profile_id, day, saved_ids, st
     groups = {f"{POWER_SOURCE_PREFIX}{profile_id}:{row['id']}": (inspection_scope(row), row['method'])
               for row in rows}
     recorded = {groups[source] for source in saved_ids if source in groups}
-    by_group = {(entry["scope"], entry["method"]): entry for entry in usage}
+    by_group = supervisor_resources_by_group(usage)
+    originals = {f"{POWER_SOURCE_PREFIX}{profile_id}:{row['id']}": row for row in rows}
     previous = {tuple(plan["supervisor_group"]): plan.get("power_resources", {})
                 for plan in staged if plan.get("supervisor_owner")}
     for plan in plans:
@@ -467,6 +512,7 @@ def link_supervisor_resources(plans, rows, usage, profile_id, day, saved_ids, st
         kept = next((item.get("power_resources", {}) for item in staged
                      if item["common_data"].get("ClientRequestID") == source), {})
         entry = by_group.get(group, {})
+        plan["power_source"] = power_source_snapshot(originals[source], entry)
         owner = group not in recorded
         recorded.add(group)
         plan["supervisor_owner"] = owner
@@ -480,7 +526,13 @@ def link_supervisor_resources(plans, rows, usage, profile_id, day, saved_ids, st
                 name, hours = person["name"], person.get("worktime", "")
                 if work_interval(hours) is None:
                     raise ValueError(f"{name}: 감독일보에서 시작~종료 작업시간을 입력한 뒤 다시 가져오세요.")
-                amount = ot_breakdown(hours, day)["amount"]
+                breakdown = ot_breakdown(hours, day)
+                declared = number(person.get("ot_hours", ""), "감독일보 OT")
+                if round(declared * 60) != round(breakdown["hours"] * 60):
+                    raise ValueError(f"{name} ({hours}) 감독일보 OT {declared:g}시간과 "
+                                     f"일일기록 계산값 {breakdown['hours']:g}시간이 다릅니다. "
+                                     "작업일과 감독일보 시간대를 확인하세요.")
+                amount = breakdown["amount"]
                 crew.append((name, hours, str(amount), meals.get(name, "")))
             equipment = entry.get("equipment_items", {})
         plan["supervisor_equipment"] = equipment
@@ -617,6 +669,8 @@ class InspectionBatch(ttk.LabelFrame):
             self.tree.see(str(index))
         priced = sum('price' in plan['power_pricing'] for plan in plans)
         linked = '\n감독일보 작업자·장비는 호기·공정별 한 작업에 반영했습니다.' if profile.profile_id == "sinincheon" else ''
+        if profile.profile_id == "sinincheon" and priced < len(plans):
+            linked += f'\n단가 미적용 {len(plans) - priced}건은 정산 근거를 확인하세요. 재검료와 할증은 자동 적용하지 않습니다.'
         messagebox.showinfo('검사일보 가져오기', f'{day} 검사 실적 {len(plans)}건 반영 · 계약단가 적용 {priced}건.'
                             f'{linked}\n계산조건과 검사비를 확인한 뒤 저장하세요.', parent=self)
 
@@ -1626,6 +1680,8 @@ class InspectionBatch(ttk.LabelFrame):
                     seen.add(sig)
             if duplicate and not messagebox.askyesno('중복 작업 확인', '같은 날짜·방법·관경·수량의 작업이 있습니다. 별도 기록으로 추가 저장하시겠습니까?'):
                 return
+            if imported and self.app.site_profile.profile_id == "sinincheon":
+                verify_power_import(plans, self.app.site_profile, shared["Date"], shared["발주처"])
             count = commit_plans(self.app, plans)
         except Exception as exc:
             messagebox.showerror('일괄 저장', str(exc))

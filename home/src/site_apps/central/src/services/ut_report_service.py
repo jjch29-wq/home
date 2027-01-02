@@ -243,7 +243,7 @@ def validate_ut_template(path, *, code=None):
         workbook.close()
 
 
-def write_ut_report(template_path, output_path, report):
+def write_ut_report(template_path, output_path, report, *, power_mode=False):
     if Path(output_path).resolve() == Path(template_path).resolve():
         raise ValueError("템플릿과 다른 파일에 저장해 주세요.")
     workbook = openpyxl.load_workbook(template_path)
@@ -279,6 +279,13 @@ def write_ut_report(template_path, output_path, report):
             body.row_dimensions[row_number].height = 30
         _style_page(cover, 5)
         _style_page(body, len(headers), landscape=True)
-        workbook.save(output_path)
+        if power_mode:
+            from .power_print import print_table
+            from .smb_output import save_new_workbook
+            print_table(cover, header=None, landscape=False)
+            print_table(body, header=4, repeat_from=1)
+            save_new_workbook(workbook, output_path)
+        else:
+            workbook.save(output_path)
     finally:
         workbook.close()

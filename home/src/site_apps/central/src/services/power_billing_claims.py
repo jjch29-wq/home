@@ -1,6 +1,7 @@
 """Build and preserve approved power-plant billing rounds."""
 import os
 from contextlib import contextmanager
+from datetime import date
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from site_apps.central.src.power_inspection_log import read_rows, save_rows
@@ -56,6 +57,20 @@ def history_totals(history):
     return quantities, amounts, allocations
 
 
+def contract_covers(contract, day, cutoff=None):
+    """Use the inspection day, not the date the client approves the claim."""
+    try:
+        start = date.fromisoformat(contract["start_date"]) if contract.get("start_date") else date.min
+        end = date.fromisoformat(contract["end_date"]) if contract.get("end_date") else date.max
+        work_day = date.fromisoformat(day)
+        limit = date.fromisoformat(cutoff) if cutoff else date.max
+    except (TypeError, ValueError) as exc:
+        raise ValueError("계약기간과 검사일, 기준일을 YYYY-MM-DD 형식으로 확인하세요.") from exc
+    if start > end:
+        raise ValueError("계약 시작일이 종료일보다 늦습니다.")
+    return start <= work_day <= min(end, limit)
+
+
 def available_rows(linked, billed):
     result = {}
     seen = set()
@@ -97,7 +112,8 @@ def build_claim(contract, client, sections, history, linked, approved, cutoff, i
                 other_contract_sources=(), closed_scopes=()):
     rates = contract_lines(contract, sections)
     old_qty, old_amount, old_sources = history_totals(history)
-    eligible = available_rows((row for row in linked if row.get("id") not in other_contract_sources), old_sources)
+    eligible = available_rows((row for row in linked if row.get("id") not in other_contract_sources
+                               and contract_covers(contract, row["day"], cutoff)), old_sources)
     lines, sources = [], []
     if history and cutoff < history[-1]["cutoff"]:
         raise ValueError("기준일은 직전 확정 회차 기준일 이후여야 합니다.")
@@ -163,8 +179,10 @@ def claim_lock(path):
         lock.unlink(missing_ok=True)
 
 
-def append_claim(path, expected_history, claim):
+def append_claim(path, expected_history, claim, *, recheck=None):
     with claim_lock(path.with_name("power_claims.json")):
+        if recheck is not None and recheck() != claim:
+            raise ValueError("확인 중 기성 근거가 변경되었습니다. 다시 조회해 주세요.")
         history = read_claim_history(path)
         if history != expected_history:
             raise ValueError("기성 회차가 변경되었습니다. 다시 조회한 뒤 저장하세요.")
@@ -187,6 +205,10 @@ def other_claim_source_ids(path):
 
 
 def export_claim(claim, path):
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from .power_print import print_table
+    from .smb_output import save_new_workbook
     from openpyxl import load_workbook
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -207,28 +229,38 @@ def export_claim(claim, path):
                               contract_qty=0, prev_qty=0, curr_qty=1, total_qty=1, remain_qty=0,
                               progress_pct=0, base_amount=amount, trip_fee=0, lump_sum=0, line_total=amount))
     result = dict(lines=lines, supply_total=claim["supply"], vat_total=claim["vat"], grand_total=claim["total"])
-    export_flexible_billing_excel(claim["contract"], claim["client"], result, path,
-                                  period_label=f"{claim['cutoff']} 기준", round_no=claim["round_no"])
-    book = load_workbook(path)
+    with TemporaryDirectory() as folder:
+        draft = Path(folder) / "claim.xlsx"
+        export_flexible_billing_excel(claim["contract"], claim["client"], result, str(draft),
+                                      period_label=f"{claim['cutoff']} 기준", round_no=claim["round_no"])
+        book = load_workbook(draft)
     detail = book["기성·거래내역"]
     for col, title in ((17, "전회 누계금액"), (18, "누계금액"), (19, "계약금액"), (20, "계약 잔액")):
         detail.cell(1, col, title)
-        detail.column_dimensions[get_column_letter(col)].width = 17
+    widths = (9, 15, 7, 6, 6, 10, 10, 10, 10, 10, 10, 8, 13, 9, 9, 13, 13, 13, 13, 13)
+    for index, width in enumerate(widths, 1):
+        detail.column_dimensions[get_column_letter(index)].width = width
+    # The generic form duplicates the amount in M and P when N/O are zero.
+    # Keep P visible because it also holds the final supply total.
+    if all(not line["trip_fee"] and not line["lump_sum"] for line in lines):
+        for column in ("M", "N", "O"):
+            detail.column_dimensions[column].hidden = True
+        detail["P1"] = "금회금액"
     for row_index, row in enumerate(claim["lines"], 2):
+        for col in range(7, 12):
+            detail.cell(row_index, col).number_format = "#,##0" if row["unit"] == "본" else "#,##0.000###"
         contract_amount = won(decimal(row["unit_price"]) * decimal(row["contract_qty"]))
         amounts = (row["previous_amount"], row["previous_amount"] + row["amount"], contract_amount,
                    contract_amount - row["previous_amount"] - row["amount"])
         for col, amount in enumerate(amounts, 17):
             detail.cell(row_index, col, amount).number_format = "#,##0"
-    for row in detail.iter_rows(min_row=2, max_row=len(lines) + 1, min_col=7, max_col=11):
-        for cell in row:
-            cell.number_format = "#,##0.######"
     source = book.create_sheet("일보 근거")
     source.append(["검사일", "CC", "항목코드", "검사방법", "검사항목", "검사 위치", "금회 청구량", "단위", "환산 근거", "원본 ID"])
     for row in claim["sources"]:
         source.append([row["day"], row["scope"], row["code"], row["method"], row["item"], row["location"],
                        float(decimal(row["quantity"])), row["unit"], row["evidence"], row["id"]])
-    for col, width in enumerate((15, 10, 12, 12, 36, 26, 18, 10, 65, 38), 1):
+        source.cell(source.max_row, 7).number_format = "#,##0" if row["unit"] == "본" else "#,##0.000###"
+    for col, width in enumerate((14, 8, 11, 10, 22, 20, 13, 8, 36, 23), 1):
         source.column_dimensions[get_column_letter(col)].width = width
     for sheet in (detail, source):
         for cell in sheet[1]:
@@ -243,5 +275,10 @@ def export_claim(claim, path):
         for cell in row:
             if cell.data_type == "f":
                 cell.data_type = "s"
-    book.save(path)
-    book.close()
+    try:
+        print_table(book["청구서(요약)"], header=None, landscape=False)
+        for sheet in (detail, source):
+            print_table(sheet)
+        save_new_workbook(book, path)
+    finally:
+        book.close()

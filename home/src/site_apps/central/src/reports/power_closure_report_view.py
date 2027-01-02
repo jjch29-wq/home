@@ -64,7 +64,7 @@ def build_closure_report_tab(parent, profile):
             contract_no = reports["2CC"][0]["contract_no"]
             contracts = {
                 f"{contract['contract_name']} [{contract['contract_id']}]": contract
-                for contract in load_client_contract_store(profile)["contracts"]
+                for contract in load_client_contract_store(profile, strict=True)["contracts"]
                 if contract.get("contract_type") == "annual_unit" and contract_no in contract["contract_name"]
             }
         except (OSError, ValueError, KeyError) as error:

@@ -535,7 +535,8 @@ def pick_profile_dialog(parent=None) -> str | None:
     def refresh_list(select_id: str | None = None):
         tree.delete(*tree.get_children())
         profiles_by_id.clear()
-        items = list_site_profiles()
+        # Hide only the unused built-in profile. Active contracts share its site type.
+        items = [p for p in list_site_profiles() if p.profile_id != "annual_contract"]
         for prof in items:
             profiles_by_id[prof.profile_id] = prof
             tree.insert(

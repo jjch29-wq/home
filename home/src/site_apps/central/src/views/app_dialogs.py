@@ -1438,6 +1438,14 @@ class AppDialogsMixin:
         if changes.empty:
             messagebox.showinfo('작업일 일괄 변경', '선택한 기록이 이미 해당 작업일로 저장되어 있습니다.', parent=self.root)
             return
+        if getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon':
+            from ..services.power_record_guard import linked_rows
+            linked = linked_rows(self.site_profile, records.loc[changes.index])
+            if linked:
+                messagebox.showwarning('작업일 변경 중단',
+                    f'검사일보 연결 기록 {len(linked)}건이 포함되어 있습니다. 연결 기록을 제외하고 다시 선택하세요.\n'
+                    '변경된 작업일은 없습니다.', parent=self.root)
+                return
         old_summary = ', '.join(sorted(set(changes.dt.strftime('%Y-%m-%d'))))
         if not messagebox.askyesno('작업일 변경 확인',
                                    f'{len(changes)}건의 작업일을 변경하시겠습니까?\n{old_summary} → {value}',
@@ -1485,6 +1493,13 @@ class AppDialogsMixin:
         try:
             df_idx = int(tags[0])
             entry_data = self.daily_usage_df.loc[df_idx]
+            if getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon':
+                from ..services.power_record_guard import linked_rows
+                if linked_rows(self.site_profile, self.daily_usage_df.loc[[df_idx]]):
+                    messagebox.showinfo('검사일보 연동 기록',
+                        '연결된 검사 내용은 검사일보에서 확인하세요. 일일기록에서 직접 수정할 수 없습니다.',
+                        parent=self.root)
+                    return
         except (ValueError, KeyError, IndexError):
             messagebox.showwarning("데이터 오류", "데이터를 불러오는 중 오류가 발생했습니다.")
             return

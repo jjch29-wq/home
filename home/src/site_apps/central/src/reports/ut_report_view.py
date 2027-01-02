@@ -373,7 +373,7 @@ def build_ut_report_tab(app, parent):
             )
             if not output:
                 return
-            write_ut_report(path, output, report)
+            write_ut_report(path, output, report, power_mode=power_mode)
         except (OSError, ValueError, KeyError, BadZipFile) as exc:
             messagebox.showerror("UT 성적서 생성 오류", str(exc), parent=parent)
             return

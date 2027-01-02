@@ -39,11 +39,7 @@ def collect_results(profile, scope, cutoff):
             scoped.append((day, row))
         elif not row_scope and row.get("status") not in ("미시행", "제외"):
             unknown.append(dict(row, day=day, reason="호기 미지정"))
-    totals, linked, pending = compare_daily_inspections(
-        design, [(day, row) for day, row in scoped if row.get("status") == "검사완료"],
-    )
-    pending.extend(dict(row, day=day, reason="검사완료 전") for day, row in scoped
-                   if row.get("status") not in ("검사완료", "미시행", "제외"))
+    totals, linked, pending = compare_daily_inspections(design, scoped)
     quantities = {}
     for row in linked:
         quantities[row["code"]] = quantities.get(row["code"], Decimal(0)) + Decimal(str(row["settled"]))
@@ -83,6 +79,8 @@ def collect_results(profile, scope, cutoff):
 
 
 def write_results(target, project, scope, cutoff, report):
+    from ..services.power_print import print_table
+    from ..services.smb_output import save_new_workbook
     workbook = Workbook()
     workbook.remove(workbook.active)
     sheets = [("검사결과", DETAIL, report["results"]), ("검사물량 요약", SUMMARY, report["summary"])]
@@ -107,18 +105,16 @@ def write_results(target, project, scope, cutoff, report):
                 for cell in sheet[sheet.max_row]:
                     if cell.data_type == "f":
                         cell.data_type = "s"
-            for index, heading in enumerate(headings, 1):
-                sheet.column_dimensions[get_column_letter(index)].width = (
-                    48 if heading in ("검사항목", "설비 위치", "세부 환산 입력", "환산 근거") else 17
-                )
+            widths = ((17, 15, 15, 36, 9, 15, 16, 16) if headings == SUMMARY else
+                      (13, 6, 10, 8, 10, 16, 14, 9, 6, 9, 9, 10, 10, 6, 16, 19, 15))
+            for index in range(1, len(headings) + 1):
+                sheet.column_dimensions[get_column_letter(index)].width = widths[index - 1]
             sheet.freeze_panes = "A3"
             sheet.auto_filter.ref = f"A2:{get_column_letter(len(headings))}{sheet.max_row}"
             sheet.print_title_rows = "1:2"
-            sheet.page_setup.orientation = "landscape"
-            sheet.page_setup.fitToWidth = 1
-            sheet.page_setup.fitToHeight = 0
-            sheet.sheet_properties.pageSetUpPr.fitToPage = True
-        workbook.save(target)
+            sheet.row_dimensions[1].height = 26
+            print_table(sheet, header=2, repeat_from=1)
+        save_new_workbook(workbook, target)
     finally:
         workbook.close()
 

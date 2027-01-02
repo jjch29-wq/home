@@ -21,6 +21,15 @@ def _is_smb_profile(self):
     return getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
 
 
+def _is_sinincheon(self):
+    return getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
+
+
+def _is_central_profile(self):
+    profile = getattr(self, 'site_profile', None)
+    return True if profile is None else bool(getattr(profile, 'is_central', False))
+
+
 def _parse_budget_number(widget_or_val):
     if widget_or_val is None:
         return 0.0
@@ -133,9 +142,19 @@ def setup_budget_tab_impl(self):
     # Pop-out button
     ttk.Button(top_btn_frame, text="🗗 팝업창 분리", command=self.open_detached_budget_view, style="Info.TButton").pack(side='left', padx=(10, 4))
 
-    # [NEW] Toggle button for bottom pane (기본: 하단 숨김)
+    # [NEW] Toggle button for top input form (숨기기/펼치기) & bottom pane (기본: 하단 숨김)
+    self.btn_toggle_budget_form = ttk.Button(top_btn_frame, text="🔼 입력폼 숨기기", style="Secondary.TButton")
+    self.btn_toggle_budget_form.pack(side='left', padx=4)
+
     self.btn_toggle_bottom = ttk.Button(top_btn_frame, text="🔼 하단 일일기록 펼치기", style="Secondary.TButton")
     self.btn_toggle_bottom.pack(side='left', padx=4)
+
+    if _is_sinincheon(self):
+        def open_power_profit():
+            from .power_daily_profit import show_statement
+            show_statement(self, _collect_budget_pair)
+        ttk.Button(top_btn_frame, text="기성·일일 손익", command=open_power_profit,
+                   style="Primary.TButton").pack(side='left', padx=4)
 
     if is_smb:
         ttk.Button(
@@ -222,9 +241,11 @@ def setup_budget_tab_impl(self):
     top_container = ttk.Frame(main_paned)
     main_paned.add(top_container, weight=2)
 
-    # 1. Main Budget Form (고정 영역)
+    # 1. Main Budget Form (고정 영역, 버튼으로 숨기기/펼치기 가능)
     form_frame = ttk.LabelFrame(top_container, text="📋 실행예산 입력/수정", padding=(10, 6))
     form_frame.pack(fill='x', pady=(0, 6), padx=5)
+    self.budget_form_frame = form_frame
+    self._budget_form_visible = True
 
     # Grid layout for form fields
     # Grid layout headers
@@ -298,6 +319,19 @@ def setup_budget_tab_impl(self):
     # 1.4. 상세 상단 요약 줄 (고정 영역: 직접/간접원가 및 영업이익 요약)
     summary_frame = ttk.Frame(top_container)
     summary_frame.pack(fill='x', padx=10, pady=(0, 4))
+
+    def toggle_budget_form():
+        if getattr(self, '_budget_form_visible', True):
+            form_frame.pack_forget()
+            self._budget_form_visible = False
+            self.btn_toggle_budget_form.config(text="🔽 입력폼 펼치기")
+        else:
+            form_frame.pack(fill='x', pady=(0, 6), padx=5, before=summary_frame)
+            self._budget_form_visible = True
+            self.btn_toggle_budget_form.config(text="🔼 입력폼 숨기기")
+
+    self.toggle_budget_form_visibility = toggle_budget_form
+    self.btn_toggle_budget_form.config(command=toggle_budget_form)
     self.lbl_budget_summary_headline = ttk.Label(summary_frame, font=('Malgun Gothic', 10, 'bold'), foreground="#154B75")
     self.lbl_budget_summary_headline.pack(anchor='w')
     self.lbl_budget_summary_costs = ttk.Label(summary_frame, font=('Malgun Gothic', 9), foreground="#475569")
@@ -405,6 +439,7 @@ def setup_budget_tab_impl(self):
             return rev
         except: return 0.0
 
+    is_central = _is_central_profile(self)
     self.expense_detail_widget = ExpenseProfitDetailWidget(
         expense_detail_frame, 
         on_change_callback=on_expense_change,
@@ -412,8 +447,8 @@ def setup_budget_tab_impl(self):
         get_material_total_func=get_mat,
         get_revenue_func=get_rev,
         master_app=self,
-        prefill_outsource=not is_smb,
-        prefill_quantities=not is_smb,
+        prefill_outsource=is_central,
+        prefill_quantities=is_central,
     )
     self.expense_detail_widget.pack(fill='x', expand=True)
 
@@ -484,8 +519,9 @@ def setup_budget_tab_impl(self):
         get_material_total_func=get_actual_mat,
         get_revenue_func=get_actual_rev,
         budget_mode='actual',
-        prefill_outsource=not is_smb,
-        prefill_quantities=not is_smb,
+        master_app=self,
+        prefill_outsource=is_central,
+        prefill_quantities=is_central,
     )
     self.actual_expense_detail_widget.pack(fill='x', expand=True)
 
@@ -608,6 +644,8 @@ def setup_budget_tab_impl(self):
         '총기성액': '총기성액', '청구인건비': '인건비(청구)', '청구재료비': '재료비(청구)', '제경비': '제경비', '기술료': '기술료',
         '총지출액': '총지출액', '자재원가': '자재원가', '예상이윤': '예상이윤', '목표이익률': '목표이익률(%)', '현재이익률': '현재이익률(%)'
     }
+    if _is_sinincheon(self):
+        self.budget_view_builtin_head_map.update({'총기성액': '검사비(실적)', '예상이윤': '기록상 잔액'})
     self.budget_view_heading_aliases = getattr(self, 'budget_view_heading_aliases', {})
     self.budget_view_custom_columns = getattr(self, 'budget_view_custom_columns', [])
     self.budget_view_default_cols = (
@@ -690,6 +728,10 @@ def update_budget_site_view_impl(self):
             return
         site = self.cb_budget_view_site.get().strip()
         is_smb = _is_smb_profile(self)
+        power = _is_sinincheon(self)
+        if power:
+            from ..services.power_daily_profit import linked_stock_cost, recorded_overtime, source_id
+        power_ot = power_meals = 0
 
         # [NEW] Track logically unique entries to avoid double-counting materials from split-row records
         processed_entry_ids = set()
@@ -827,6 +869,8 @@ def update_budget_site_view_impl(self):
             raw_time = str(row.get('EntryTime', '')).strip()
             e_time = raw_time[:16] if len(raw_time) > 16 else raw_time
             e_disp_uid = f"{e_date}|{e_site}|{e_time}"
+            if power and source_id(row):
+                e_disp_uid = ('inspection', source_id(row))
 
             if not is_smb:
                 if e_disp_uid in processed_display_ids:
@@ -868,7 +912,9 @@ def update_budget_site_view_impl(self):
             is_duplicate_financial_ot = financial_ot_signature in processed_financial_ot_signatures
             if worker_time_pairs:
                 processed_financial_ot_signatures.add(financial_ot_signature)
-            if is_duplicate_financial_ot:
+            if power:
+                ot_sum = recorded_overtime(row, e_date, processed_financial_ot_signatures)
+            elif is_duplicate_financial_ot:
                 ot_sum = 0.0
 
             net    = _f(row.get('검사비', 0))
@@ -912,6 +958,8 @@ def update_budget_site_view_impl(self):
 
             unit_cost = mat_id_cost_map.get(row.get('MaterialID'), 0)
             mat_cost = usage * float(unit_cost)
+            if power and source_id(row):
+                mat_cost = linked_stock_cost(row, mat_id_cost_map)
             total_mat_cost += mat_cost
 
             # [NEW] Calculate Revenue and Profit per row
@@ -920,7 +968,11 @@ def update_budget_site_view_impl(self):
             nd_overhead = _f(row.get('제경비', 0))
             nd_tech = _f(row.get('기술료', 0))
 
-            if is_smb:
+            if power:
+                row_revenue = display_net = row_total_sum = net
+                power_ot += ot_sum
+                power_meals += meal
+            elif is_smb:
                 try:
                     row_revenue = float(smb_budget.supply(row))
                 except ValueError:
@@ -947,7 +999,7 @@ def update_budget_site_view_impl(self):
             # --- Financial Totals (Sum for ALL rows) ---
             total_net_revenue += display_net
             total_expense += (travel + meal)
-            total_income += (display_net + ot_sum)
+            total_income += display_net if power else (display_net + ot_sum)
             total_sum += row_total_sum
 
             # [NEW] Accumulate system totals
@@ -1049,9 +1101,9 @@ def update_budget_site_view_impl(self):
                 '검사량': '',
                 '단가': '',
                 '검사단가': f"{total_net_revenue:,.0f}",
-                '출장비': f"{total_expense:,.0f}",
-                '일식': '',
-                'OT합계': '',
+                '출장비': f"{total_expense - power_meals:,.0f}",
+                '일식': f"{power_meals:,.0f}" if power else '',
+                'OT합계': f"{power_ot:,.0f}" if power else '',
                 '자재사용량': '',
                 '침투제': f"{total_ndt_penetrant:g}",
                 '세척제': f"{total_ndt_cleaner:g}",
@@ -1110,7 +1162,7 @@ def update_budget_site_view_impl(self):
                 exp_progress = (total_expense / b_exp * 100) if b_exp > 0 else 0
 
                 # Final Net Profit Achievement
-                actual_profit = total_income - total_expense - total_mat_cost
+                actual_profit = total_income - total_expense - total_mat_cost - power_ot
                 b_margin = (b_profit / b_rev * 100) if b_rev > 0 else 0
                 actual_margin = (sys_total_profit / sys_total_revenue * 100) if sys_total_revenue > 0 else 0
 
@@ -1181,6 +1233,9 @@ def update_budget_site_view_impl(self):
 def fill_budget_from_actuals_impl(self, silent=False):
     """하단 필터(현장/시공사, 기간) 기준으로 실제 실적 데이터를 집계하여 상단 예산 폼에 자동 입력한다."""
     is_smb = _is_smb_profile(self)
+    power = _is_sinincheon(self)
+    if power:
+        from ..services.power_daily_profit import budget_chemicals, linked_stock_cost, source_id
     target_kind = "시공사" if is_smb else "현장"
     site = self.cb_budget_view_site.get().strip()
     if not site and is_smb and hasattr(self, 'cb_budget_site'):
@@ -1273,6 +1328,11 @@ def fill_budget_from_actuals_impl(self, silent=False):
 
     # 상세 재료비 집계를 위한 맵
     material_usage_sums = [0.0] * 11
+    power_notes = set()
+    linked_quantities = {}
+    if power:
+        defaults = getattr(getattr(self, 'actual_material_detail_widget', None), 'default_items', ())
+        material_usage_sums.extend([0.0] * max(0, len(defaults) - len(material_usage_sums)))
     fluorescent_usage = 0.0
     mat_map = {
         '세척': 0, '침투': 1, '현상': 2, '자분': 3, '흑색': 4,
@@ -1341,7 +1401,7 @@ def fill_budget_from_actuals_impl(self, silent=False):
                 row_revenue = net
             elif row_revenue <= 0:
                 row_revenue = net
-            total_net_revenue += row_revenue
+            total_net_revenue += net if power else row_revenue
         total_travel += _f(row.get('출장비', 0))
         total_meal += _f(row.get('일식', 0))
 
@@ -1357,6 +1417,8 @@ def fill_budget_from_actuals_impl(self, silent=False):
 
         # UID composite - date_val is already YYYY-MM-DD
         e_uid = f"{date_val}|{e_site}|{e_time}"
+        if power and source_id(row):
+            e_uid = ('inspection', source_id(row))
 
         is_new_logical_entry = (e_uid not in processed_entry_ids)
         processed_entry_ids.add(e_uid)
@@ -1548,6 +1610,14 @@ def fill_budget_from_actuals_impl(self, silent=False):
             if is_smb:
                 fluorescent_usage += get_first_valid(row, ['NDT_형광자분', '형광자분'])
 
+            if power and source_id(row):
+                quantities, notes = budget_chemicals(row, defaults)
+                power_notes.update(notes)
+                for index, quantity in quantities.items():
+                    linked_quantities[index] = linked_quantities.get(index, 0) + quantity
+                total_mat_cost += linked_stock_cost(row, mat_id_cost_map)
+                continue
+
             if 'RT' in test_method:
                 rt_inspection_count += 1
                 film_qty = get_first_valid(row, ['필름매수', 'FilmCount', 'Usage', '검사량'])
@@ -1565,6 +1635,9 @@ def fill_budget_from_actuals_impl(self, silent=False):
                     get_first_valid(row, ['NDT_백색페인트', '백색페인트']) # Placeholder mapping adjustment
                 ]
 
+                if power:
+                    # Legacy manual rows follow the form's white-paint, black-powder order.
+                    ndt_vals[3], ndt_vals[4] = ndt_vals[4], ndt_vals[3]
                 has_specialist_data = any(v > 0 for v in ndt_vals)
 
                 if has_specialist_data:
@@ -1713,11 +1786,12 @@ def fill_budget_from_actuals_impl(self, silent=False):
 
         for i, qty in enumerate(material_usage_sums):
             if i < len(current_mat_data):
+                qty += linked_quantities.get(i, 0)
                 current_mat_data[i]['qty'] = f"{qty:g}" if qty > 0 else ""
                 # [FIX] 사전예산 단가가 입력된 경우에만 복사 (미입력 시 기본 단가 유지)
                 if i < len(planned_mat_data):
                     planned_p = str(planned_mat_data[i].get('price', '')).strip()
-                    if planned_p or not is_smb:
+                    if planned_p or not (is_smb or power):
                         current_mat_data[i]['price'] = planned_mat_data[i].get('price', '')
         if is_smb:
             for i, (_, spec, _, default_price) in enumerate(self.actual_material_detail_widget.default_items):
@@ -1766,9 +1840,9 @@ def fill_budget_from_actuals_impl(self, silent=False):
             if 'site_expense' in planned_exp_data and i < len(planned_exp_data['site_expense']):
                 p_price = str(planned_exp_data['site_expense'][i].get('price', '')).strip()
                 p_unit = str(planned_exp_data['site_expense'][i].get('unit', '')).strip()
-                if p_price or not is_smb:
+                if p_price or not (is_smb or power):
                     row_data['price'] = planned_exp_data['site_expense'][i].get('price', '')
-                if p_unit or not is_smb:
+                if p_unit or not (is_smb or power):
                     row_data['unit'] = planned_exp_data['site_expense'][i].get('unit', '')
 
             # 차량유지비는 작업 행 수가 아니라 차량별 고유 사용일수로 반영한다.
@@ -1890,6 +1964,8 @@ def fill_budget_from_actuals_impl(self, silent=False):
     if not silent:
         undated_note = f"\n(날짜 미상 제외: {undated_count}건)" if undated_count else ""
         mode_note = f"\n노무비 배분 기준: {labor_mode}" if is_smb else ""
+        if power_notes:
+            mode_note += "\n" + "\n".join(sorted(power_notes))
         messagebox.showinfo(
             "조회 완료",
             f"'{site}' {target_kind}의 실적 데이터를 집계하여 [사후원가(실적)] 칸에 표시하였습니다.\n"
@@ -2240,8 +2316,12 @@ def export_budget_sales_status_impl(self):
     # Collect data from treeview
     data = []
     columns = [self.budget_view_tree.heading(col)['text'] for col in self.budget_view_tree['columns']]
+    has_power_total = False
     for item in self.budget_view_tree.get_children():
-        data.append(self.budget_view_tree.item(item)['values'])
+        record = self.budget_view_tree.item(item)
+        if _is_sinincheon(self) and 'total' in (record.get('tags') or ()):
+            has_power_total = True
+        data.append(record['values'])
 
     df = pd.DataFrame(data, columns=columns)
 
@@ -2269,7 +2349,8 @@ def export_budget_sales_status_impl(self):
     summary_row['합계'] = f"{sum_tot:g}"
 
     # Add the summary row to the data list for the DataFrame
-    data.append([summary_row.get(col, '') for col in columns])
+    if not has_power_total:
+        data.append([summary_row.get(col, '') for col in columns])
 
     df = pd.DataFrame(data, columns=columns)
 

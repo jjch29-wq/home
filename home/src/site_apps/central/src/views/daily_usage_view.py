@@ -111,7 +111,8 @@ def setup_daily_usage_tab_impl(self):
                 recovery.reset()
 
     ttk.Button(row1, text="🧹 초기화", command=clear_editor, style="Warning.TButton").pack(side='left', padx=3)
-    if getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general':
+    from .smb_daily_recovery import supports_daily_draft
+    if supports_daily_draft(self):
         self.daily_draft_status = ttk.Label(row1, text='임시저장 준비 중')
         self.daily_draft_status.pack(side='left', padx=4)
     self.daily_save_status = ttk.Label(row1, text='')
@@ -2133,7 +2134,9 @@ def update_daily_usage_view_impl(self):
     total_work_hours = 0.0 # Added for Total Working Time
     sinincheon_hours = getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
     regular_hours_by_day = {}
+    above_basic_cap = 0.0
     populated_sinincheon_columns = set()
+    show_power_basis = False
     use_smb_work_intervals = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
     smb_work_intervals = {}
     smb_displayed_work_intervals = set()
@@ -2229,6 +2232,9 @@ def update_daily_usage_view_impl(self):
             seen_labor_signatures.add(labor_signature)
         
         content_key = (n_date, n_site, c_worktime, n_method, t_key, mat_id, n_insp, n_code, n_pipe, n_worktype, n_qty)
+        power_link = sinincheon_hours and str(entry.get('ClientRequestID', '')).startswith('power-inspection:sinincheon:')
+        if power_link:
+            content_key += (entry['ClientRequestID'],)
         
         # Record is duplicate split ONLY IF exact content (Date, Site, WorkTime, Method, Material, Item, Code) matches
         is_duplicate_split = content_key in seen_contents
@@ -2341,7 +2347,9 @@ def update_daily_usage_view_impl(self):
                             if sinincheon_hours and (interval := work_interval(wts)):
                                 day_key = (n_date, uv)
                                 day_hours = regular_hours_by_day.get(day_key, 0.0)
-                                regular = min(8.0 - day_hours, max(0.0, (interval[1] - interval[0]) / 60 - h_p))
+                                from site_apps.central.src.services.ot_calculator import sinincheon_basic_hours
+                                regular, excess = sinincheon_basic_hours(interval, h_p, day_hours)
+                                above_basic_cap += excess
                                 regular_hours_by_day[day_key] = day_hours + regular
                                 row_regular_hours += regular
                                 regular_parts.append(regular)
@@ -2591,6 +2599,12 @@ def update_daily_usage_view_impl(self):
                 v_list[c_idx] = '' if pd.isna(value) else value
             if c_name in ['작업형태', '조건1', '조건2', '보정계수', '제경비', '기술료', '환산물량', '재료비', '인건비', '검사구분', '조인트수', '불량수', '관경(Inch)', '핫태핑차수', '핫태핑개소', '핫태핑관경']:
                 val = entry.get(c_name, '')
+                if power_link and c_name == '조건1':
+                    val = clean_s(val)
+                    if t_val_cost:
+                        val = ' + '.join(filter(None, (val, f'출장비 {t_val_cost:,.0f}원')))
+                    if val:
+                        show_power_basis = True
                 if c_name in ['보정계수', '환산물량'] and val:
                     try: 
                         f_val = float(val)
@@ -2797,6 +2811,11 @@ def update_daily_usage_view_impl(self):
         if '메모' in all_cols and '메모' not in final_visible:
             final_visible.insert(final_visible.index('날짜') + 1 if '날짜' in final_visible else 0, '메모')
         if sinincheon_hours:
+            if show_power_basis and '검사비' in final_visible and '조건1' in all_cols:
+                if '조건1' in final_visible:
+                    final_visible.remove('조건1')
+                final_visible.insert(final_visible.index('검사비'), '조건1')
+                self.daily_usage_tree.column('조건1', width=225)
             for column in ('보조장비', *ndt_col_names):
                 if column in all_cols and column not in final_visible and column in populated_sinincheon_columns:
                     if column == '보조장비' and '장비명' in final_visible:
@@ -2817,6 +2836,8 @@ def update_daily_usage_view_impl(self):
                 disp_title = '시공사'
             if sinincheon_hours:
                 disp_title = {'작업시간': '기본 작업시간', 'OT금액': 'OT금액(원)'}.get(col, disp_title)
+                if col == '조건1' and show_power_basis:
+                    disp_title = '정산 근거 / 조건'
             self.daily_usage_tree.heading(col, text=disp_title)
             anchor = 'e' if col in ('수량', '단가', '검사비', 'OT금액', '출장비', '일식') else 'center'
             self.daily_usage_tree.column(col, stretch=False, minwidth=20, anchor=anchor)
@@ -2871,9 +2892,13 @@ def update_daily_usage_view_impl(self):
                     method_strs.append(f"{m} 합계: {q:,.1f}")
             method_text = "  |  ".join(method_strs) if method_strs else "검사물량 없음"
             
+            work_label = '기본 작업시간' if sinincheon_hours else '총 작업시간'
+            cap_note = (f"기본 8시간 초과분(OT 제외): {above_basic_cap:,.1f} 시간  |  "
+                        if sinincheon_hours and above_basic_cap > 0.001 else "")
             kpi_text = (f"총 레코드 수: {len(filtered_df):,.0f}건  |  "
-                        f"총 작업시간: {total_work_hours:,.1f} 시간  |  "
+                        f"{work_label}: {total_work_hours:,.1f} 시간  |  "
                         f"총 OT 시간: {total_ot_hours:,.1f} 시간  |  "
+                        f"{cap_note}"
                         f"{method_text}  |  "
                         f"총 주행거리: {total_mileage:,.0f} km")
             self.lbl_kpi_summary.config(text=kpi_text)

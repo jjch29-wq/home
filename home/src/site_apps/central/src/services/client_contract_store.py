@@ -57,9 +57,15 @@ def _validate(data):
             seen.add(value)
 
 
+def _protected_store(profile):
+    active = profile or get_active_profile()
+    return (getattr(active, "site_type", "") == "smb_general"
+            or getattr(active, "profile_id", "") == "sinincheon")
+
+
 def load_client_contract_store(profile: SiteProfile | None = None, *, strict=False) -> dict[str, Any]:
     path = get_client_contract_store_path(profile)
-    if getattr(profile or get_active_profile(), "site_type", "") == "smb_general":
+    if _protected_store(profile):
         try:
             raw = _read_bytes(Path(path))
             data = _empty_store() if raw is None else json.loads(raw)
@@ -89,7 +95,7 @@ def load_client_contract_store(profile: SiteProfile | None = None, *, strict=Fal
 def save_client_contract_store(store: dict[str, Any], profile: SiteProfile | None = None) -> str:
     path = get_client_contract_store_path(profile)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    if getattr(profile or get_active_profile(), "site_type", "") == "smb_general":
+    if _protected_store(profile):
         _save_snapshot(Path(path), store)
         return path
     tmp_path = path + ".tmp"

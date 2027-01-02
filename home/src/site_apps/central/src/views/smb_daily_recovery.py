@@ -1,4 +1,4 @@
-"""Local checkpoints of the SMB daily editor. Never commit business records."""
+"""Local checkpoints of the SMB and Sinincheon daily editors."""
 from datetime import datetime
 import json
 import os
@@ -10,10 +10,17 @@ from site_apps.central.src.inspection_batch import json_copy
 from site_apps.central.src.runtime_profile import is_development
 
 
+def supports_daily_draft(app):
+    profile = getattr(app, 'site_profile', None)
+    return (getattr(profile, 'site_type', '') == 'smb_general'
+            or getattr(profile, 'profile_id', '') == 'sinincheon')
+
+
 def recovery_path(app):
     profile = 'development' if is_development() else 'production'
     root = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
-    return root / 'NDT-Pro' / 'SMB' / profile / app.site_profile.profile_id / 'daily-draft.json'
+    group = 'Power' if app.site_profile.profile_id == 'sinincheon' else 'SMB'
+    return root / 'NDT-Pro' / group / profile / app.site_profile.profile_id / 'daily-draft.json'
 
 
 def write_draft(path, data):
@@ -153,7 +160,7 @@ class DailyRecovery:
 
 
 def start_recovery(app):
-    if getattr(getattr(app, 'site_profile', None), 'site_type', '') != 'smb_general':
+    if not supports_daily_draft(app):
         return
     if getattr(app, 'daily_recovery', None) is not None:
         return

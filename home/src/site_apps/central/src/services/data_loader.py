@@ -3,7 +3,6 @@ import pandas as pd
 import json
 import os
 import time
-import datetime
 from datetime import datetime
 import traceback
 import tkinter as tk
@@ -78,6 +77,7 @@ def load_data_impl(self):
     import hashlib
     self._inventory_load_failed = False
     inv_path, ops_path, separate_ops = _resolve_operations_workbook_path(self)
+    power = separate_ops and getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
     self._operations_db_path = ops_path
     self._separate_operations_db = separate_ops
     # Keep the version read by this editor; never silently overwrite a newer file.
@@ -271,6 +271,12 @@ def load_data_impl(self):
             
             # 3. Monthly Usage (profile-isolated when separate_ops is True)
             ops_source = ops_path if separate_ops else self.db_path
+            power_sheets = set()
+            if power and self._operations_version[1] is not None:
+                with pd.ExcelFile(ops_source, engine='openpyxl') as book:
+                    power_sheets = set(book.sheet_names)
+                if 'DailyUsage' not in power_sheets:
+                    raise ValueError('신인천 업무 파일에 DailyUsage 시트가 없습니다.')
             try:
                 if separate_ops and not os.path.exists(ops_source):
                     raise FileNotFoundError(ops_source)
@@ -284,6 +290,8 @@ def load_data_impl(self):
                     
                     self.monthly_usage_df['Site'] = self.monthly_usage_df['Site'].astype(str).str.strip().replace(['nan', 'None'], '')
             except Exception as e:
+                if 'MonthlyUsage' in power_sheets:
+                    raise
                 print(f"DEBUG: Failed to load MonthlyUsage: {e}")
                 self.monthly_usage_df = pd.DataFrame(columns=['MaterialID', 'Year', 'Month', 'Site', 'Usage', 'Note', 'EntryDate'])
             
@@ -436,6 +444,8 @@ def load_data_impl(self):
                         self.daily_usage_df = self.daily_usage_df.drop('RTK Category', axis=1)
                     
             except Exception as e:
+                if 'DailyUsage' in power_sheets:
+                    raise
                 print(f"DEBUG: Failed to load DailyUsage: {e}")
                 self.daily_usage_df = pd.DataFrame(columns=['Date', 'Site', 'MaterialID', 'Usage', 'Note', 'EntryTime',
                                                     'RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크',
@@ -493,7 +503,7 @@ def load_data_impl(self):
                         self.materials_df.at[idx, 'SN'] = new_sn
                         updated = True
                 
-                if updated:
+                if updated and not power:
                     self.save_data()
 
             # 6. Budget (profile-isolated when separate_ops is True)
@@ -524,15 +534,19 @@ def load_data_impl(self):
                 if 'Actual_ExpenseDetail' not in self.budget_df.columns:
                     self.budget_df['Actual_ExpenseDetail'] = '{}'
             except Exception as e:
+                if 'Budget' in power_sheets:
+                    raise
                 print(f"DEBUG: Budget sheet not found or load failed: {e}")
                 self.budget_df = pd.DataFrame(columns=['Site', 'Period', 'Revenue', 'UnitPrice', 'LaborCost', 'MaterialCost', 'Expense', 'OutsourceCost', 'Profit', 'Note', 'LaborDetail', 'MaterialDetail', 'ExpenseDetail', 'Actual_Period', 'Actual_Revenue', 'Actual_UnitPrice', 'Actual_LaborCost', 'Actual_MaterialCost', 'Actual_Expense', 'Actual_OutsourceCost', 'Actual_Profit', 'Actual_Note', 'Actual_LaborDetail', 'Actual_MaterialDetail', 'Actual_ExpenseDetail'])
             
             # [NEW] 7. Settings (Excel-based Rate Management)
             try:
-                self.settings_df = pd.read_excel(self.db_path, sheet_name='Settings')
+                self.settings_df = pd.read_excel(ops_source if power else self.db_path, sheet_name='Settings')
                 self.settings_df = normalize_cols(self.settings_df)
                 logger.debug("Loaded Settings sheet.")
             except Exception as e:
+                if 'Settings' in power_sheets:
+                    raise
                 logger.debug("Settings sheet missing or load failed: %s. Initializing defaults.", e)
                 # Initialize with hardcoded defaults
                 labor_defaults = [
@@ -561,7 +575,8 @@ def load_data_impl(self):
                 ]
                 self.settings_df = pd.DataFrame(labor_defaults + material_defaults + expense_defaults + outsource_defaults, 
                                                columns=['Category', 'Name', 'Spec', 'Unit', 'Rate'])
-                self.save_data() # Save the newly created sheet
+                if not power:
+                    self.save_data() # Save the newly created sheet
 
             # [NEW] Ensure budget columns are numeric to prevent NaN assignment errors in some pandas versions
             numeric_cols = ['Revenue', 'UnitPrice', 'LaborCost', 'MaterialCost', 'Expense', 'OutsourceCost', 'Profit', 'Actual_Revenue', 'Actual_UnitPrice', 'Actual_LaborCost', 'Actual_MaterialCost', 'Actual_Expense', 'Actual_OutsourceCost', 'Actual_Profit']
@@ -689,6 +704,7 @@ def save_data_impl(self, require_primary=True):
         return hashlib.sha256(csv_bytes).hexdigest()
 
     temp_path = None
+    power_save = None
     try:
         if getattr(self, '_inventory_load_failed', False):
             raise RuntimeError('불러오기에 실패한 자료는 저장할 수 없습니다. 원본을 다시 불러와 주세요.')
@@ -723,6 +739,10 @@ def save_data_impl(self, require_primary=True):
         self._separate_operations_db = separate_ops
 
         if separate_ops:
+            power = getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
+            if power and (not hasattr(self, '_operations_version') or
+                          not {'DailyUsage', 'MonthlyUsage', 'Budget', 'Settings'} <= frames.keys()):
+                raise RuntimeError('신인천 업무 자료를 모두 불러온 뒤 저장해 주세요.')
             # 1) Save profile-scoped operational sheets atomically to Operations_Data.xlsx
             ops_baseline = getattr(self, '_operations_version', (ops_path, version(ops_path)))
             if ops_baseline != (ops_path, version(ops_path)):
@@ -743,9 +763,14 @@ def save_data_impl(self, require_primary=True):
                         frame.to_excel(writer, sheet_name=sheet, index=False)
                 stage = 'replace-ops'
                 ops_saved_version = version(ops_temp_path)
-                os.replace(ops_temp_path, ops_path)
+                if power:
+                    from .sinincheon_save import OperationsSave
+                    power_save = OperationsSave(ops_path, ops_baseline[1])
+                    power_save.prepare(ops_temp_path, ops_saved_version)
+                else:
+                    os.replace(ops_temp_path, ops_path)
+                    self._operations_version = (ops_path, ops_saved_version)
                 ops_temp_path = None
-                self._operations_version = (ops_path, ops_saved_version)
             finally:
                 if ops_temp_path and os.path.exists(ops_temp_path):
                     try:
@@ -760,6 +785,8 @@ def save_data_impl(self, require_primary=True):
                 df_signature(getattr(self, 'transactions_df', None)),
             )
             if current_inv_snapshot == getattr(self, '_shared_inv_snapshot', None) and os.path.exists(target):
+                if power_save:
+                    power_save.commit(self)
                 self._monthly_view_dirty = True
                 return True
 
@@ -804,7 +831,14 @@ def save_data_impl(self, require_primary=True):
             try:
                 if baseline != (target, version(target)):
                     raise RuntimeError('저장 준비 중 원본이 변경되어 덮어쓰기를 중단했습니다. 최신 자료를 다시 불러와 주세요.')
-                os.replace(temp_path, target)
+                if power_save:
+                    def replace_inventory():
+                        if baseline != (target, version(target)):
+                            raise RuntimeError('신인천 저장 중 공용 재고가 변경되었습니다.')
+                        os.replace(temp_path, target)
+                    power_save.commit(self, replace_inventory)
+                else:
+                    os.replace(temp_path, target)
                 temp_path = None
                 self._inventory_version = (target, saved_version)
                 self._shared_inv_snapshot = (
@@ -824,10 +858,12 @@ def save_data_impl(self, require_primary=True):
                     logger.warning('Inventory saved; latest snapshot failed', exc_info=True)
                 return True
             except PermissionError:
+                if power_save:
+                    raise
                 if attempt < 2:
                     time.sleep(0.5)
                     continue
-                stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+                stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
                 conflict = os.path.splitext(target)[0] + f'_Conflict_{stamp}.xlsx'
                 stage = 'preserve-conflict-copy'
                 os.replace(temp_path, conflict)
@@ -839,10 +875,13 @@ def save_data_impl(self, require_primary=True):
                 return False # A conflict copy is not a successful save of the primary workbook.
     except Exception as error:
         logger.error('Inventory save failed at %s (%s)', stage, type(error).__name__)
+        notice = '신인천 저장 미완료' if power_save else '원본 파일은 교체하지 않았습니다.'
         self.show_error_dialog('데이터 저장 실패',
-            f'원본 파일은 교체하지 않았습니다.\n{error}\n파일 상태를 확인하고 다시 저장해주세요.')
+            f'{notice}\n{error}\n파일 상태를 확인하고 다시 저장해주세요.')
         return False
     finally:
+        if power_save:
+            power_save.close()
         if temp_path and os.path.exists(temp_path):
             try:
                 os.remove(temp_path)

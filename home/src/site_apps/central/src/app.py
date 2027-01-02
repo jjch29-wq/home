@@ -2158,25 +2158,38 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         from site_apps.central.src.controllers.event_controller import on_recent_record_click_impl
         return on_recent_record_click_impl(self, *args, **kwargs)
 
-    def delete_recent_entry(self, event=None):
+    def delete_recent_entry(self, event=None, *, tree=None):
         """Delete only selected daily records, retaining unrelated stock transactions."""
-        selection = self.tv_recent.selection()
+        if tree is None:
+            tree = self.tv_recent
+        selection = tree.selection()
         if not selection:
             return
         try:
             indices = set()
             for item in selection:
-                tags = self.tv_recent.item(item, 'tags')
+                tags = tree.item(item, 'tags')
                 if not tags or int(tags[0]) not in self.daily_usage_df.index:
                     raise ValueError('기록이 변경되었습니다. 새로고침 후 다시 선택해주세요.')
                 indices.add(int(tags[0]))
         except (ValueError, TypeError):
             messagebox.showwarning('삭제 오류', '선택한 기록을 확인할 수 없습니다. 새로고침해주세요.', parent=self.root)
             return
+        linked_notice = ''
+        profile = getattr(self, 'site_profile', None)
+        if getattr(profile, 'profile_id', '') == 'sinincheon':
+            from site_apps.central.src.services.power_record_guard import check_daily_delete
+            try:
+                if check_daily_delete(profile, self.daily_usage_df.loc[list(indices)]):
+                    linked_notice = ('\n연결된 소모품 자동 출고도 취소됩니다.'
+                                     '\n검사일보 원본과 기성 대상 물량은 그대로 유지됩니다.')
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                messagebox.showwarning('삭제 중단', str(error), parent=self.root)
+                return
         if not messagebox.askyesno('삭제 확인',
                 f'선택한 일일 작업 기록 {len(indices)}건을 삭제할까요?\n'
                 '검사량·작업자·메모가 함께 삭제되고 재고 및 집계에 반영됩니다.\n'
-                '별도 입출고 기록은 유지됩니다.', parent=self.root):
+                '별도 입출고 기록은 유지됩니다.' + linked_notice, parent=self.root):
             return
         old_daily = self.daily_usage_df.copy(deep=True)
         old_transactions = self.transactions_df.copy(deep=True)
@@ -2192,9 +2205,14 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             if deletion_key:
                 cloud_deletes.append(deletion_key)
         try:
+            from contextlib import nullcontext
+            guard = nullcontext()
+            if linked_notice:
+                from site_apps.central.src.services.power_record_guard import locked_daily_delete
+                guard = locked_daily_delete(profile, old_daily.loc[list(indices)])
             # Auto-deduction transactions are already excluded by stock calculation.
             # Date/site matches cannot identify which daily job created a legacy transaction.
-            with queue_inventory_deletions(getattr(self, 'db_path', None), cloud_deletes):
+            with guard, queue_inventory_deletions(getattr(self, 'db_path', None), cloud_deletes):
                 self.daily_usage_df = self.daily_usage_df.drop(list(indices))
                 if linked_sources and POWER_STOCK_LINK in self.transactions_df:
                     self.transactions_df = self.transactions_df.loc[
@@ -2505,6 +2523,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     dirty = current != baseline if baseline is not None else any(
                         str(value).strip() not in ('', '0', '0.0') for value in current['fields'].values()
                     )
+                    # A silent switch has no reliable reset point for an untracked draft.
+                    if dirty and silent and baseline is None and not is_smb:
+                        self.cb_budget_site.set(previous_site)
+                        return
                     if dirty and not messagebox.askyesno(
                         '예산 대상 변경',
                         f"저장하지 않은 작성 내용을 버리고 '{site}' {target_kind}로 전환할까요?",
@@ -4296,6 +4318,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
 
     def delete_daily_usage_entry(self):
         """Delete only selected daily records, retaining unrelated stock transactions."""
+        if getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon':
+            return self.delete_recent_entry(tree=self.daily_usage_tree)
         selection = self.daily_usage_tree.selection()
         if not selection:
             return
@@ -4873,7 +4897,10 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         try:
             if self.save_data():
                 # Provide clear feedback that ALL changes in the app are saved
-                messagebox.showinfo("저장 완료", "모든 변경 사항이 마스터 파일(Material_Inventory.xlsx)에 안전하게 저장되었습니다.")
+                if getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon':
+                    messagebox.showinfo("저장 완료", f"신인천 일일기록을 저장했습니다.\n{self._operations_db_path}")
+                else:
+                    messagebox.showinfo("저장 완료", "모든 변경 사항이 마스터 파일(Material_Inventory.xlsx)에 안전하게 저장되었습니다.")
                 # Refresh view to ensure everything is synchronized
                 self.update_daily_usage_view()
                 self.refresh_inquiry_filters()
