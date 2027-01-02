@@ -15,6 +15,45 @@
 
 ## 1. 통합 프로필 아키텍처 및 전환 원칙
 
+```mermaid
+flowchart TD
+    subgraph L1["1계층 · 진입 및 프로필 제어"]
+        M1["multi_app_launcher.py · 원클릭 프로필 전환 (프로세스 분리 재실행)"]
+        M2["site_profile.py · 식별 색상 배너 (파랑:중앙 / 청록:신인천 / 주황:중소업체)"]
+        M3["env_diagnostics.py · PC 환경·패키지·경로·잠금 자가진단"]
+    end
+
+    subgraph L2["2계층 · 화면 / UI 계층 (app.py · views/ · reports/)"]
+        U0["공통 화면: 재고 · 입출고(표 검색) · 일일사용량 · 조회(표 검색) · 월별집계 · 예산서(입력폼 접기) · PMI 성적서"]
+        U1["중앙지사 전용: 작업/감독일보(핫태핑·일괄출력) · 기성정산(NDT) · 손익 대시보드 · 업무현황/월마감"]
+        U2["신인천 전용: 발전설비 검사일보 · PowerBillingView · 호기별 실적 퀵바(1~4CC) · 기성·일일 손익 · 준공보고서"]
+        U3["중소업체 전용: 거래처·계약 · 경량 결과서 · 시공사별 월원가 확정 · 업무 대시보드(자동추정·미수금)"]
+    end
+
+    subgraph L3["3계층 · 계산 · 보호 · 출력 엔진 (services/)"]
+        S0["공통 안전 엔진: data_loader · inventory_backup(30세대) · operation_lock · daily/form_recovery"]
+        S1["중앙지사 엔진: billing_claim_history · claim_balance · monthly_report_manager · batch_reports · work_overview"]
+        S2["신인천 엔진: sinincheon_save(롤백) · power_record_guard · power_billing_claims · power_daily_profit · power_print"]
+        S3["중소업체 엔진: client_contract_store · smb_budget · smb_dashboard · smb_profit · smb_receivables · template_library"]
+    end
+
+    subgraph L4["4계층 · 데이터 저장소 (공용재고 공유 + 업무 완전 분리)"]
+        D0["공용재고 (3개 프로필 공유): central/data/Material_Inventory.xlsx (Materials · Transactions)"]
+        D1["중앙지사 업무: Material_Inventory.xlsx 내부 시트 · daily_work_history.json · Google Sheets"]
+        D2["신인천 업무: sinincheon/data/Operations_Data.xlsx · power_inspection/claims · clients_contracts.json"]
+        D3["중소업체 업무: smb_general/data/Operations_Data.xlsx · clients_contracts.json · monthly_costs/미수금"]
+        D4["PC별 임시저장: LOCALAPPDATA/NDT-Pro/(Power 또는 SMB)/daily-draft.json"]
+    end
+
+    L1 --> L2
+    L2 <--> L3
+    S0 <--> D0
+    S0 <--> D4
+    S1 <--> D1
+    S2 <--> D2
+    S3 <--> D3
+```
+
 진입점은 `home/src/site_apps/central/src/multi_app_launcher.py`(`멀티사업장_실행.bat`)다. 3개 운영 프로필은 **하나의 공용재고(`Material_Inventory.xlsx`)를 공유하되, 각 사업장의 업무·정산·설정·임시저장은 완전히 분리**한다.
 
 | 프로필 ID | 표시명 | 사업 유형 (`site_type`) | 활성 탭 | 상단/하단 식별 색상 |
