@@ -2258,15 +2258,17 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         old_transactions = self.transactions_df.copy(deep=True)
         from site_apps.central.src.inspection_batch import POWER_SOURCE_PREFIX, POWER_STOCK_LINK
         from site_apps.central.src.sync_google_sheet import inventory_deletion_key, queue_inventory_deletions
+        is_central_profile = getattr(profile, 'is_central', True)
         linked_sources = set()
         cloud_deletes = []
         for idx in indices:
             source = str(old_daily.loc[idx].get("ClientRequestID", ""))
             if source.startswith(POWER_SOURCE_PREFIX):
                 linked_sources.add(source)
-            deletion_key = inventory_deletion_key(old_daily.loc[idx])
-            if deletion_key:
-                cloud_deletes.append(deletion_key)
+            if is_central_profile:
+                deletion_key = inventory_deletion_key(old_daily.loc[idx])
+                if deletion_key:
+                    cloud_deletes.append(deletion_key)
         try:
             from contextlib import nullcontext
             guard = nullcontext()
@@ -2275,7 +2277,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 guard = locked_daily_delete(profile, old_daily.loc[list(indices)])
             # Auto-deduction transactions are already excluded by stock calculation.
             # Date/site matches cannot identify which daily job created a legacy transaction.
-            with guard, queue_inventory_deletions(getattr(self, 'db_path', None), cloud_deletes):
+            cloud_ctx = (
+                queue_inventory_deletions(getattr(self, 'db_path', None), cloud_deletes)
+                if is_central_profile else nullcontext()
+            )
+            with guard, cloud_ctx:
                 self.daily_usage_df = self.daily_usage_df.drop(list(indices))
                 if linked_sources and POWER_STOCK_LINK in self.transactions_df:
                     self.transactions_df = self.transactions_df.loc[
@@ -3466,7 +3472,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         # 4. 업체(Company) 데이터 수집 — 발주처('발주처')와 NDT 사용 자재 제조사('회사코드')를 엄격히 분리
         company_data_list = []
         client_code = self.cb_daily_client.get().strip() if hasattr(self, 'cb_daily_client') else ''
-        if not client_code and getattr(getattr(self, 'site_profile', None), 'site_type', '') != 'smb_general':
+        if not client_code and getattr(getattr(self, 'site_profile', None), 'is_central', True):
             client_code = '한국지역난방공사'
         if hasattr(self, 'ndt_company_entries'):
             for company_entries in self.ndt_company_entries:
@@ -4403,16 +4409,23 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             return
         old_daily = self.daily_usage_df.copy(deep=True)
         old_transactions = self.transactions_df.copy(deep=True)
+        from contextlib import nullcontext
         from site_apps.central.src.sync_google_sheet import inventory_deletion_key, queue_inventory_deletions
+        is_central_profile = getattr(getattr(self, 'site_profile', None), 'is_central', True)
         cloud_deletes = []
-        for idx in indices:
-            deletion_key = inventory_deletion_key(old_daily.loc[idx])
-            if deletion_key:
-                cloud_deletes.append(deletion_key)
+        if is_central_profile:
+            for idx in indices:
+                deletion_key = inventory_deletion_key(old_daily.loc[idx])
+                if deletion_key:
+                    cloud_deletes.append(deletion_key)
         try:
             # Auto-deduction transactions are already excluded by stock calculation.
             # Date/site matches cannot identify which daily job created a legacy transaction.
-            with queue_inventory_deletions(getattr(self, 'db_path', None), cloud_deletes):
+            cloud_ctx = (
+                queue_inventory_deletions(getattr(self, 'db_path', None), cloud_deletes)
+                if is_central_profile else nullcontext()
+            )
+            with cloud_ctx:
                 self.daily_usage_df = self.daily_usage_df.drop(list(indices))
                 if not self.save_data(require_primary=True):
                     raise RuntimeError('원본 파일에 저장하지 못했습니다.')

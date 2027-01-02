@@ -603,6 +603,32 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_env_diagnostics_reports_packages_profiles_and_stale_locks(self):
+        from pathlib import Path
+        from site_apps.central.src.services import env_diagnostics as diag
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inv = root / "Material_Inventory.xlsx"
+            inv.write_bytes(b"placeholder")
+            prof_root = root / "profiles"
+            sin_data = prof_root / "sinincheon" / "data"
+            sin_data.mkdir(parents=True)
+            (sin_data / "power_claims.lock").write_text("locked", encoding="utf-8")
+            (prof_root / "sinincheon" / "profile.json").write_text(
+                '{"display_name":"#1~4CC","site_type":"annual_contract","inventory_mode":"shared"}',
+                encoding="utf-8",
+            )
+            with patch.object(site_profile, "get_profiles_root", return_value=str(prof_root)), \
+                 patch.object(diag, "get_external_data_root", return_value=str(root)), \
+                 patch.dict(os.environ, {"PMI_SININCHEON_REPORT_DATA_DIR": "", "PMI_SMB_SHARED_DATA_DIR": ""}, clear=False):
+                report = diag.run_diagnostics(default_db_path=str(inv))
+                text = diag.format_diagnostics_report(report)
+            self.assertTrue(report["ok"])
+            self.assertTrue(any("power_claims.lock" in w for w in report["warnings"]))
+            self.assertIn("NDT-Pro PC 환경 · 경로 자가진단", text)
+            self.assertIn("#1~4CC", text)
+
 
 if __name__ == "__main__":
     unittest.main()

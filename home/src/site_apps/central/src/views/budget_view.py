@@ -1750,7 +1750,7 @@ def fill_budget_from_actuals_impl(self, silent=False):
                 # [FIX] 사전예산 단가가 입력된 경우에만 복사 (미입력 시 기본 단가 유지)
                 if rank in planned_labor_data:
                     planned_up = str(planned_labor_data[rank].get('unit_price', '')).strip()
-                    if planned_up or not is_smb:
+                    if planned_up or not (is_smb or power):
                         labor_data[rank]['unit_price'] = planned_labor_data[rank].get('unit_price', '')
         for stype in special_types:
             if stype in labor_data:
@@ -1907,7 +1907,7 @@ def fill_budget_from_actuals_impl(self, silent=False):
             # [FIX] 사전예산 단가 복사 및 수량 처리
             if 'depreciation' in planned_exp_data and i < len(planned_exp_data['depreciation']):
                 p_rate = str(planned_exp_data['depreciation'][i].get('rate', '')).strip()
-                if p_rate or not is_smb:
+                if p_rate or not (is_smb or power):
                     row_data['rate'] = planned_exp_data['depreciation'][i].get('rate', '')
 
                 if updated_days:

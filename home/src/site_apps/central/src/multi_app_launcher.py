@@ -22,7 +22,7 @@ def format_window_title(profile) -> str:
     return f"[{APP_BRAND_NAME}] {display} ({inv_tag})"
 
 
-def populate_profile_switch_menu(menu, current_profile_id: str, on_select_profile, on_open_manager) -> None:
+def populate_profile_switch_menu(menu, current_profile_id: str, on_select_profile, on_open_manager, on_open_diagnostics=None) -> None:
     """Populate a Tk menu with direct one-click profile items plus manager dialog entry."""
     from site_apps.central.src.site_profile import SITE_TYPE_LABELS, list_switchable_profiles
 
@@ -49,6 +49,8 @@ def populate_profile_switch_menu(menu, current_profile_id: str, on_select_profil
         )
     menu.add_separator()
     menu.add_command(label="프로필 선택창 · 관리…", command=on_open_manager)
+    if on_open_diagnostics is not None:
+        menu.add_command(label="PC 환경 · 경로 자가진단…", command=on_open_diagnostics)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -120,8 +122,13 @@ def main(argv: list[str] | None = None) -> int:
         selected = pick_profile_dialog(root)
         switch_to_profile(selected)
 
+    def open_diagnostics():
+        from site_apps.central.src.services.env_diagnostics import open_diagnostics_dialog
+
+        open_diagnostics_dialog(root, default_db_path=getattr(app, "db_path", None))
+
     def _populate(menu):
-        populate_profile_switch_menu(menu, profile_id, switch_to_profile, open_profile_manager)
+        populate_profile_switch_menu(menu, profile_id, switch_to_profile, open_profile_manager, open_diagnostics)
 
     menu_bar = tk.Menu(root)
     profile_menu = tk.Menu(menu_bar, tearoff=False)
