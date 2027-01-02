@@ -92,6 +92,30 @@ SITE_TYPE_LABELS: dict[str, str] = {
     "smb_general": "중소업체 건별/일식형",
 }
 
+PROFILE_THEMES: dict[str, dict[str, str]] = {
+    "kdhc": {
+        "accent": "#1565C0",
+        "bg": "#E3F2FD",
+        "fg": "#0D47A1",
+        "border": "#90CAF9",
+        "tag": "지역난방 지사형",
+    },
+    "annual_contract": {
+        "accent": "#00695C",
+        "bg": "#E0F2F1",
+        "fg": "#004D40",
+        "border": "#80CBC4",
+        "tag": "연간 단가계약형",
+    },
+    "smb_general": {
+        "accent": "#C65102",
+        "bg": "#FFF3E0",
+        "fg": "#8C3700",
+        "border": "#FFCC80",
+        "tag": "중소업체 건별/일식형",
+    },
+}
+
 _CENTRAL_DEFAULT_COMPANIES = (
     "GS네오텍",
     "다림건설(주)",
@@ -144,6 +168,9 @@ class SiteProfile:
         inv_label = "공용재고" if self.inventory_mode == "shared" else "독립재고"
         type_label = SITE_TYPE_LABELS.get(self.site_type, self.site_type)
         return f"프로필: {self.display_name} ({type_label} · {inv_label})"
+
+    def theme_colors(self) -> dict[str, str]:
+        return dict(PROFILE_THEMES.get(self.site_type, PROFILE_THEMES["kdhc"]))
 
 
 def get_profiles_root() -> str:
@@ -283,6 +310,12 @@ def list_site_profiles() -> list[SiteProfile]:
     else:
         profiles.sort(key=lambda p: (0 if p.profile_id == DEFAULT_PROFILE_ID else 1, p.display_name))
     return profiles
+
+
+def list_switchable_profiles() -> list[SiteProfile]:
+    """Return active profiles shown in the picker and one-click switch menu."""
+    # Hide only the unused built-in template profile; active contracts share its site_type.
+    return [p for p in list_site_profiles() if p.profile_id != "annual_contract"]
 
 
 def create_site_profile(
@@ -535,8 +568,7 @@ def pick_profile_dialog(parent=None) -> str | None:
     def refresh_list(select_id: str | None = None):
         tree.delete(*tree.get_children())
         profiles_by_id.clear()
-        # Hide only the unused built-in profile. Active contracts share its site type.
-        items = [p for p in list_site_profiles() if p.profile_id != "annual_contract"]
+        items = list_switchable_profiles()
         for prof in items:
             profiles_by_id[prof.profile_id] = prof
             tree.insert(

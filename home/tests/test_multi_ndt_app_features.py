@@ -549,6 +549,60 @@ class MultiNDTAppFeaturesTests(unittest.TestCase):
         self.assertEqual(spindle["ident_nos"], ["YOKE-1", "YOKE-2"])
         self.assertEqual(spindle["count"], 7)
 
+    def test_profile_theme_colors_and_one_click_switch_menu(self):
+        import tkinter as tk
+        from types import SimpleNamespace
+        from site_apps.central.src.app import MaterialManager
+        from site_apps.central.src.multi_app_launcher import populate_profile_switch_menu
+
+        central = site_profile.load_site_profile("central")
+        sinincheon = site_profile.load_site_profile("sinincheon")
+        smb = site_profile.load_site_profile("smb_general")
+
+        # 3개 프로필 유형은 서로 다른 식별 색상을 가져야 함
+        accents = {central.theme_colors()["accent"], sinincheon.theme_colors()["accent"], smb.theme_colors()["accent"]}
+        bgs = {central.theme_colors()["bg"], sinincheon.theme_colors()["bg"], smb.theme_colors()["bg"]}
+        self.assertEqual(len(accents), 3)
+        self.assertEqual(len(bgs), 3)
+
+        switchable = site_profile.list_switchable_profiles()
+        switchable_ids = [p.profile_id for p in switchable]
+        self.assertIn("central", switchable_ids)
+        self.assertIn("smb_general", switchable_ids)
+        self.assertNotIn("annual_contract", switchable_ids)
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            chosen = []
+            managed = []
+            menu = tk.Menu(root, tearoff=False)
+            populate_profile_switch_menu(
+                menu,
+                "central",
+                lambda pid: chosen.append(pid),
+                lambda: managed.append(True),
+            )
+            labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
+            self.assertTrue(any("[현재]" in lbl and "중앙지사" in lbl for lbl in labels))
+            self.assertTrue(any("프로필 선택창 · 관리" in lbl for lbl in labels))
+
+            # 원클릭 선택 동작 확인
+            target_idx = next(i for i in range(menu.index("end") + 1)
+                              if menu.type(i) == "radiobutton" and "중소업체" in menu.entrycget(i, "label"))
+            menu.invoke(target_idx)
+            self.assertEqual(chosen, ["smb_general"])
+
+            # 상단 배너에 프로필 전환 버튼이 프로필 색상으로 부착되는지 확인
+            banner = tk.Frame(root)
+            host = SimpleNamespace(site_profile=sinincheon, _profile_banner_inner=banner)
+            MaterialManager.attach_profile_switcher(host, lambda m: populate_profile_switch_menu(
+                m, "sinincheon", lambda pid: chosen.append(pid), lambda: managed.append(True)
+            ))
+            self.assertEqual(host._profile_switch_btn.cget("fg"), sinincheon.theme_colors()["fg"])
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

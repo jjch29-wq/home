@@ -1272,7 +1272,64 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             return [("케이엔디이", "방사선투과검사", 0, 15000)]
         return [tuple(x) for x in df[['Name', 'Spec', 'Unit', 'Rate']].values]
 
+    def attach_profile_switcher(self, populate_menu):
+        """Attach one-click profile switcher menu to the top profile banner."""
+        banner = getattr(self, "_profile_banner_inner", None)
+        if banner is None or not banner.winfo_exists():
+            return
+        theme = self.site_profile.theme_colors()
+        if hasattr(self, "_profile_switch_btn") and self._profile_switch_btn.winfo_exists():
+            self._profile_switch_btn.destroy()
+        btn = tk.Menubutton(
+            banner,
+            text="⇄ 프로필 전환 ▾",
+            bg="#FFFFFF",
+            fg=theme["fg"],
+            activebackground=theme["border"],
+            activeforeground=theme["fg"],
+            relief="solid",
+            bd=1,
+            padx=10,
+            pady=2,
+            cursor="hand2",
+            font=("Malgun Gothic", 9, "bold"),
+        )
+        menu = tk.Menu(btn, tearoff=False, font=("Malgun Gothic", 10))
+        menu.configure(postcommand=lambda m=menu: populate_menu(m))
+        btn.configure(menu=menu)
+        btn.pack(side="right", padx=(8, 6), pady=3)
+        self._profile_switch_btn = btn
+        self._profile_switch_menu = menu
+
     def create_widgets(self):
+        theme = self.site_profile.theme_colors()
+        inv_label = "공용재고" if self.site_profile.inventory_mode == "shared" else "독립재고"
+
+        # Top profile identity banner (color-coded by profile type)
+        self._profile_banner = tk.Frame(self.root, bg=theme["border"])
+        self._profile_banner.pack(side='top', fill='x')
+        banner_inner = tk.Frame(self._profile_banner, bg=theme["bg"])
+        banner_inner.pack(fill='x', pady=(0, 1))
+        self._profile_banner_inner = banner_inner
+        tk.Frame(banner_inner, width=6, bg=theme["accent"]).pack(side='left', fill='y')
+        tk.Label(
+            banner_inner,
+            text=f"●  {self.site_profile.display_name}",
+            bg=theme["bg"],
+            fg=theme["fg"],
+            font=('Malgun Gothic', 10, 'bold'),
+            padx=10,
+            pady=4,
+        ).pack(side='left')
+        tk.Label(
+            banner_inner,
+            text=f"{theme['tag']}  ·  {inv_label}",
+            bg=theme["bg"],
+            fg=theme["accent"],
+            font=('Malgun Gothic', 9),
+            pady=4,
+        ).pack(side='left', padx=(2, 8))
+
         status = ttk.Frame(self.root, padding=(10, 3))
         status.pack(side='bottom', fill='x')
         self._inventory_path_status = tk.StringVar(master=status)
@@ -1294,18 +1351,24 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         from site_apps.central.src.views.inventory_backup import add_backup_menu
         add_navigation(path_row, self)
         add_backup_menu(path_row, self)
-        ttk.Label(
+        self._profile_status_badge = tk.Label(
             path_row,
             text=self.site_profile.status_badge(),
-            foreground='#1565c0',
+            bg=theme["bg"],
+            fg=theme["fg"],
             font=('Malgun Gothic', 9, 'bold'),
-        ).pack(side='right', padx=(10, 0))
+            padx=8,
+            pady=2,
+            relief='solid',
+            bd=1,
+        )
+        self._profile_status_badge.pack(side='right', padx=(10, 0))
         ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
         self.refresh_operating_data_status()
 
         # Notebook for Tabs
         self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(expand=True, fill='both', padx=10, pady=10)
+        self.notebook.pack(expand=True, fill='both', padx=10, pady=(6, 10))
         
         # Tab 1: Current Stock (현재 재고 현황)
         self.tab_stock = ttk.Frame(self.notebook)

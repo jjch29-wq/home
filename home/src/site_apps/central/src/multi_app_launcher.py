@@ -22,6 +22,35 @@ def format_window_title(profile) -> str:
     return f"[{APP_BRAND_NAME}] {display} ({inv_tag})"
 
 
+def populate_profile_switch_menu(menu, current_profile_id: str, on_select_profile, on_open_manager) -> None:
+    """Populate a Tk menu with direct one-click profile items plus manager dialog entry."""
+    from site_apps.central.src.site_profile import SITE_TYPE_LABELS, list_switchable_profiles
+
+    menu.delete(0, "end")
+    current_var = getattr(menu, "_active_profile_var", None)
+    if current_var is None:
+        import tkinter as tk
+
+        current_var = tk.StringVar(master=menu, value=current_profile_id)
+        menu._active_profile_var = current_var
+    else:
+        current_var.set(current_profile_id)
+
+    for prof in list_switchable_profiles():
+        type_label = SITE_TYPE_LABELS.get(prof.site_type, prof.site_type)
+        label = f"{prof.display_name}  ({type_label})"
+        if prof.profile_id == current_profile_id:
+            label = f"{label}  [현재]"
+        menu.add_radiobutton(
+            label=label,
+            variable=current_var,
+            value=prof.profile_id,
+            command=lambda pid=prof.profile_id: on_select_profile(pid),
+        )
+    menu.add_separator()
+    menu.add_command(label="프로필 선택창 · 관리…", command=on_open_manager)
+
+
 def main(argv: list[str] | None = None) -> int:
     src_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     if src_root not in sys.path:
@@ -33,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     args, _ = parser.parse_known_args(argv)
 
     from site_apps.central.src.site_profile import (
-        get_profile_data_dir, pick_profile_dialog, set_active_profile_id,
+        get_profile_data_dir, load_site_profile, pick_profile_dialog, set_active_profile_id,
     )
 
     profile_id = args.profile_id
@@ -63,14 +92,19 @@ def main(argv: list[str] | None = None) -> int:
         root.title(f"{root.title()} · {app.site_profile.display_name}")
     next_profile = None
 
-    def switch_profile():
+    def switch_to_profile(selected: str | None):
         nonlocal next_profile
-        selected = pick_profile_dialog(root)
         if not selected or selected == profile_id:
             return
+        try:
+            target_name = load_site_profile(selected).display_name
+        except Exception:
+            target_name = selected
         if not messagebox.askokcancel(
             "프로필 전환",
-            "프로필을 전환하면 현재 창을 닫습니다. 작성 중인 내용이 있다면 취소하고 저장해 주세요.",
+            f"'{target_name}' 프로필로 전환합니다.\n"
+            "현재 창을 닫고 새 프로필로 다시 실행합니다.\n"
+            "작성 중인 내용이 있다면 취소하고 먼저 저장해 주세요.",
             parent=root,
         ):
             return
@@ -82,11 +116,20 @@ def main(argv: list[str] | None = None) -> int:
         if closed:
             next_profile = selected
 
+    def open_profile_manager():
+        selected = pick_profile_dialog(root)
+        switch_to_profile(selected)
+
+    def _populate(menu):
+        populate_profile_switch_menu(menu, profile_id, switch_to_profile, open_profile_manager)
+
     menu_bar = tk.Menu(root)
     profile_menu = tk.Menu(menu_bar, tearoff=False)
-    profile_menu.add_command(label="프로필 전환…", command=switch_profile)
+    profile_menu.configure(postcommand=lambda: _populate(profile_menu))
     menu_bar.add_cascade(label="프로필", menu=profile_menu)
     root.configure(menu=menu_bar)
+    if hasattr(app, "attach_profile_switcher"):
+        app.attach_profile_switcher(_populate)
     root.deiconify()
     try:
         root.mainloop()
