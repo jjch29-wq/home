@@ -1,0 +1,110 @@
+# NDT-Pro 통합 자재·비파괴검사 관리 앱 마스터 SDD v1.0
+
+2027-01-02 기준. **한국지역난방 중앙지사(`central`) · 신인천 #1~4CC 발전설비(`sinincheon`) · 중소업체 건별/일식(`smb_general`)** 3개 사업장 프로필을 단일 통합 앱으로 안전하게 운영·유지보수하기 위한 최상위 설계서다.
+
+## 문서 구성 (상호 참조)
+
+| 문서 | 대상 범위 | 위치 |
+|---|---|---|
+| **통합 마스터 SDD (본 문서)** | 멀티사업장 아키텍처, 프로필 경계, 공용재고 격리, 중앙지사 1~4단계 이식, 백업·복구, PC 환경 자가진단, 운영·검증 기준 | `home/src/site_apps/central/SDD_NDT_PRO.md` |
+| **신인천 #1~4CC SDD v1.5** | 발전설비 검사일보·기성·호기별 공사실행예산서·손익·5종 출력물 상세 | [SDD_SININCHEON.md](./SDD_SININCHEON.md) |
+| **중소업체 건별·일식 SDD v1.6** | 중소업체 거래처/계약·유연 기성/명세서·실행예산·대시보드·미수금·임시복구 상세 | [SDD_SMB.md](./SDD_SMB.md) |
+| **중앙지사 원본 기준서** | 한국지역난방 중앙지사 원본 운영 설계(3·5·7장 기준) | [중앙지사 SDD v1.0](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit) |
+
+---
+
+## 1. 통합 프로필 아키텍처 및 전환 원칙
+
+진입점은 `home/src/site_apps/central/src/multi_app_launcher.py`(`멀티사업장_실행.bat`)다. 3개 운영 프로필은 **하나의 공용재고(`Material_Inventory.xlsx`)를 공유하되, 각 사업장의 업무·정산·설정·임시저장은 완전히 분리**한다.
+
+| 프로필 ID | 표시명 | 사업 유형 (`site_type`) | 활성 탭 | 상단/하단 식별 색상 |
+|---|---|---|---|---|
+| `central` | 한국지역난방 중앙지사 | `kdhc` (지역난방 지사형) | 11개 (`손익 대시보드` 포함) | 파랑 (`#1565C0` / `#E3F2FD`) |
+| `sinincheon` | #1~4CC 발전설비 비파괴검사 기술용역 | `annual_contract` (연간 단가계약형) | 11개 (`거래처·계약 관리` 포함) | 청록 (`#00695C` / `#E0F2F1`) |
+| `smb_general` | 중소업체 건별/일식 (공용재고) | `smb_general` (중소업체 건별/일식형) | 10개 (`비파괴검사결과서`, `거래처·계약 관리` 포함) | 주황 (`#C65102` / `#FFF3E0`) |
+
+### 프로필 전환 및 오입력 방지 원칙
+- **프로세스 분리 전환**: 상단 컬러 배너 우측의 `⇄ 프로필 전환 ▾` 또는 상단 `프로필` 메뉴에서 다른 프로필을 선택하면 확인 후 현재 창(`app.on_closing()`)을 닫고 새 프로세스(`--profile <id>`)로 재실행한다. 같은 프로세스 안에서 탭만 교체하지 않으므로 메모리·전역 환경변수·캐시 혼입이 발생하지 않는다.
+- **시각 식별**: 창 상단 슬림 컬러 배너와 우측 하단 컬러 배지에 프로필별 고정 색상(`SiteProfile.theme_colors()`)을 표시해 사업장 오입력을 방지한다.
+- **미사용 템플릿 숨김**: 내장 기본 템플릿 `annual_contract` 프로필은 선택창과 원클릭 전환 메뉴(`list_switchable_profiles()`)에서 숨긴다.
+
+---
+
+## 2. 데이터 경로 및 격리 불변 규칙
+
+| 데이터 종류 | 중앙지사 (`central`) | 신인천 (`sinincheon`) | 중소업체 (`smb_general`) |
+|---|---|---|---|
+| **공용재고 (`Materials`, `Transactions`)** | `central/data/Material_Inventory.xlsx` | 공용재고 공유 | 공용재고 공유 |
+| **업무 시트 (`DailyUsage`, `MonthlyUsage`, `Budget`, `Settings`)** | `Material_Inventory.xlsx` 내부 시트 | `sinincheon/data/Operations_Data.xlsx` (`PMI_SININCHEON_REPORT_DATA_DIR` 우선) | `smb_general/data/Operations_Data.xlsx` (`PMI_SMB_SHARED_DATA_DIR` / 공유 폴더 우선) |
+| **거래처·계약 (`clients_contracts.json`)** | 미사용 (기준자료 관리) | `sinincheon/data/` (엄격 검증 + 백업 + 잠금) | `smb_general/data/` (엄격 검증 + 백업 + 잠금) |
+| **UI 설정 (`Material_Manager_Config.json`)** | `central/src/` 또는 Documents | `profiles/sinincheon/data/` | `profiles/smb_general/data/` |
+| **PC 임시저장 (`daily-draft.json`)** | 중앙지사 복구 경로 | `%LOCALAPPDATA%/NDT-Pro/Power/<env>/sinincheon/` | `%LOCALAPPDATA%/NDT-Pro/SMB/<env>/smb_general/` |
+| **구글 시트 동기화 / 삭제 큐** | 활성 (`is_central` 전용) | 비활성 (차단) | 비활성 (차단) |
+
+### 절대 지켜야 할 프로필 경계 규칙 (금지 사항)
+1. **중앙지사 전용 기본값 격리**: `is_central`이 아닌 프로필(`sinincheon`, `smb_general`)에는 중앙지사 전용 외주 기본 공수(`케이엔디이/고려검사/한국기계검사소`), 연간 경비/감가상각 기본 수량, 기본 발주처 `'한국지역난방공사'`, 핫태핑 규칙, 구글 시트 동기화/삭제 큐(`queue_inventory_deletions`)를 절대 적용하지 않는다. (`not is_smb` 대신 `is_central` 기준으로 분기)
+2. **공용재고 무손상 보존**: 비중앙 프로필이 저장할 때 `Materials`·`Transactions` 해시가 변하지 않았으면 `Material_Inventory.xlsx`를 열거나 교체하지 않는다. 재고까지 저장할 때도 `Material_Inventory.xlsx`의 비재고 시트(중앙지사 `DailyUsage`, `MonthlyUsage`, `Budget`, `Settings`)를 그대로 보존한다.
+3. **타 사업장 코드 격리**: `home/src/site_apps/central/src/` 내부 모듈은 항상 `site_apps.central.src.<submodule>` 경로로 import하며, `kogas`·`lotte`·`gyeongin` 모듈을 import하거나 수정하지 않는다(`test_site_isolation.py`로 자동 강제).
+4. **운영 데이터 Git 제외**: `Material_Inventory.xlsx`, `Operations_Data.xlsx`, `profiles/*/data/*`, 로컬 `config.json`은 Git 커밋 대상에 포함하지 않는다.
+
+---
+
+## 3. 중앙지사 (`central`) SDD 1~4단계 통합 범위
+
+`origin/중앙지사-안정` (`7f47ca7c`)의 SDD 핵심 기능을 멀티사업장 구조에 손실 없이 이식했다.
+
+1. **1단계 · 기성 정산 (`NDT`)**: 회차 저장·이력(`billing_storage`, `billing_claim_history`), 미청구 물량 비교(`claim_balance`), 동시 실행 잠금(`operation_lock`), 구간/라인 캐스케이딩(`section_line_billing_dialog`), 엑셀 내보내기(`ndt_billing_excel_exporter`).
+2. **2단계 · 작업/감독일보 및 보고서**: 기준자료 관리(`reference_data`), RT 물량 계산(`rt_quantities`), 검사 실적 검증(`inspection_review`), 일보 5슬롯 백업 복원(`history_restore`), 월간·누적 진도보고서 및 검증(`monthly_report_manager`, `report_checks`), PAUT 재검·야간 집계, 사진대지(`photo_log_manager`).
+3. **3단계 · 경영 대시보드 및 마감 (`is_central` 전용)**: 일일 손익 대시보드(`pnl_dashboard_service`, `views/pnl_dashboard_tab`), 손익 검토(`pnl_review`), 재고 검토(`stock_review`), 업무 현황·월 마감(`work_overview`), 보고서 일괄 출력(`batch_reports`).
+4. **4단계 · 재고 자동백업·표 검색·공통 안전장치**:
+   - `services/inventory_backup.py` + `views/inventory_backup.py`: `save_data_impl` 저장 전 기존 파일 스냅샷(실패 시 덮어쓰기 중단) + 저장 후 최신 스냅샷(최대 30세대 유지, 실패 시 하단 경고 표시), 하단 `자료 백업` 메뉴 및 앱 시작 시 예약·손상 복원(`startup_restore`).
+   - `views/table_search.py`: 현장 일일기록 조회(`daily_search`, `이번 달`/`지난달` 버튼, 자재·장비·작업자 독립 필터) 및 입출고 관리(`trans_search`, 건수 표시, 헤더 정렬, 장비 더블클릭 상세보기).
+   - 하단 상태바: 재고 경로 이상 표시기, `화면 이동` 드롭다운, `자료 백업` 메뉴, 중앙지사 전용 `업무 현황 · 월 마감` 버튼.
+
+---
+
+## 4. 신인천 · 중소업체 · 공통 공사실행예산서 기준
+
+- **신인천 (`sinincheon`)**: 1~6차 SDD(`SDD_SININCHEON.md`) + **호기별(`1~4CC 전체`, `1CC`, `2CC`, `3CC`, `4CC`) 공사실행예산서 및 기성·일일 손익 연동**.
+  - 저장된 사전예산이 없는 호기 선택 시 `inspection_design.json` 기준 **설계 공급가액(검사비 + 공제료)**을 사전 계약금액에 자동 채움(`1~4CC 전체 = 959,552,182원`, `1CC = 214,590,265원` 등).
+  - 상단 `🏭 호기별 실적` 퀵바로 현재 기간 작업이 있는 호기와 건수·금액을 한눈에 확인하고 1클릭 전환.
+  - 동일 작업일 복수 호기 투입 시 각 호기에서는 호기 기록 기준 단순 일수로 집계하고, `1~4CC 전체`에서는 중복 없이 1일로 합산.
+- **중소업체 (`smb_general`)**: 1~13차(`SDD_SMB.md`) — 시공사별·작업월 실행예산, 노무비 배분 기준, `월 원가 확정(손익 연동)`, 업무 대시보드(미확정 원가 자동산출 포함 토글 및 일괄 확정), 청구·수금(미수금), 명세서·성적서 출력.
+- **공통 예산서 UX**: 상단 KPI 사전/사후 전환, `🔼 입력폼 숨기기`/`🔽 입력폼 펼치기`, `🔼 하단 일일기록 펼치기`(기본 숨김)를 3개 프로필 모두에 동일 적용.
+- **성적서 인쇄 표준 (PMI 기준)**: A4 세로 성적서(PMI·MT·PT·UT·PAUT)는 `report_sheet_styler.py` 기준 외곽선 박스 폭 `190 mm × 높이 240 mm`, 여백(상 `0.82` / 좌우 `0.40` / 하 `0.25 in`), 바닥글 표 하단 약 `3 mm` 정렬을 적용하며 가로형 RT는 전용 규격을 유지한다.
+
+---
+
+## 5. 백업 · 복구 및 PC 환경 자가진단
+
+### 자동 백업 및 복구 절차
+1. **재고 엑셀 복구**: 하단 `자료 백업 → 백업 선택 · 다음 실행 시 복원`으로 복원할 스냅샷을 예약한 뒤 앱을 재실행하면 현재 파일과 건수를 비교 확인한 뒤 복원한다. 복원 직전 파일은 `before_restore_*.xlsx`로 별도 보존한다.
+2. **신인천 업무 파일 복구**: `Operations_Data.xlsx` 교체 전 `backups/Operations_Data/`에 최대 30세대 자동 보관하며, 공용재고 교체 실패 시 업무 파일을 자동 롤백한다.
+3. **임시저장 복구**: 비정상 종료 후 재실행 시 `daily-draft.json` 복구 여부를 묻는다. 복구 후 저장 전에는 기존 기록 중복 여부를 확인한다.
+4. **잔여 잠금 파일**: 다른 실행 창이 없음을 확인한 뒤에만 `.lock` 파일을 제거한다.
+
+### PC 환경 · 경로 자가진단 (`env_diagnostics.py`)
+- **실행**: 앱 내 `프로필` 메뉴(`PC 환경 · 경로 자가진단…`) 또는 탐색기에서 `home/src/site_apps/central/PC환경_진단.bat` 더블클릭.
+- **점검 항목**: Python 버전, 필수/선택 패키지(`pandas`, `numpy`, `openpyxl`, `tkcalendar`, `xlsxwriter`, `Pillow`, `PyMuPDF`), 3개 프로필의 재고/업무 파일 연결 상태, 백업 개수, 잔여 `.lock` 파일 존재 여부.
+
+### 다중 PC (회사 PC ↔ 집 PC) 운영 수칙
+- 코드 동기화 기준 브랜치는 `origin/신인천`이다.
+- 한 PC에서 앱을 완전히 종료하고 **Google Drive 동기화 완료**를 확인한 뒤 다른 PC에서 실행한다. (동일 프로필·동일 파일 동시 편집 금지)
+- 안정화 기간 동안 기존 독립 워크트리(`C:/Users/jjch2/Desktop/PMI`, `중앙지사-안정`)와 `central/data` 수동 백업본은 비상 보험용으로 유지한다.
+
+---
+
+## 6. 자동화 검증 매트릭스
+
+수정 후 아래 스위트로 프로필 경계와 핵심 산식을 검증한다 (`PYTHONPATH=home/src;home/tests`).
+
+| 영역 | 핵심 테스트 파일 |
+|---|---|
+| **사업장 격리 · 컴파일** | `test_site_isolation.py` |
+| **멀티사업장 · 프로필 전환 · 자가진단** | `test_central_multi_site_profiles.py`, `test_multi_ndt_app_features.py` |
+| **중앙지사 1~4단계** | `test_central_billing_*.py`, `test_central_claim_balance.py`, `test_central_operation_lock.py`, `test_central_rt_quantities.py`, `test_central_report_checks.py`, `test_central_inspection_review.py`, `test_central_pnl_dashboard.py`, `test_central_work_overview.py`, `test_central_stock_review.py`, `test_central_table_search.py`, `test_central_inventory_backup.py`, `test_central_daily_recovery.py`, `test_central_form_recovery.py` |
+| **신인천 #1~4CC 1~6차 · 호기별 예산** | `test_sinincheon_save.py`, `test_sinincheon_record_guard.py`, `test_sinincheon_resources.py`, `test_sinincheon_daily_profit.py`, `test_sinincheon_reports.py`, `test_sinincheon_workflow.py` |
+| **중소업체 1~13차** | `test_smb_budget.py`, `test_smb_dashboard.py`, `test_smb_daily_recovery.py`, `test_smb_profit.py`, `test_smb_receivables.py`, `test_smb_monthly_review.py` |
+
+자동화 테스트 통과는 산식·저장·격리 검증을 의미하며, 최종 제출 전 실제 GUI 실행과 엑셀/PDF 인쇄 미리보기 육안 확인을 병행한다.
+

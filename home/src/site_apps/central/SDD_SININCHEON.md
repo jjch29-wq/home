@@ -1,6 +1,6 @@
 # 신인천 #1~4CC 발전설비 비파괴검사 기술용역 SDD v1.5
 
-2027-01-02 기준. [중앙지사 SDD v1.0](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit)의 3·5·7장을 적용한다. 일일 입력 복구와 엑셀 저장 보호에 이어 검사일보·계약·기성·실행예산·출력물의 전 구간 정합성을 보호한다.
+2027-01-02 기준. [통합 마스터 SDD](./SDD_NDT_PRO.md)의 하위 상세 설계서이며, [중앙지사 SDD v1.0](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit)의 3·5·7장을 적용한다. 일일 입력 복구와 엑셀 저장 보호에 이어 검사일보·계약·기성·실행예산·출력물의 전 구간 정합성을 보호한다.
 
 ## 1. 업무 경계
 

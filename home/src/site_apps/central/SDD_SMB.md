@@ -1,6 +1,6 @@
 # 중소업체 건별·일식 설계서 v1.6
 
-2027-01-01 기준. [중앙지사 SDD v1.0](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit)의 3·5·7장을 중소업체 업무에 적용한다.
+2027-01-01 기준. [통합 마스터 SDD](./SDD_NDT_PRO.md)의 하위 상세 설계서이며, [중앙지사 SDD v1.0](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit)의 3·5·7장을 중소업체 업무에 적용한다.
 
 ## 프로필과 업무 범위
 
