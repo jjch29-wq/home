@@ -260,3 +260,78 @@ def test_sinincheon_budget_does_not_prefill_central_outsource():
         assert captured["exp"] == 0
     finally:
         root.destroy()
+
+
+def test_sinincheon_cc_unit_contract_supply_and_scoped_budget_and_profit(tmp_path, monkeypatch):
+    # 1) 실제 신인천 설계 파일 기준 1-A(공급가액=검사비+공제료) 검증
+    real_prof = site_profile.load_site_profile("sinincheon")
+    assert pnl.power_budget_targets(real_prof)[:5] == ["1~4CC 전체", "1CC", "2CC", "3CC", "4CC"]
+    all_supply = pnl.power_contract_supply(real_prof, "1~4CC 전체")
+    cc1_supply = pnl.power_contract_supply(real_prof, "1CC")
+    assert all_supply is not None and all_supply["supply"] == 959_552_182
+    assert cc1_supply is not None and cc1_supply["supply"] == 214_590_265
+
+    # 2) 같은 날 1CC와 2CC 동시 작업 시 호기별 분리 및 전체 합산(2-A) + 기성·일일 손익 호기 필터 검증
+    local = tmp_path / "sinincheon"
+    data_dir = local / "data"
+    data_dir.mkdir(parents=True)
+    for mod in (log, site_profile):
+        monkeypatch.setattr(mod, "get_profiles_root", lambda: str(tmp_path))
+    monkeypatch.setenv("PMI_SININCHEON_REPORT_DATA_DIR", str(data_dir))
+    prof = site_profile.SiteProfile("sinincheon", "발전설비", site_type="annual_contract",
+                                    work_site="신인천", data_dir=str(data_dir))
+    design = {
+        "rates": {"MT": 76444},
+        "design_fees": {"MT": 764440},
+        "insurance": 10000,
+        "sections": {
+            "1CC": {"qty": {"MT": 6}, "insurance": 6000, "items": [{"code": "MT1", "method": "MT", "group": "MT", "qty": 6}]},
+            "2CC": {"qty": {"MT": 4}, "insurance": 4000, "items": [{"code": "MT2", "method": "MT", "group": "MT", "qty": 4}]},
+        },
+    }
+    (local / "inspection_design.json").write_text(json.dumps(design), encoding="utf-8")
+    assert pnl.power_contract_supply(prof, "1CC")["supply"] == 6 * 76444 + 6000
+    assert pnl.power_contract_supply(prof, "2CC")["supply"] == 4 * 76444 + 4000
+    assert pnl.power_contract_supply(prof, "1~4CC 전체")["supply"] == 764440 + 10000
+
+    log.save_rows(data_dir / f"power_inspection_{DAY}.json", [
+        {"id": "j1", "scope": "1CC", "method": "MT", "status": "검사완료", "settled": "2", "settled_unit": "m"},
+        {"id": "j2", "scope": "2CC", "method": "MT", "status": "검사완료", "settled": "3", "settled_unit": "m"},
+    ])
+    daily = pd.DataFrame([
+        {"Date": DAY, "Site": "신인천", "ClientRequestID": pnl.PREFIX + "j1", "검사방법": "MT",
+         "검사량": 1, "단가": 76444, "검사비": 152888, "User": "부장 홍길동", "Note": "1CC / GT"},
+        {"Date": DAY, "Site": "신인천", "ClientRequestID": pnl.PREFIX + "j2", "검사방법": "MT",
+         "검사량": 1, "단가": 76444, "검사비": 229332, "User": "부장 홍길동", "Note": "2CC / ST"},
+    ])
+    cc1_rows = pnl.filter_power_daily_rows(prof, daily, DAY, DAY, "1CC")
+    cc2_rows = pnl.filter_power_daily_rows(prof, daily, DAY, DAY, "2CC")
+    all_rows = pnl.filter_power_daily_rows(prof, daily, DAY, DAY, "1~4CC 전체")
+    assert len(cc1_rows) == 1 and cc1_rows.iloc[0]["검사비"] == 152888
+    assert len(cc2_rows) == 1 and cc2_rows.iloc[0]["검사비"] == 229332
+    assert len(all_rows) == 2
+
+    scope_summary = {item["scope"]: item for item in pnl.summarize_power_scopes(prof, daily, DAY, DAY)}
+    assert scope_summary["1~4CC 전체"] == {"scope": "1~4CC 전체", "count": 2, "fees": 382220}
+    assert scope_summary["1CC"] == {"scope": "1CC", "count": 1, "fees": 152888}
+    assert scope_summary["2CC"] == {"scope": "2CC", "count": 1, "fees": 229332}
+
+    # 기성·일일 손익 호기별 분리 검증 (1CC/2CC 각각과 전체 합계 일치)
+    claim = {
+        "round_no": 1, "cutoff": DAY.isoformat(), "insurance": 0, "expense": 0, "supply": 382220,
+        "lines": [
+            {"scope": "1CC", "method": "MT", "quantity": "2", "amount": 152888},
+            {"scope": "2CC", "method": "MT", "quantity": "3", "amount": 229332},
+        ],
+        "sources": [
+            {"day": DAY.isoformat(), "scope": "1CC", "method": "MT", "id": "j1", "quantity": "2"},
+            {"day": DAY.isoformat(), "scope": "2CC", "method": "MT", "id": "j2", "quantity": "3"},
+        ],
+    }
+    (data_dir / "power_claims_k.json").write_text(json.dumps([claim]), encoding="utf-8")
+    st_1cc = pnl.daily_statement(prof, daily, DAY, DAY, allocated_cost=100000, scope="1CC")[DAY]
+    st_2cc = pnl.daily_statement(prof, daily, DAY, DAY, allocated_cost=100000, scope="2CC")[DAY]
+    st_all = pnl.daily_statement(prof, daily, DAY, DAY, allocated_cost=200000, scope=None)[DAY]
+    assert st_1cc["fees"] == st_1cc["approved"] == 152888 and st_1cc["profit"] == 52888
+    assert st_2cc["fees"] == st_2cc["approved"] == 229332 and st_2cc["profit"] == 129332
+    assert st_all["fees"] == st_all["approved"] == 382220 and st_all["profit"] == 182220

@@ -5,7 +5,12 @@ from tkinter import messagebox, ttk
 
 from tkcalendar import DateEntry
 
-from ..services.power_daily_profit import daily_statement
+from ..services.power_daily_profit import (
+    ALL_SCOPES_LABEL,
+    daily_statement,
+    normalize_power_scope,
+    power_budget_scopes,
+)
 
 
 def show_statement(app, budget_pair):
@@ -19,7 +24,15 @@ def show_statement(app, budget_pair):
     site = app.site_profile.work_site_name
     bar = ttk.Frame(panel)
     bar.pack(fill="x")
-    ttk.Label(bar, text=f"{site}  작업일", font=("Malgun Gothic", 10, "bold")).pack(side="left")
+    ttk.Label(bar, text=f"{site}  호기", font=("Malgun Gothic", 10, "bold")).pack(side="left")
+    scope_options = [ALL_SCOPES_LABEL, *power_budget_scopes(app.site_profile)]
+    scope_box = ttk.Combobox(bar, width=12, state="readonly", values=scope_options)
+    initial_budget_site = app.cb_budget_site.get().strip() if hasattr(app, "cb_budget_site") else ""
+    initial_scope = normalize_power_scope(initial_budget_site, app.site_profile)
+    scope_box.set(initial_scope if initial_scope in scope_options else ALL_SCOPES_LABEL)
+    scope_box.pack(side="left", padx=(4, 10))
+    scope_box.bind("<<ComboboxSelected>>", lambda _e: refresh())
+    ttk.Label(bar, text="작업일", font=("Malgun Gothic", 10, "bold")).pack(side="left")
     start, end = (DateEntry(bar, date_pattern="yyyy-mm-dd", width=12) for _ in range(2))
     for box, original in ((start, app.budget_view_start), (end, app.budget_view_end)):
         box.set_date(original.get_date())
@@ -56,25 +69,33 @@ def show_statement(app, budget_pair):
         overview.config(text="")
         budget.config(text="")
         try:
+            selected_label = scope_box.get().strip() or ALL_SCOPES_LABEL
+            selected_scope = normalize_power_scope(selected_label, app.site_profile)
+            budget_target = app.cb_budget_site.get().strip() if hasattr(app, "cb_budget_site") else ""
+            budget_scope = normalize_power_scope(budget_target, app.site_profile)
+            budget_matches = bool(budget_target) and (
+                (selected_scope is None and budget_target in (ALL_SCOPES_LABEL, site, "신인천"))
+                or (selected_scope is not None and budget_scope == selected_scope)
+            )
             cost = None
-            if app.cb_budget_site.get().strip() == site:
+            if budget_matches:
                 planned, actual = budget_pair(app)
-                budget.config(text=f"현재 예산 입력값   사전 실행원가 {planned['cost']:,}원   ·   "
+                budget.config(text=f"현재 예산 입력값 ({budget_target})   사전 실행원가 {planned['cost']:,}원   ·   "
                               f"사후 실행원가 {actual['cost']:,}원 (간접원가 {actual['indirect']:,}원 포함)")
                 if allocate.get():
                     cost = actual["cost"]
             elif allocate.get():
-                raise ValueError(f"실행예산서 상단에서 {site} 현장을 선택하세요.")
+                raise ValueError(f"실행예산서 상단에서 '{selected_label}' 대상을 선택하세요.")
             else:
-                budget.config(text=f"실행예산서 상단에서 {site} 현장을 선택하면 사전·사후 원가도 표시됩니다.")
+                budget.config(text=f"실행예산서 상단에서 '{selected_label}' 대상을 선택하면 사전·사후 원가도 표시됩니다.")
             first, last = start.get_date(), end.get_date()
-            days = daily_statement(app.site_profile, app.daily_usage_df, first, last, cost)
+            days = daily_statement(app.site_profile, app.daily_usage_df, first, last, cost, scope=selected_scope)
         except (ValueError, TypeError, KeyError, OSError, DecimalException, OverflowError) as error:
             overview.config(text="조회 중단 · 자료를 확인해 주세요.")
             messagebox.showwarning("기성·일일 손익", str(error), parent=window)
             return
         if not days:
-            overview.config(text="조회 기간에 일일기록과 기성 근거가 없습니다.")
+            overview.config(text=f"[{selected_label}] 조회 기간에 일일기록과 기성 근거가 없습니다.")
             return
         keys = ("count", "fees", "approved", "missing", "unpriced", "overtime", "cost", "profit")
         def display(label, row, tag):
@@ -83,7 +104,7 @@ def show_statement(app, budget_pair):
         totals = {k: sum(r[k] or 0 for r in days.values()) for k in keys}
         if cost is None:
             totals["cost"] = totals["profit"] = None
-        overview.config(text=f"{first} ~ {last}    검사비 {totals['fees']:,}원   ·   기성 반영액 {totals['approved']:,}원"
+        overview.config(text=f"[{selected_label}]  {first} ~ {last}    검사비 {totals['fees']:,}원   ·   기성 반영액 {totals['approved']:,}원"
                         + (f"   ·   추정손익 {totals['profit']:,}원" if cost is not None else ""))
         for day, row in days.items():
             display(day.isoformat(), row, "loss" if (row["profit"] or 0) < 0 else "day")

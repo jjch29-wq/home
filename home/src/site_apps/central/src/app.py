@@ -2572,7 +2572,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         """선택한 현장의 예산서를 상단 입력 폼에 로드한다."""
         previous_site = getattr(self, '_budget_loaded_site', '')
         is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
-        target_kind = "시공사" if is_smb else "현장"
+        is_power = getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
+        target_kind = "시공사" if is_smb else ("호기" if is_power else "현장")
         if not site:
             if not silent: messagebox.showwarning(f"{target_kind} 미선택", f"{target_kind}를 먼저 선택해주세요.")
             self.cb_budget_site.set(previous_site)
@@ -2584,8 +2585,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             and not self.budget_df[self.budget_df['Site'] == site].empty
         )
         if not has_match:
-            if silent or is_smb:
-                # 저장된 사전예산이 없는 신규 시공사/현장을 선택했을 때 선택값이 빈칸으로 되돌아가지 않도록 유지한다.
+            if silent or is_smb or is_power:
+                # 저장된 사전예산이 없는 신규 시공사/현장/호기를 선택했을 때 선택값이 빈칸으로 되돌아가지 않도록 유지한다.
                 if previous_site and previous_site != site:
                     current = self._capture_budget_input()
                     baseline = getattr(self, '_budget_baseline', None)
@@ -2593,7 +2594,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                         str(value).strip() not in ('', '0', '0.0') for value in current['fields'].values()
                     )
                     # A silent switch has no reliable reset point for an untracked draft.
-                    if dirty and silent and baseline is None and not is_smb:
+                    if dirty and silent and baseline is None and not (is_smb or is_power):
                         self.cb_budget_site.set(previous_site)
                         return
                     if dirty and not messagebox.askyesno(
@@ -2605,6 +2606,18 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                         return
                     self.clear_budget_form()
                 self.cb_budget_site.set(site)
+                if is_power:
+                    from site_apps.central.src.services.power_daily_profit import power_contract_supply
+                    contract_info = power_contract_supply(self.site_profile, site)
+                    if contract_info and contract_info.get('supply') and hasattr(self, 'ent_budget_revenue'):
+                        supply_str = f"{contract_info['supply']:,.0f}"
+                        self.ent_budget_revenue.delete(0, tk.END)
+                        self.ent_budget_revenue.insert(0, supply_str)
+                        if hasattr(self, 'ent_budget_unit_price'):
+                            self.ent_budget_unit_price.delete(0, tk.END)
+                            self.ent_budget_unit_price.insert(0, supply_str)
+                        if hasattr(self, '_update_budget_kpis'):
+                            self._update_budget_kpis()
                 self._budget_loaded_site = site
                 self._budget_baseline = self._capture_budget_input()
                 if not silent:
@@ -4185,6 +4198,26 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                     except ValueError:
                         pass
                     self._smb_budget_period_initialized = True
+            elif getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon':
+                from site_apps.central.src.services.power_daily_profit import power_budget_targets
+                power_targets = power_budget_targets(self.site_profile, getattr(self, 'budget_df', None))
+                if hasattr(self, 'cb_budget_site'):
+                    self.budget_sites[:] = power_targets
+                    current_val = self.cb_budget_site.get().strip()
+                    self.cb_budget_site['values'] = power_targets
+                    if current_val and current_val in power_targets:
+                        self.cb_budget_site.set(current_val)
+                    elif power_targets:
+                        self.cb_budget_site.set(power_targets[0])
+                if hasattr(self, 'cb_budget_view_site'):
+                    current_view_val = self.cb_budget_view_site.get().strip()
+                    self.cb_budget_view_site['values'] = power_targets
+                    if current_view_val and current_view_val in power_targets:
+                        self.cb_budget_view_site.set(current_view_val)
+                    elif hasattr(self, 'cb_budget_site') and self.cb_budget_site.get().strip():
+                        self.cb_budget_view_site.set(self.cb_budget_site.get().strip())
+                    elif power_targets:
+                        self.cb_budget_view_site.set(power_targets[0])
             else:
                 # (삭제 후 목록에서 즉시 사라지게 하기 위해 daily_usage_df 현장은 제외)
                 if hasattr(self, 'cb_budget_site'):

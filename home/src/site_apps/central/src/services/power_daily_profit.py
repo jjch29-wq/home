@@ -1,15 +1,198 @@
 """Reconcile inspection-day estimates with approved work, without posting revenue."""
 from collections import defaultdict
 from datetime import date
+import json
 from pathlib import Path
+import re
 
 import pandas as pd
 
-from ..site_profile import get_profile_data_dir
+from ..site_profile import get_power_report_data_dir, get_profile_data_dir
 from .power_billing_claims import decimal, read_claim_history, won
 
 
 PREFIX = "power-inspection:sinincheon:"
+ALL_SCOPES_LABEL = "1~4CC 전체"
+DEFAULT_SCOPES = ("1CC", "2CC", "3CC", "4CC")
+_SCOPE_NOTE_RE = re.compile(r"\b([1-4]CC)\b")
+
+
+def _load_design_data(profile):
+    if getattr(profile, "profile_id", "") != "sinincheon":
+        return None
+    try:
+        from ..power_billing_view import design_path
+
+        path = design_path(profile)
+        if not path.is_file():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def power_budget_scopes(profile) -> list[str]:
+    design = _load_design_data(profile)
+    sections = design.get("sections", {}) if isinstance(design, dict) else {}
+    return list(sections.keys()) if sections else list(DEFAULT_SCOPES)
+
+
+def power_budget_targets(profile, budget_df=None) -> list[str]:
+    """Return ordered CC-unit budget targets for Sinincheon plus any legacy saved names."""
+    targets = [ALL_SCOPES_LABEL, *power_budget_scopes(profile)]
+    if budget_df is not None and not budget_df.empty and "Site" in budget_df.columns:
+        for raw in budget_df["Site"].dropna().astype(str):
+            name = raw.strip()
+            if name and name.lower() != "nan" and name not in targets:
+                targets.append(name)
+    return targets
+
+
+def normalize_power_scope(target: str | None, profile=None) -> str | None:
+    """Return canonical CC scope ('1CC'..'4CC') or None for full-contract / site-wide scope."""
+    text = str(target or "").strip()
+    work_site = getattr(profile, "work_site_name", "신인천") if profile is not None else "신인천"
+    if not text or text in ("전체", ALL_SCOPES_LABEL, work_site, "신인천"):
+        return None
+    return text
+
+
+def power_contract_supply(profile, target: str | None) -> dict | None:
+    """Return contract fee, insurance, and supply (fee + insurance) for a CC scope or full 1~4CC."""
+    design = _load_design_data(profile)
+    if not isinstance(design, dict):
+        return None
+    sections = design.get("sections") or {}
+    rates = design.get("rates") or {}
+    scope = normalize_power_scope(target, profile)
+    if scope is None:
+        design_fees = design.get("design_fees")
+        if not isinstance(design_fees, dict) or "insurance" not in design:
+            return None
+        fees_val = sum(float(v) for v in design_fees.values())
+        ins_val = float(design["insurance"])
+        return {
+            "scope": ALL_SCOPES_LABEL,
+            "fees": round(fees_val),
+            "insurance": round(ins_val),
+            "supply": round(fees_val + ins_val),
+        }
+    if scope not in sections:
+        return None
+    section = sections[scope]
+    qty_map = section.get("qty") or {}
+    if not rates or "insurance" not in section:
+        return None
+    fees_val = sum(float(qty) * float(rates[m]) for m, qty in qty_map.items() if m in rates)
+    ins_val = float(section["insurance"])
+    return {
+        "scope": scope,
+        "fees": round(fees_val),
+        "insurance": round(ins_val),
+        "supply": round(fees_val + ins_val),
+    }
+
+
+def load_inspection_scope_map(profile) -> dict[str, str]:
+    """Map inspection row IDs from saved power_inspection_*.json files to CC scopes."""
+    if getattr(profile, "profile_id", "") != "sinincheon":
+        return {}
+    try:
+        folder = get_power_report_data_dir(profile)
+    except (OSError, ValueError):
+        return {}
+    if not folder.is_dir():
+        return {}
+    from ..power_inspection_log import inspection_scope, read_rows
+
+    mapping = {}
+    for path in sorted(folder.glob("power_inspection_*.json")):
+        try:
+            for item in read_rows(path):
+                key = str(item.get("id", "")).strip()
+                scope = inspection_scope(item)
+                if key and scope:
+                    mapping[key] = scope
+        except (OSError, ValueError, TypeError):
+            continue
+    return mapping
+
+
+def row_power_scope(row, scope_map: dict[str, str] | None = None) -> str:
+    """Resolve CC scope ('1CC'..'4CC') for a DailyUsage record."""
+    sid = source_id(row)
+    if sid and scope_map and sid in scope_map:
+        return scope_map[sid]
+    for field in ("구간", "Note", "Site"):
+        raw = row.get(field)
+        if pd.isna(raw):
+            continue
+        match = _SCOPE_NOTE_RE.search(str(raw))
+        if match:
+            return match.group(1)
+    return ""
+
+
+def filter_power_daily_rows(profile, df: pd.DataFrame, start_date, end_date, target: str | None) -> pd.DataFrame:
+    """Filter Sinincheon DailyUsage rows by date range and CC unit (or all 1~4CC)."""
+    if df is None or df.empty:
+        return pd.DataFrame() if df is None else df.iloc[0:0].copy()
+    work = df.copy()
+    if "Site" not in work.columns and "현장" in work.columns:
+        work["Site"] = work["현장"]
+    if "Date" not in work.columns and "날짜" in work.columns:
+        work["Date"] = work["날짜"]
+    dates = pd.to_datetime(work["Date"], errors="coerce").dt.normalize()
+    work["_date"] = dates
+    work["_date_ts"] = dates
+    start_ts = pd.to_datetime(start_date).normalize()
+    end_ts = pd.to_datetime(end_date).normalize()
+    mask = dates.notna() & (dates >= start_ts) & (dates <= end_ts)
+    work = work[mask].copy()
+    if work.empty:
+        return work
+
+    scope = normalize_power_scope(target, profile)
+    valid_scopes = set(power_budget_scopes(profile))
+    if scope is None:
+        if str(target or "").strip() not in ("", "전체") and "Site" in work.columns:
+            work_site = getattr(profile, "work_site_name", "신인천")
+            site_vals = work["Site"].astype(str).str.strip()
+            work = work[site_vals.isin({work_site, "신인천", ALL_SCOPES_LABEL, *valid_scopes})].copy()
+        return work
+
+    if scope in valid_scopes:
+        scope_map = load_inspection_scope_map(profile)
+        keep = [row_power_scope(rec, scope_map) == scope for rec in work.to_dict("records")]
+        return work.loc[keep].copy()
+
+    if "Site" in work.columns:
+        return work[work["Site"].astype(str).str.strip() == scope].copy()
+    return work.iloc[0:0].copy()
+
+
+def summarize_power_scopes(profile, df: pd.DataFrame, start_date, end_date) -> list[dict]:
+    """Return record count and fee sum for 1~4CC 전체 and each CC unit in one pass."""
+    scopes = power_budget_scopes(profile)
+    counts = {s: 0 for s in scopes}
+    fees = {s: 0 for s in scopes}
+    all_rows = filter_power_daily_rows(profile, df, start_date, end_date, ALL_SCOPES_LABEL)
+    total_count = 0
+    total_fees = 0
+    if not all_rows.empty:
+        scope_map = load_inspection_scope_map(profile)
+        for rec in all_rows.to_dict("records"):
+            fee = amount(rec.get("검사비"))
+            total_count += 1
+            total_fees += fee
+            sc = row_power_scope(rec, scope_map)
+            if sc in counts:
+                counts[sc] += 1
+                fees[sc] += fee
+    summary = [{"scope": ALL_SCOPES_LABEL, "count": total_count, "fees": total_fees}]
+    for sc in scopes:
+        summary.append({"scope": sc, "count": counts[sc], "fees": fees[sc]})
+    return summary
 
 
 def source_id(row):
@@ -17,7 +200,7 @@ def source_id(row):
     return value[len(PREFIX):] if value.startswith(PREFIX) else ""
 
 
-def claim_allocations(claim):
+def claim_allocations(claim, scope=None):
     """Apply each line's rounded amount once, even across dates and partial claims."""
     groups = defaultdict(list)
     for source in claim["sources"]:
@@ -35,7 +218,8 @@ def claim_allocations(claim):
             if not source["id"] or not part or used > quantity:
                 raise ValueError("기성 근거 번호 또는 배분 물량을 확인하세요.")
             cumulative = won(amount * used / quantity)
-            allocations.append((date.fromisoformat(source["day"]), source["id"], cumulative - paid))
+            if scope is None or line["scope"] == scope:
+                allocations.append((date.fromisoformat(source["day"]), source["id"], cumulative - paid))
             paid = cumulative
         if used != quantity or paid != amount:
             raise ValueError("기성 승인 내역과 검사일보 배분 물량이 일치하지 않습니다.")
@@ -112,15 +296,19 @@ def recorded_overtime(row, day, overtime_seen):
     return total
 
 
-def daily_statement(profile, frame, start, end, allocated_cost=None):
+def daily_statement(profile, frame, start, end, allocated_cost=None, scope=None):
     if profile.profile_id != "sinincheon" or start > end:
         raise ValueError("신인천 현장과 조회 기간을 확인하세요.")
+    target_scope = normalize_power_scope(scope, profile)
+    scope_map = load_inspection_scope_map(profile) if target_scope else None
     days = defaultdict(lambda: dict(count=0, fees=0, approved=0, missing=0, unpriced=0, overtime=0,
                                     cost=None, profit=None))
     linked = {}
     overtime_seen = set()
     for row in frame.to_dict("records"):
         if str(row.get("Site", "")).strip() != profile.work_site_name:
+            continue
+        if target_scope and row_power_scope(row, scope_map) != target_scope:
             continue
         day = pd.to_datetime(row["Date"], errors="coerce")
         if pd.isna(day):
@@ -142,7 +330,7 @@ def daily_statement(profile, frame, start, end, allocated_cost=None):
     folder = Path(get_profile_data_dir(profile))
     for path in sorted(p for p in folder.iterdir() if p.match("power_claims_*.json")):
         for claim in read_claim_history(path):
-            for day, key, value in claim_allocations(claim):
+            for day, key, value in claim_allocations(claim, scope=target_scope):
                 if key in linked and linked[key] != day and (start <= day <= end or start <= linked[key] <= end):
                     raise ValueError(f"{day} 기성 근거와 일일기록의 작업일이 다릅니다.")
                 if start <= day <= end:

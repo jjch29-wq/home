@@ -59,8 +59,9 @@ def _collect_budget_pair(self):
 def setup_budget_tab_impl(self):
     """Setup the project execution budget management tab with detailed labor cost breakdown"""
     is_smb = _is_smb_profile(self)
-    target_label = "시공사명" if is_smb else "현장명"
-    filter_label = "🏢 시공사:" if is_smb else "🏢 현장:"
+    is_power = _is_sinincheon(self)
+    target_label = "시공사명" if is_smb else ("호기 구분" if is_power else "현장명")
+    filter_label = "🏢 시공사:" if is_smb else ("🏢 호기:" if is_power else "🏢 현장:")
 
     # KPI Summary Panel (중앙지사 최신 사전/사후 전환 KPI 이식)
     kpi_frame = tk.Frame(self.tab_budget, background="#ffffff", highlightthickness=1, highlightbackground="#e5e7eb")
@@ -229,6 +230,34 @@ def setup_budget_tab_impl(self):
         ttk.Label(smb_bar, textvariable=self.budget_fill_status, foreground="#154B75", font=("Malgun Gothic", 9, "bold")).pack(side='left', padx=6)
         self.lbl_smb_confirm_badge = ttk.Label(smb_bar, text="", font=("Malgun Gothic", 9, "bold"))
         self.lbl_smb_confirm_badge.pack(side='right', padx=(6, 4))
+    elif is_power:
+        from ..services.power_daily_profit import power_budget_targets
+        power_bar = ttk.Frame(self.tab_budget)
+        power_bar.pack(fill='x', padx=10, pady=(0, 4))
+        ttk.Label(power_bar, text="🏭 호기별 실적:", font=("Malgun Gothic", 9, "bold"), foreground="#004D40").pack(side='left', padx=(2, 6))
+        self._power_scope_buttons = {}
+
+        def _select_power_scope(scope_name):
+            if hasattr(self, 'cb_budget_site'):
+                self.cb_budget_site.set(scope_name)
+            if hasattr(self, 'cb_budget_view_site'):
+                self.cb_budget_view_site.set(scope_name)
+            if hasattr(self, '_load_budget_to_form'):
+                self._load_budget_to_form(scope_name, silent=True)
+            if hasattr(self, 'update_budget_site_view'):
+                self.update_budget_site_view()
+
+        for _sc in power_budget_targets(getattr(self, 'site_profile', None), None):
+            btn = ttk.Button(
+                power_bar,
+                text=_sc,
+                style="Secondary.TButton",
+                command=lambda s=_sc: _select_power_scope(s),
+            )
+            btn.pack(side='left', padx=2)
+            self._power_scope_buttons[_sc] = btn
+
+        ttk.Label(power_bar, textvariable=self.budget_fill_status, foreground="#475569", font=("Malgun Gothic", 9)).pack(side='right', padx=4)
     else:
         status_bar = ttk.Frame(self.tab_budget)
         status_bar.pack(fill='x', padx=10, pady=(0, 2))
@@ -267,11 +296,16 @@ def setup_budget_tab_impl(self):
         ("비고", "ent_budget_note", "ent_budget_actual_note", None)
     ]
 
-    initial_targets = (
-        smb_budget.collect_smb_companies(getattr(self, 'site_profile', None), getattr(self, 'daily_usage_df', None), getattr(self, 'budget_df', None))
-        if is_smb else getattr(self, 'sites', [])
-    )
-    if is_smb and hasattr(self, 'budget_sites'):
+    if is_smb:
+        initial_targets = smb_budget.collect_smb_companies(
+            getattr(self, 'site_profile', None), getattr(self, 'daily_usage_df', None), getattr(self, 'budget_df', None)
+        )
+    elif is_power:
+        from ..services.power_daily_profit import power_budget_targets
+        initial_targets = power_budget_targets(getattr(self, 'site_profile', None), getattr(self, 'budget_df', None))
+    else:
+        initial_targets = getattr(self, 'sites', [])
+    if (is_smb or is_power) and hasattr(self, 'budget_sites'):
         self.budget_sites[:] = list(initial_targets)
     self.budget_widgets = {}
     for r_idx, (label, w_plan, w_actual, w_diff) in enumerate(rows, start=1):
@@ -282,6 +316,8 @@ def setup_budget_tab_impl(self):
             if is_smb and initial_targets:
                 _init_co = _latest_co if _latest_co in initial_targets else initial_targets[0]
                 w.set(_init_co)
+            elif is_power and initial_targets:
+                w.set(initial_targets[0])
             w.grid(row=r_idx, column=1, sticky='ew', padx=5, pady=2, columnspan=3)
         else:
             w = ttk.Entry(form_frame, width=20)
@@ -561,14 +597,17 @@ def setup_budget_tab_impl(self):
     bottom_filter = ttk.Frame(bottom_container)
     bottom_filter.pack(fill='x', pady=(5, 2))
 
-    ttk.Label(bottom_filter, text="📊 시공사별 실적 조회" if is_smb else "📊 현장별 실적 조회", font=('Malgun Gothic', 10, 'bold')).pack(side='left', padx=(0, 10))
+    ttk.Label(bottom_filter, text="📊 시공사별 실적 조회" if is_smb else ("📊 호기별 실적 조회" if is_power else "📊 현장별 실적 조회"), font=('Malgun Gothic', 10, 'bold')).pack(side='left', padx=(0, 10))
 
     ttk.Label(bottom_filter, text=filter_label).pack(side='left', padx=(4, 2))
     self.cb_budget_view_site = ttk.Combobox(bottom_filter, width=18, state='readonly')
-    site_values = ['전체'] + sorted([str(s).strip() for s in (initial_targets or []) if str(s).strip()])
+    if is_power:
+        site_values = list(initial_targets)
+    else:
+        site_values = ['전체'] + sorted([str(s).strip() for s in (initial_targets or []) if str(s).strip()])
     self.cb_budget_view_site['values'] = site_values
     self.cb_budget_view_site.pack(side='left', padx=(0, 6))
-    if is_smb and self.cb_budget_site.get().strip():
+    if (is_smb or is_power) and self.cb_budget_site.get().strip():
         self.cb_budget_view_site.set(self.cb_budget_site.get().strip())
     else:
         self.cb_budget_view_site.set('전체')
@@ -645,7 +684,7 @@ def setup_budget_tab_impl(self):
         '총지출액': '총지출액', '자재원가': '자재원가', '예상이윤': '예상이윤', '목표이익률': '목표이익률(%)', '현재이익률': '현재이익률(%)'
     }
     if _is_sinincheon(self):
-        self.budget_view_builtin_head_map.update({'총기성액': '검사비(실적)', '예상이윤': '기록상 잔액'})
+        self.budget_view_builtin_head_map.update({'Site': '호기', '총기성액': '검사비(실적)', '예상이윤': '기록상 잔액'})
     self.budget_view_heading_aliases = getattr(self, 'budget_view_heading_aliases', {})
     self.budget_view_custom_columns = getattr(self, 'budget_view_custom_columns', [])
     self.budget_view_default_cols = (
@@ -713,6 +752,24 @@ def setup_budget_tab_impl(self):
     self.root.after(100, _safe_update_budget)
 
     self._budget_loaded_site = self.cb_budget_site.get().strip()
+    if is_power and self._budget_loaded_site:
+        has_saved = (
+            hasattr(self, 'budget_df')
+            and not self.budget_df.empty
+            and 'Site' in self.budget_df.columns
+            and not self.budget_df[self.budget_df['Site'] == self._budget_loaded_site].empty
+        )
+        if not has_saved:
+            from ..services.power_daily_profit import power_contract_supply
+            contract_info = power_contract_supply(self.site_profile, self._budget_loaded_site)
+            if contract_info and contract_info.get('supply'):
+                supply_str = f"{contract_info['supply']:,.0f}"
+                self.ent_budget_revenue.delete(0, tk.END)
+                self.ent_budget_revenue.insert(0, supply_str)
+                self.ent_budget_unit_price.delete(0, tk.END)
+                self.ent_budget_unit_price.insert(0, supply_str)
+                if hasattr(self, '_update_budget_kpis'):
+                    self._update_budget_kpis()
     self._budget_baseline = self._capture_budget_input()
 
 def update_budget_site_view_impl(self):
@@ -730,7 +787,17 @@ def update_budget_site_view_impl(self):
         is_smb = _is_smb_profile(self)
         power = _is_sinincheon(self)
         if power:
-            from ..services.power_daily_profit import linked_stock_cost, recorded_overtime, source_id
+            from ..services.power_daily_profit import (
+                linked_stock_cost,
+                load_inspection_scope_map,
+                recorded_overtime,
+                row_power_scope,
+                source_id,
+                summarize_power_scopes,
+            )
+            power_scope_map = load_inspection_scope_map(self.site_profile)
+        else:
+            power_scope_map = None
         power_ot = power_meals = 0
 
         # [NEW] Track logically unique entries to avoid double-counting materials from split-row records
@@ -746,8 +813,31 @@ def update_budget_site_view_impl(self):
         # --- 날짜 필터 ---
         start_date = self.budget_view_start.get_date()
         end_date   = self.budget_view_end.get_date()
+        if power and hasattr(self, '_power_scope_buttons'):
+            active_scope = (
+                self.cb_budget_site.get().strip()
+                if hasattr(self, 'cb_budget_site') and self.cb_budget_site.get().strip()
+                else site
+            )
+            for info in summarize_power_scopes(self.site_profile, self.daily_usage_df, start_date, end_date):
+                sc_name = info['scope']
+                btn = self._power_scope_buttons.get(sc_name)
+                if btn is None or not btn.winfo_exists():
+                    continue
+                cnt, fee_sum = info['count'], info['fees']
+                label_txt = f"{sc_name} · {cnt}건 ({fee_sum:,}원)" if cnt > 0 else f"{sc_name} · 없음"
+                if sc_name == active_scope:
+                    btn_style = "Primary.TButton"
+                elif cnt > 0:
+                    btn_style = "Info.TButton"
+                else:
+                    btn_style = "Secondary.TButton"
+                btn.config(text=label_txt, style=btn_style)
         if is_smb:
             _, df, _ = smb_budget.filter_period_company(self.daily_usage_df, start_date, end_date, site or '전체')
+        elif power:
+            from ..services.power_daily_profit import filter_power_daily_rows
+            df = filter_power_daily_rows(self.site_profile, self.daily_usage_df, start_date, end_date, site)
         else:
             df = self.daily_usage_df.copy()
             # 구버전 컬럼명 호환
@@ -863,7 +953,12 @@ def update_budget_site_view_impl(self):
             e_date = str(row.get('Date', '')).split(' ')[0]
             display_site = (
                 _first_text(row, ['업체명', 'Company', 'Site', '현장'])
-                if is_smb else _clean_str(row.get('Site', ''))
+                if is_smb
+                else (
+                    (row_power_scope(row, power_scope_map) or _clean_str(row.get('Site', '')))
+                    if power
+                    else _clean_str(row.get('Site', ''))
+                )
             )
             e_site = display_site
             raw_time = str(row.get('EntryTime', '')).strip()
@@ -1235,10 +1330,16 @@ def fill_budget_from_actuals_impl(self, silent=False):
     is_smb = _is_smb_profile(self)
     power = _is_sinincheon(self)
     if power:
-        from ..services.power_daily_profit import budget_chemicals, linked_stock_cost, source_id
-    target_kind = "시공사" if is_smb else "현장"
+        from ..services.power_daily_profit import (
+            budget_chemicals,
+            filter_power_daily_rows,
+            linked_stock_cost,
+            power_contract_supply,
+            source_id,
+        )
+    target_kind = "시공사" if is_smb else ("호기" if power else "현장")
     site = self.cb_budget_view_site.get().strip()
-    if not site and is_smb and hasattr(self, 'cb_budget_site'):
+    if not site and (is_smb or power) and hasattr(self, 'cb_budget_site'):
         site = self.cb_budget_site.get().strip()
         if site:
             self.cb_budget_view_site.set(site)
@@ -1264,6 +1365,8 @@ def fill_budget_from_actuals_impl(self, silent=False):
         period_all_df, df, undated_count = smb_budget.filter_period_company(
             self.daily_usage_df, start_date, end_date, site
         )
+    elif power:
+        df = filter_power_daily_rows(self.site_profile, self.daily_usage_df, start_date, end_date, site)
     else:
         df = self.daily_usage_df.copy()
         df['_date_ts'] = pd.to_datetime(df['Date'], errors='coerce')
@@ -1925,6 +2028,16 @@ def fill_budget_from_actuals_impl(self, silent=False):
 
         self.actual_expense_detail_widget.set_data(current_exp_data)
 
+    # 사전예산 계약금액이 비어 있으면 신인천 호기별 설계 공급가액(검사비+공제료)을 자동 채움
+    if power and hasattr(self, 'ent_budget_revenue') and not str(self.ent_budget_revenue.get()).strip():
+        contract_info = power_contract_supply(self.site_profile, site)
+        if contract_info and contract_info.get('supply'):
+            supply_str = f"{contract_info['supply']:,.0f}"
+            self.ent_budget_revenue.delete(0, tk.END)
+            self.ent_budget_revenue.insert(0, supply_str)
+            if hasattr(self, 'ent_budget_unit_price') and not str(self.ent_budget_unit_price.get()).strip():
+                self.ent_budget_unit_price.delete(0, tk.END)
+                self.ent_budget_unit_price.insert(0, supply_str)
     # KPI & Diff Update (사후원가 탭/KPI로 자동 전환)
     if hasattr(self, 'budget_kpi_mode'):
         self.budget_kpi_mode.set('actual')
