@@ -1,4 +1,4 @@
-# NDT-Pro 통합 자재·비파괴검사 관리 앱 마스터 SDD v1.0
+# NDT-Pro 통합 자재·비파괴검사 관리 앱 마스터 SDD v1.1
 
 2027-01-02 기준. **한국지역난방 중앙지사(`central`) · 신인천 #1~4CC 발전설비(`sinincheon`) · 중소업체 건별/일식(`smb_general`)** 3개 사업장 프로필을 단일 통합 앱으로 안전하게 운영·유지보수하기 위한 최상위 설계서다.
 
@@ -6,10 +6,11 @@
 
 | 문서 | 대상 범위 | 위치 |
 |---|---|---|
-| **통합 마스터 SDD (본 문서)** | 멀티사업장 아키텍처, 프로필 경계, 공용재고 격리, 중앙지사 1~4단계 이식, 백업·복구, PC 환경 자가진단, 운영·검증 기준 | `home/src/site_apps/central/SDD_NDT_PRO.md` |
-| **신인천 #1~4CC SDD v1.5** | 발전설비 검사일보·기성·호기별 공사실행예산서·손익·5종 출력물 상세 | [SDD_SININCHEON.md](./SDD_SININCHEON.md) |
+| **통합 마스터 SDD (본 문서)** | 멀티사업장 아키텍처, 프로필 경계, 공용재고 격리, 중앙지사 1~4단계 이식, 미저장·외부변경 보호·복구, 대용량 최적화, PC 환경 자가진단, 운영·검증 기준 | `home/src/site_apps/central/SDD_NDT_PRO.md` |
+| **신인천 #1~4CC SDD v1.6** | 발전설비 검사일보·기성·호기별 공사실행예산서·손익·5종 출력물·미저장/외부변경 보호·복구센터·성능 최적화 상세 | [SDD_SININCHEON.md](./SDD_SININCHEON.md) |
 | **중소업체 건별·일식 SDD v1.6** | 중소업체 거래처/계약·유연 기성/명세서·실행예산·대시보드·미수금·임시복구 상세 | [SDD_SMB.md](./SDD_SMB.md) |
 | **중앙지사 SDD v1.1** | 한국지역난방 중앙지사 원본 운영 설계(`7f47ca7c` 최신화, 3·5·7장 기준) | [SDD_CENTRAL.md](./SDD_CENTRAL.md) ([Google Docs 원본](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit)) |
+| **중앙지사·신인천 일일기록 유지보수 가이드** | 일일기록·저장·백업·복구·회귀 테스트 운영 체크리스트 | [central-sinincheon-maintenance.md](../../../docs/central-sinincheon-maintenance.md) |
 
 ---
 
@@ -26,14 +27,14 @@ flowchart TD
     subgraph L2["2계층 · 화면 / UI 계층 (app.py · views/ · reports/)"]
         U0["공통 화면: 재고 · 입출고(표 검색) · 일일사용량 · 조회(표 검색) · 월별집계 · 예산서(입력폼 접기) · PMI 성적서"]
         U1["중앙지사 전용: 작업/감독일보(핫태핑·일괄출력) · 기성정산(NDT) · 손익 대시보드 · 업무현황/월마감"]
-        U2["신인천 전용: 발전설비 검사일보 · PowerBillingView · 호기별 실적 퀵바(1~4CC) · 기성·일일 손익 · 준공보고서"]
+        U2["신인천 전용: 발전설비 검사일보 · PowerBillingView · 호기별 퀵바(1~4CC) · 변경 비교 · 복구 센터 · 월간 현황 · Ctrl+K"]
         U3["중소업체 전용: 거래처·계약 · 경량 결과서 · 시공사별 월원가 확정 · 업무 대시보드(자동추정·미수금)"]
     end
 
     subgraph L3["3계층 · 계산 · 보호 · 출력 엔진 (services/)"]
-        S0["공통 안전 엔진: data_loader · inventory_backup(30세대) · operation_lock · daily/form_recovery"]
+        S0["공통 안전·조회 엔진: data_loader · workbook_save · workbook_lock · inventory_backup(30세대) · daily_history_query · table_search"]
         S1["중앙지사 엔진: billing_claim_history · claim_balance · monthly_report_manager · batch_reports · work_overview"]
-        S2["신인천 엔진: sinincheon_save(롤백) · power_record_guard · power_billing_claims · power_daily_profit · power_print"]
+        S2["신인천 엔진: sinincheon_save(저널·롤백) · sinincheon_refresh(외부감지·미저장보호) · recovery_history · power_billing_claims · power_daily_profit"]
         S3["중소업체 엔진: client_contract_store · smb_budget · smb_dashboard · smb_profit · smb_receivables · template_library"]
     end
 
@@ -116,11 +117,16 @@ flowchart TD
 
 ## 5. 백업 · 복구 및 PC 환경 자가진단
 
-### 자동 백업 및 복구 절차
-1. **재고 엑셀 복구**: 하단 `자료 백업 → 백업 선택 · 다음 실행 시 복원`으로 복원할 스냅샷을 예약한 뒤 앱을 재실행하면 현재 파일과 건수를 비교 확인한 뒤 복원한다. 복원 직전 파일은 `before_restore_*.xlsx`로 별도 보존한다.
-2. **신인천 업무 파일 복구**: `Operations_Data.xlsx` 교체 전 `backups/Operations_Data/`에 최대 30세대 자동 보관하며, 공용재고 교체 실패 시 업무 파일을 자동 롤백한다.
-3. **임시저장 복구**: 비정상 종료 후 재실행 시 `daily-draft.json` 복구 여부를 묻는다. 복구 후 저장 전에는 기존 기록 중복 여부를 확인한다.
-4. **잔여 잠금 파일**: 다른 실행 창이 없음을 확인한 뒤에만 `.lock` 파일을 제거한다.
+### 자동 백업 · 미저장 보호 · 외부 변경 감지 · 복구 절차
+1. **원자적 저장과 교차 프로세스 잠금 (`workbook_save.py`, `workbook_lock.py`, `workbook_state.py`)**: `save_data_impl`은 `save_workbooks`에 위임해 공용재고 → 업무 파일 순으로 파일 잠금을 획득하고, 사전 백업(`inventory_backup.snapshot`)과 교체 직전 SHA-256 원본 검증을 수행한다. 충돌 사본만 생성된 경우는 성공으로 간주하지 않는다.
+2. **미저장 데이터 유실 방지 (`sinincheon_refresh.py`, `event_controller.py`)**: 창 닫기(`X`)와 원클릭 프로필 전환 시 미저장 표 수정(`has_edits` / `_data_dirty`)과 등록 대기 작업(`inspection_batch.plans`)을 확인한다. 저장 후 종료를 선택했을 때 저장이 실패하면 종료를 중단해 입력을 보존한다.
+3. **업무 파일 외부 변경 자동 감지 (`sinincheon_refresh.py`)**: 탭 전환(재고·입출고·일일입력·조회·월별·일보·기성·예산)과 창 포커스 복귀(`<FocusIn>`, 3초 쓰로틀링) 시 원본 해시 변화를 감지한다. 로컬 수정이 없으면 자동 재조회·화면 갱신을 수행하고, 미저장 수정이 있으면 자동 덮어쓰기를 멈추고 하단 상태 표시줄에 보호 알림을 띄운다.
+4. **변경 비교 · 수정본 보관 · 관리자 복구 센터 (`views/sinincheon_changes.py`, `views/recovery_center.py`, `services/recovery_history.py`)**: 저장 전 표 변경 내역(최대 100건)을 비교하고, 원본을 건드리지 않은 채 `backups/pending_edits/수정본_*.xlsx`(수식 문자열 리터럴 보존)로 사본을 보관한 뒤 최신본을 다시 불러올 수 있다. 장애·복구 이력(최대 100건)과 백업 무결성 검사는 관리자 복구 센터에서 확인한다.
+5. **재고·업무 파일 복구 및 임시저장**: 하단 `자료 백업 → 백업 선택 · 다음 실행 시 복원`으로 스냅샷을 예약하면 다음 실행 시 건수 확인 후 복원한다(직전 파일은 `before_restore_*.xlsx` 보존). 신인천 업무 파일은 `.sinincheon_pending.json` 저널로 중단된 저장을 재실행 시 자동 검사·복구하며, `daily-draft.json` 임시저장 복구와 `.lock` 잔여 잠금 점검을 함께 지원한다.
+
+### 대용량 데이터 성능 최적화 기준
+- **로딩 차량 동기화 (`data_loader.py`)**: 일일기록 → 입출고 차량 정보 동기화를 O(N×M) 중첩 루프에서 `(날짜, 현장, MaterialID)` 사전 기반 O(N+M) 매핑으로 전환했다(1,500×1,500행 기준 약 `3.3초 → 28ms`).
+- **조회·검색·달력·메모 (`daily_history_query.py`, `sinincheon_calendar.py`, `memo_details.py`, `daily_usage_view.py`)**: `datetime64` 날짜 fast-path, 작업자+근무조 벡터화 필터, 비어 있지 않은 `DailyMemo` 우선 집계, Treeview 렌더링 루프 외부 컬럼·단가·품목명 캐시 호이스팅을 적용해 10,000행 조회 약 `11ms`, 작업자+근무조 필터 약 `33ms`, 메모 인덱스 약 `9ms` 수준을 유지한다.
 
 ### PC 환경 · 경로 자가진단 (`env_diagnostics.py`)
 - **실행**: 앱 내 `프로필` 메뉴(`PC 환경 · 경로 자가진단…`) 또는 탐색기에서 `home/src/site_apps/central/PC환경_진단.bat` 더블클릭.
@@ -142,7 +148,8 @@ flowchart TD
 | **사업장 격리 · 컴파일** | `test_site_isolation.py` |
 | **멀티사업장 · 프로필 전환 · 자가진단** | `test_central_multi_site_profiles.py`, `test_multi_ndt_app_features.py` |
 | **중앙지사 1~4단계** | `test_central_billing_*.py`, `test_central_claim_balance.py`, `test_central_operation_lock.py`, `test_central_rt_quantities.py`, `test_central_report_checks.py`, `test_central_inspection_review.py`, `test_central_pnl_dashboard.py`, `test_central_work_overview.py`, `test_central_stock_review.py`, `test_central_table_search.py`, `test_central_inventory_backup.py`, `test_central_daily_recovery.py`, `test_central_form_recovery.py` |
-| **신인천 #1~4CC 1~6차 · 호기별 예산** | `test_sinincheon_save.py`, `test_sinincheon_record_guard.py`, `test_sinincheon_resources.py`, `test_sinincheon_daily_profit.py`, `test_sinincheon_reports.py`, `test_sinincheon_workflow.py` |
+| **표준 회귀 통합 실행기** | `home/tests/run_central_regression.py` (`py -3.13 -B home/tests/run_central_regression.py`, 129건) |
+| **신인천 #1~4CC 1~6차 · 호기별 예산 · 보호/성능** | `test_sinincheon_save.py`, `test_sinincheon_refresh.py`, `test_sinincheon_history.py`, `test_sinincheon_shortcuts.py`, `test_daily_history_query.py`, `test_central_daily_services.py`, `test_sinincheon_record_guard.py`, `test_sinincheon_resources.py`, `test_sinincheon_daily_profit.py`, `test_sinincheon_reports.py`, `test_sinincheon_workflow.py` |
 | **중소업체 1~13차** | `test_smb_budget.py`, `test_smb_dashboard.py`, `test_smb_daily_recovery.py`, `test_smb_profit.py`, `test_smb_receivables.py`, `test_smb_monthly_review.py` |
 
 자동화 테스트 통과는 산식·저장·격리 검증을 의미하며, 최종 제출 전 실제 GUI 실행과 엑셀/PDF 인쇄 미리보기 육안 확인을 병행한다.

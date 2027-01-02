@@ -1,12 +1,8 @@
 import logging
 import pandas as pd
-import json
 import os
-import time
-from datetime import datetime
-import traceback
-import tkinter as tk
-from tkinter import messagebox
+from .workbook_state import inventory_signature, resolve_workbooks, version
+from .recovery_history import record as record_recovery
 
 logger = logging.getLogger(__name__)
 
@@ -39,61 +35,10 @@ def normalize_inventory_headers(df):
     return df
 
 
-def _resolve_operations_workbook_path(self):
-    """Return (inv_path, ops_path, separate_ops) for the active profile."""
-    inv_path = os.path.abspath(self.db_path)
-    active_profile = getattr(self, 'site_profile', None)
-    if active_profile is None:
-        try:
-            from site_apps.central.src.site_profile import get_active_profile
-            active_profile = get_active_profile()
-        except Exception:
-            active_profile = None
-    if (
-        active_profile is not None
-        and not active_profile.is_central
-        and getattr(active_profile, 'inventory_mode', 'shared') == 'shared'
-    ):
-        from site_apps.central.src.site_profile import resolve_operations_db_path
-        ops_path = os.path.abspath(resolve_operations_db_path(active_profile, self.db_path))
-        return inv_path, ops_path, (ops_path != inv_path)
-    return inv_path, inv_path, False
-
-
-def _dataframe_signature(df):
-    """Return a stable digest for change detection on shared inventory sheets."""
-    import hashlib
-    if df is None:
-        return None
-    try:
-        csv_bytes = df.to_csv(index=False).encode('utf-8', errors='replace')
-    except Exception:
-        csv_bytes = repr(df.to_dict(orient='list')).encode('utf-8', errors='replace')
-    return hashlib.sha256(csv_bytes).hexdigest()
-
-
 def load_data_impl(self):
-    import re
-    import hashlib
     self._inventory_load_failed = False
-    inv_path, ops_path, separate_ops = _resolve_operations_workbook_path(self)
-    power = separate_ops and getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
-    self._operations_db_path = ops_path
-    self._separate_operations_db = separate_ops
-    # Keep the version read by this editor; never silently overwrite a newer file.
-    try:
-        with open(self.db_path, 'rb') as stream:
-            self._inventory_version = (inv_path, hashlib.sha256(stream.read()).hexdigest())
-    except FileNotFoundError:
-        self._inventory_version = (inv_path, None)
-    if separate_ops:
-        try:
-            with open(ops_path, 'rb') as stream:
-                self._operations_version = (ops_path, hashlib.sha256(stream.read()).hexdigest())
-        except FileNotFoundError:
-            self._operations_version = (ops_path, None)
-    else:
-        self._operations_version = self._inventory_version
+    power = False
+
     def normalize_cols(df):
         if df is not None:
             # 1. Standardize whitespace and handle numeric column names
@@ -119,6 +64,25 @@ def load_data_impl(self):
 
     try:
         logger.debug("Loading data from %s...", self.db_path)
+        inv_path, ops_path, separate_ops = resolve_workbooks(self)
+        power = separate_ops and getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
+        self._operations_db_path = ops_path
+        self._separate_operations_db = separate_ops
+        self._inventory_version = (inv_path, version(inv_path))
+        self._operations_version = (ops_path, version(ops_path)) if separate_ops else self._inventory_version
+        if power:
+            from .sinincheon_save import OperationsSave
+            try:
+                restored = OperationsSave(ops_path, None).recover(inv_path)
+            except Exception as exc:
+                raise RuntimeError(f'신인천 저장 복구 확인 실패. 추가 저장을 차단했습니다. '
+                                   f'{ops_path} 및 백업을 확인하세요. {exc}') from exc
+            if restored:
+                record_recovery(self, '미완료 저장 자동 복구 완료')
+                self._operations_version = (ops_path, version(ops_path))
+                self.show_error_dialog('신인천 중단된 저장 복구',
+                    '이전 저장이 중단되어 업무 파일을 저장 전 상태로 복구했습니다. '
+                    '마지막 입력 내용을 확인하세요. 중단 당시 파일은 backups/Operations_Data에 보관했습니다.')
         
         # Check if database exists in app_dir. If not, try to restore from bundle_dir
         if not os.path.exists(self.db_path):
@@ -129,8 +93,7 @@ def load_data_impl(self):
                 import shutil
                 try:
                     shutil.copy2(bundled_db, self.db_path)
-                    with open(self.db_path, 'rb') as stream:
-                        self._inventory_version = (os.path.abspath(self.db_path), hashlib.sha256(stream.read()).hexdigest())
+                    self._inventory_version = (inv_path, version(inv_path))
                     logger.debug("Restored DB from bundle.")
                     # Also try to copy config if it exists in bundle but not in app_dir
                     config_basename = os.path.basename(self.config_path)
@@ -139,7 +102,7 @@ def load_data_impl(self):
                         shutil.copy2(bundled_config, self.config_path)
                         logger.debug("Restored Config from bundle.")
                 except Exception as e:
-                    print(f"Failed to restore data from bundle: {e}")
+                    logger.warning('기본 자료 복원 실패 (%s)', type(e).__name__)
 
         if not os.path.exists(self.db_path):
             logger.debug("DB still not found. Initializing new DataFrames.")
@@ -224,7 +187,7 @@ def load_data_impl(self):
                     # 이미 명시적으로 지정된 Active 값(0 또는 1)은 임의로 덮어쓰지 않고 보존
                     if 'Active' in self.materials_df.columns:
                         self.materials_df['Active'] = pd.to_numeric(self.materials_df['Active'], errors='coerce').fillna(0).astype(int)
-                    print(f"DEBUG: Migrated {mask.sum()} NDT items by stripping prefixes.")
+                    logger.debug('NDT 품목명 정리 %d건', mask.sum())
             
             # 2. Transactions
             self.transactions_df = pd.read_excel(self.db_path, sheet_name='Transactions')
@@ -267,7 +230,7 @@ def load_data_impl(self):
                     out_mask = (self.transactions_df['Type'] == 'OUT') & (self.transactions_df['Quantity'] > 0)
                     if out_mask.any():
                         self.transactions_df.loc[out_mask, 'Quantity'] = -self.transactions_df.loc[out_mask, 'Quantity']
-                        print(f"DEBUG: Normalized {out_mask.sum()} OUT transactions to negative.")
+                        logger.debug('출고 수량 부호 정리 %d건', out_mask.sum())
             
             # 3. Monthly Usage (profile-isolated when separate_ops is True)
             ops_source = ops_path if separate_ops else self.db_path
@@ -292,7 +255,7 @@ def load_data_impl(self):
             except Exception as e:
                 if 'MonthlyUsage' in power_sheets:
                     raise
-                print(f"DEBUG: Failed to load MonthlyUsage: {e}")
+                logger.debug('월별 사용량 기본값 적용 (%s)', type(e).__name__)
                 self.monthly_usage_df = pd.DataFrame(columns=['MaterialID', 'Year', 'Month', 'Site', 'Usage', 'Note', 'EntryDate'])
             
             # 4. Daily Usage (profile-isolated when separate_ops is True)
@@ -416,7 +379,7 @@ def load_data_impl(self):
                                     self.daily_usage_df.loc[can_recover_mask, '출장비'].fillna(0)
                                 )
                                 self.daily_usage_df.loc[can_recover_mask, '검사비'] = recovered_fees
-                                print(f"DEBUG: Auto-recovered {can_recover_mask.sum()} historical inspection fees.")
+                                logger.debug('과거 검사비 복구 %d건', can_recover_mask.sum())
                     
                     # [NEW] Compatibility: If '수량' exists but '검사량' is empty/missing, map '수량' to '검사량'
                     if '수량' in self.daily_usage_df.columns:
@@ -446,39 +409,54 @@ def load_data_impl(self):
             except Exception as e:
                 if 'DailyUsage' in power_sheets:
                     raise
-                print(f"DEBUG: Failed to load DailyUsage: {e}")
+                logger.debug('일일기록 기본값 적용 (%s)', type(e).__name__)
                 self.daily_usage_df = pd.DataFrame(columns=['Date', 'Site', 'MaterialID', 'Usage', 'Note', 'EntryTime',
                                                     'RTK_센터미스', 'RTK_농도', 'RTK_마킹미스', 'RTK_필름마크',
                                                     'RTK_취급부주의', 'RTK_고객불만', 'RTK_기타', 'User', '장비명', '검사량',
                                                     '단가', '출장비', '일식', '검사비',
                                                     '차량번호', '주행거리', '차량점검', '차량비고', '검사구분', '조인트수', '불량수', '관경(Inch)'])
             
-            # 5. Migrate vehicle data from daily_usage_df to transactions_df
+            # 5. Migrate vehicle data from daily_usage_df to transactions_df (O(N+M) lookup)
             if hasattr(self, 'daily_usage_df') and hasattr(self, 'transactions_df'):
                 if not self.daily_usage_df.empty and not self.transactions_df.empty:
-                    # Group daily usage by date, site, material to match transactions
-                    for _, daily_row in self.daily_usage_df.iterrows():
-                        # Handle NaT values safely
-                        daily_date = pd.to_datetime(daily_row['Date'], errors='coerce')
-                        if pd.isna(daily_date):
-                            continue  # Skip rows with invalid dates
-                        daily_date = daily_date.normalize()
-                        daily_site = str(daily_row['Site']).strip()
-                        daily_mat = daily_row['MaterialID']
-                        
-                        # Find matching transactions
-                        mask = (
-                            (pd.to_datetime(self.transactions_df['Date'], errors='coerce').dt.normalize() == daily_date) &
-                            (self.transactions_df['Site'].str.strip() == daily_site) &
-                            (self.transactions_df['MaterialID'] == daily_mat)
-                        )
-                        
-                        # Update vehicle info for matching transactions - ensured string conversion to match Transactions_df dtype
-                        if mask.any():
-                            self.transactions_df.loc[mask, '차량번호'] = str(daily_row.get('차량번호', '')).strip()
-                            self.transactions_df.loc[mask, '주행거리'] = str(daily_row.get('주행거리', '')).strip()
-                            self.transactions_df.loc[mask, '차량점검'] = str(daily_row.get('차량점검', '')).strip()
-                            self.transactions_df.loc[mask, '차량비고'] = str(daily_row.get('차량비고', '')).strip()
+                    daily_dates = pd.to_datetime(self.daily_usage_df['Date'], errors='coerce').dt.normalize()
+                    daily_sites = self.daily_usage_df['Site'].astype(str).str.strip()
+                    daily_mats = self.daily_usage_df['MaterialID']
+                    veh_cols = ('차량번호', '주행거리', '차량점검', '차량비고')
+                    daily_veh_cols = [
+                        self.daily_usage_df[c].fillna('').astype(str).str.strip()
+                        if c in self.daily_usage_df.columns
+                        else [''] * len(self.daily_usage_df)
+                        for c in veh_cols
+                    ]
+                    veh_map = {}
+                    for d_dt, d_site, d_mat, v0, v1, v2, v3 in zip(
+                        daily_dates, daily_sites, daily_mats, *daily_veh_cols
+                    ):
+                        if pd.isna(d_dt) or pd.isna(d_mat):
+                            continue
+                        veh_map[(d_dt, d_site, d_mat)] = (v0, v1, v2, v3)
+
+                    if veh_map:
+                        trans_dates = pd.to_datetime(self.transactions_df['Date'], errors='coerce').dt.normalize()
+                        trans_sites = self.transactions_df['Site'].astype(str).str.strip()
+                        trans_mats = self.transactions_df['MaterialID']
+                        matched_pos = []
+                        matched_vals = ([], [], [], [])
+                        for pos, (t_dt, t_site, t_mat) in enumerate(zip(trans_dates, trans_sites, trans_mats)):
+                            if pd.isna(t_dt) or pd.isna(t_mat):
+                                continue
+                            found = veh_map.get((t_dt, t_site, t_mat))
+                            if found is not None:
+                                matched_pos.append(pos)
+                                for idx_v in range(4):
+                                    matched_vals[idx_v].append(found[idx_v])
+                        if matched_pos:
+                            for col_v, vals_v in zip(veh_cols, matched_vals):
+                                if col_v not in self.transactions_df.columns:
+                                    self.transactions_df[col_v] = ''
+                                col_idx = self.transactions_df.columns.get_loc(col_v)
+                                self.transactions_df.iloc[matched_pos, col_idx] = vals_v
 
 
             
@@ -536,7 +514,7 @@ def load_data_impl(self):
             except Exception as e:
                 if 'Budget' in power_sheets:
                     raise
-                print(f"DEBUG: Budget sheet not found or load failed: {e}")
+                logger.debug('실행예산 기본값 적용 (%s)', type(e).__name__)
                 self.budget_df = pd.DataFrame(columns=['Site', 'Period', 'Revenue', 'UnitPrice', 'LaborCost', 'MaterialCost', 'Expense', 'OutsourceCost', 'Profit', 'Note', 'LaborDetail', 'MaterialDetail', 'ExpenseDetail', 'Actual_Period', 'Actual_Revenue', 'Actual_UnitPrice', 'Actual_LaborCost', 'Actual_MaterialCost', 'Actual_Expense', 'Actual_OutsourceCost', 'Actual_Profit', 'Actual_Note', 'Actual_LaborDetail', 'Actual_MaterialDetail', 'Actual_ExpenseDetail'])
             
             # [NEW] 7. Settings (Excel-based Rate Management)
@@ -585,9 +563,9 @@ def load_data_impl(self):
                     self.budget_df[col] = pd.to_numeric(self.budget_df[col], errors='coerce').fillna(0).astype(float)
     except Exception as e:
         self._inventory_load_failed = True
-        import traceback
-        traceback.print_exc()
-        self.show_error_dialog("Error", f"데이터를 불러오는데 실패했습니다: {e}")
+        record_recovery(self, '자료 불러오기 실패', e, '자동 복구 또는 원본 확인')
+        logger.error('자료 불러오기 실패 (%s)', type(e).__name__)
+        self.show_error_dialog("자료 불러오기 실패", f"데이터를 불러오지 못했습니다.\n{e}")
         self.materials_df = pd.DataFrame(columns=[
             'MaterialID', '회사코드', '관리품번', '품목명', 'SN', '창고',
             '모델명', '규격', '품목군코드', '공급업체', '제조사', '제조국', 
@@ -621,6 +599,10 @@ def load_data_impl(self):
             if df is not None:
                 for col in cols:
                     if col in df.columns:
+                        if power and attr == 'transactions_df' and col == 'Quantity':
+                            # Preserve missing quantities for validation instead of inventing zero.
+                            df[col] = pd.to_numeric(df[col], errors='coerce').astype(float)
+                            continue
                         # Convert to numeric, turn errors to NaN, then NaN to 0.0, then force float
                         df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0.0).astype(float)
                 setattr(self, attr, df)
@@ -641,249 +623,44 @@ def load_data_impl(self):
                 setattr(self, df_attr, df)
         
     # Refresh all inquiry filters once data is loaded
+    if power and not self._inventory_load_failed:
+        from .sinincheon_validation import counts, inspect_rows, summary
+        try:
+            issues = inspect_rows(self.materials_df, self.transactions_df, self.daily_usage_df)
+            self._sinincheon_issues = counts(issues)
+        except Exception as exc:
+            self._inventory_load_failed = True
+            record_recovery(self, '자료 검사 실패', exc)
+            self.show_error_dialog('신인천 자료 검사 실패', f'저장을 중단했습니다. {exc}')
+        else:
+            if issues:
+                record_recovery(self, '기존 자료 오류 발견', stage=f'{sum(self._sinincheon_issues.values())}건')
+                self.show_error_dialog('신인천 기존 자료 확인',
+                    '기존 오류는 유지되며 새 오류가 추가되면 저장이 중단됩니다.\n' + summary(issues))
     try:
         self.refresh_inquiry_filters()
     except Exception as e:
-        print(f"DEBUG: Initial refresh_inquiry_filters failed: {e}")
+        logger.warning('조회 조건 갱신 실패 (%s)', type(e).__name__)
 
     # [PERF] Record latest file modification time to prevent redundant reloads on tab switch
     if hasattr(self, 'db_path') and os.path.exists(self.db_path):
         try:
             self._last_loaded_db_mtime = os.path.getmtime(self.db_path)
         except OSError as error:
-            import logging
-            logging.getLogger(__name__).warning('Failed to read inventory mtime after load (%s)', type(error).__name__)
-    self._shared_inv_snapshot = (
-        _dataframe_signature(getattr(self, 'materials_df', None)),
-        _dataframe_signature(getattr(self, 'transactions_df', None)),
-    )
+            logger.warning('재고 수정 시각 조회 실패 (%s)', type(error).__name__)
+    self._shared_inv_snapshot = inventory_signature(self)
+    if power and not self._inventory_load_failed:
+        from .sinincheon_refresh import remember
+        remember(self)
     self._monthly_view_dirty = True
 
 
 def save_data_impl(self, require_primary=True):
-    """Serialize a complete workbook beside the original before replacing it."""
-    import tempfile
-    import hashlib
-    import logging
-    from site_apps.central.src.services.inventory_backup import read_current, snapshot
-    logger = logging.getLogger(__name__)
-    stage = 'preflight'
-    def version(path):
-        try:
-            with open(path, 'rb') as stream:
-                return hashlib.sha256(stream.read()).hexdigest()
-        except FileNotFoundError:
-            return None
-
-    def resolve_ops_workbook():
-        inv_p = os.path.abspath(self.db_path)
-        active_profile = getattr(self, 'site_profile', None)
-        if active_profile is None:
-            try:
-                from site_apps.central.src.site_profile import get_active_profile
-                active_profile = get_active_profile()
-            except Exception:
-                active_profile = None
-        if (
-            active_profile is not None
-            and not active_profile.is_central
-            and getattr(active_profile, 'inventory_mode', 'shared') == 'shared'
-        ):
-            from site_apps.central.src.site_profile import resolve_operations_db_path
-            ops_p = os.path.abspath(resolve_operations_db_path(active_profile, self.db_path))
-            return inv_p, ops_p, (ops_p != inv_p)
-        return inv_p, inv_p, False
-
-    def df_signature(df):
-        if df is None:
-            return None
-        try:
-            csv_bytes = df.to_csv(index=False).encode('utf-8', errors='replace')
-        except Exception:
-            csv_bytes = repr(df.to_dict(orient='list')).encode('utf-8', errors='replace')
-        return hashlib.sha256(csv_bytes).hexdigest()
-
-    temp_path = None
-    power_save = None
-    try:
-        if getattr(self, '_inventory_load_failed', False):
-            raise RuntimeError('불러오기에 실패한 자료는 저장할 수 없습니다. 원본을 다시 불러와 주세요.')
-        target = os.path.abspath(self.db_path)
-        baseline = getattr(self, '_inventory_version', (target, version(target)))
-        inv_path, ops_path, separate_ops = resolve_ops_workbook()
-        self._operations_db_path = ops_path
-        self._separate_operations_db = separate_ops
-        if not separate_ops and baseline != (target, version(target)):
-            raise RuntimeError('파일이 다른 앱 또는 동기화에서 변경되었습니다. 입력을 보존한 뒤 최신 자료를 다시 불러와 주세요.')
-        frames = {}
-        for sheet, attr in (('Materials', 'materials_df'), ('Transactions', 'transactions_df'),
-                            ('MonthlyUsage', 'monthly_usage_df'), ('DailyUsage', 'daily_usage_df'),
-                            ('Budget', 'budget_df'), ('Settings', 'settings_df')):
-            if not hasattr(self, attr):
-                continue
-            frame = getattr(self, attr).copy(deep=True)
-            if 'MaterialID' in frame:
-                def normalize(value):
-                    if pd.isna(value) or not str(value).strip(): return value
-                    try:
-                        number = float(str(value).replace(',', ''))
-                        return int(number) if number.is_integer() else number
-                    except (ValueError, TypeError): return str(value).strip()
-                frame['MaterialID'] = frame['MaterialID'].map(normalize)
-            if 'Active' in frame:
-                frame['Active'] = pd.to_numeric(frame['Active'], errors='coerce').fillna(1).astype(int)
-            frames[sheet] = frame
-        target = os.path.abspath(self.db_path)
-        inv_path, ops_path, separate_ops = resolve_ops_workbook()
-        self._operations_db_path = ops_path
-        self._separate_operations_db = separate_ops
-
-        if separate_ops:
-            power = getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
-            if power and (not hasattr(self, '_operations_version') or
-                          not {'DailyUsage', 'MonthlyUsage', 'Budget', 'Settings'} <= frames.keys()):
-                raise RuntimeError('신인천 업무 자료를 모두 불러온 뒤 저장해 주세요.')
-            # 1) Save profile-scoped operational sheets atomically to Operations_Data.xlsx
-            ops_baseline = getattr(self, '_operations_version', (ops_path, version(ops_path)))
-            if ops_baseline != (ops_path, version(ops_path)):
-                raise RuntimeError('프로필 업무 파일이 다른 창에서 변경되었습니다. 최신 자료를 다시 불러와 주세요.')
-            os.makedirs(os.path.dirname(ops_path), exist_ok=True)
-            ops_frames = {
-                sheet: frames[sheet]
-                for sheet in ('MonthlyUsage', 'DailyUsage', 'Budget', 'Settings')
-                if sheet in frames
-            }
-            with tempfile.NamedTemporaryFile(prefix='.ops-save-', suffix='.xlsx',
-                                             dir=os.path.dirname(ops_path), delete=False) as ops_temp:
-                ops_temp_path = ops_temp.name
-            try:
-                stage = 'serialize-ops'
-                with pd.ExcelWriter(ops_temp_path, engine='openpyxl') as writer:
-                    for sheet, frame in ops_frames.items():
-                        frame.to_excel(writer, sheet_name=sheet, index=False)
-                stage = 'replace-ops'
-                ops_saved_version = version(ops_temp_path)
-                if power:
-                    from .sinincheon_save import OperationsSave
-                    power_save = OperationsSave(ops_path, ops_baseline[1])
-                    power_save.prepare(ops_temp_path, ops_saved_version)
-                else:
-                    os.replace(ops_temp_path, ops_path)
-                    self._operations_version = (ops_path, ops_saved_version)
-                ops_temp_path = None
-            finally:
-                if ops_temp_path and os.path.exists(ops_temp_path):
-                    try:
-                        os.remove(ops_temp_path)
-                    except OSError:
-                        pass
-
-            # 2) Only touch shared Material_Inventory.xlsx if Materials/Transactions actually changed,
-            #    and always preserve all non-inventory sheets (e.g. central DailyUsage/MonthlyUsage/Budget).
-            current_inv_snapshot = (
-                df_signature(getattr(self, 'materials_df', None)),
-                df_signature(getattr(self, 'transactions_df', None)),
-            )
-            if current_inv_snapshot == getattr(self, '_shared_inv_snapshot', None) and os.path.exists(target):
-                if power_save:
-                    power_save.commit(self)
-                self._monthly_view_dirty = True
-                return True
-
-            if baseline != (target, version(target)):
-                raise RuntimeError('공용 재고 파일이 다른 앱 또는 동기화에서 변경되었습니다. 최신 자료를 다시 불러와 주세요.')
-
-            preserved_sheets = {}
-            if os.path.exists(target):
-                with pd.ExcelFile(target, engine='openpyxl') as xls:
-                    for existing_sheet in xls.sheet_names:
-                        if existing_sheet not in ('Materials', 'Transactions'):
-                            preserved_sheets[existing_sheet] = pd.read_excel(xls, sheet_name=existing_sheet)
-            write_frames = {}
-            for sheet in ('Materials', 'Transactions'):
-                if sheet in frames:
-                    write_frames[sheet] = frames[sheet]
-            write_frames.update(preserved_sheets)
-        else:
-            write_frames = frames
-
-        with tempfile.NamedTemporaryFile(prefix='.material-save-', suffix='.xlsx',
-                                         dir=os.path.dirname(target), delete=False) as temp:
-            temp_path = temp.name
-        stage = 'serialize'
-        with pd.ExcelWriter(temp_path, engine='openpyxl') as writer:
-            for sheet, frame in write_frames.items():
-                frame.to_excel(writer, sheet_name=sheet, index=False)
-        stage = 'backup'
-        previous = read_current(target)
-        if previous is not None:
-            if hashlib.sha256(previous).hexdigest() != baseline[1]:
-                raise RuntimeError('저장 준비 중 원본이 변경되었습니다. 최신 자료를 다시 불러와 주세요.')
-            try:
-                snapshot(target, previous)
-            except OSError as exc:
-                raise RuntimeError(f'이전 자료를 백업하지 못했습니다. 백업 폴더 권한과 디스크 용량을 확인하세요.\n{exc}') from exc
-        with open(temp_path, 'rb') as stream:
-            saved_bytes = stream.read()
-        saved_version = hashlib.sha256(saved_bytes).hexdigest()
-        stage = 'replace-primary'
-        for attempt in range(3):
-            try:
-                if baseline != (target, version(target)):
-                    raise RuntimeError('저장 준비 중 원본이 변경되어 덮어쓰기를 중단했습니다. 최신 자료를 다시 불러와 주세요.')
-                if power_save:
-                    def replace_inventory():
-                        if baseline != (target, version(target)):
-                            raise RuntimeError('신인천 저장 중 공용 재고가 변경되었습니다.')
-                        os.replace(temp_path, target)
-                    power_save.commit(self, replace_inventory)
-                else:
-                    os.replace(temp_path, target)
-                temp_path = None
-                self._inventory_version = (target, saved_version)
-                self._shared_inv_snapshot = (
-                    df_signature(getattr(self, 'materials_df', None)),
-                    df_signature(getattr(self, 'transactions_df', None)),
-                )
-                try:
-                    self._last_loaded_db_mtime = os.path.getmtime(target)
-                except OSError as error:
-                    logger.warning('Inventory saved; mtime refresh failed (%s)', type(error).__name__)
-                self._monthly_view_dirty = True
-                self._inventory_backup_failed = False
-                try:
-                    snapshot(target, saved_bytes)
-                except Exception:
-                    self._inventory_backup_failed = True
-                    logger.warning('Inventory saved; latest snapshot failed', exc_info=True)
-                return True
-            except PermissionError:
-                if power_save:
-                    raise
-                if attempt < 2:
-                    time.sleep(0.5)
-                    continue
-                stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-                conflict = os.path.splitext(target)[0] + f'_Conflict_{stamp}.xlsx'
-                stage = 'preserve-conflict-copy'
-                os.replace(temp_path, conflict)
-                temp_path = None
-                logger.warning('Inventory primary replacement denied; conflict copy preserved')
-                self.show_error_dialog('데이터 저장 지연/충돌',
-                    f'원본 파일을 교체하지 못했습니다. 임시 백업: {conflict}\n'
-                    '원본 파일을 닫은 뒤 다시 저장해주세요.')
-                return False # A conflict copy is not a successful save of the primary workbook.
-    except Exception as error:
-        logger.error('Inventory save failed at %s (%s)', stage, type(error).__name__)
-        notice = '신인천 저장 미완료' if power_save else '원본 파일은 교체하지 않았습니다.'
-        self.show_error_dialog('데이터 저장 실패',
-            f'{notice}\n{error}\n파일 상태를 확인하고 다시 저장해주세요.')
-        return False
-    finally:
-        if power_save:
-            power_save.close()
-        if temp_path and os.path.exists(temp_path):
-            try:
-                os.remove(temp_path)
-            except OSError as error:
-                logger.warning('Inventory temporary file cleanup failed (%s)', type(error).__name__)
+    """Keep the existing call signature. A conflict copy never counts as success."""
+    from site_apps.central.src.services.workbook_save import save_workbooks
+    result = save_workbooks(self)
+    if result:
+        from site_apps.central.src.services.sinincheon_refresh import enabled, remember
+        if enabled(self):
+            remember(self)
+    return result

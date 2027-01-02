@@ -423,7 +423,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                 
         from site_apps.central.src.multi_app_launcher import format_window_title
         self.root.title(format_window_title(self.site_profile))
-        self.root.geometry("1600x900")
+        if self.site_profile.profile_id == 'sinincheon':
+            from site_apps.central.src.views.sinincheon_layout import fit_window
+            fit_window(self.root, 1600, 900)
+        else:
+            self.root.geometry("1600x900")
         try:
             self.root.state('zoomed') # Maximize on Windows
         except:
@@ -466,119 +470,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.root.bind_class("TCombobox", "<MouseWheel>", lambda e: "break")
         self.root.bind_class("TEntry", "<MouseWheel>", lambda e: "break")
         
-        self.style = ttk.Style()
-        try:
-            self.style.theme_use('clam') # Use 'clam' theme for better grid line visibility
-        except:
-            pass
-            
-        self.style.configure(".", font=('Malgun Gothic', 11))
-        self.style.configure("Treeview.Heading",
-                             font=('Malgun Gothic', 10, 'bold'),
-                             background='#eef2f6',
-                             foreground='#263238',
-                             relief='raised',
-                             padding=[6, 4])
-        self.style.map("Treeview.Heading",
-                       background=[('active', '#dbe3eb'), ('pressed', '#cfd8dc')])
-        self.style.configure("Treeview", font=('Malgun Gothic', 10), rowheight=32)
-        
-        # Detect system background color for tk widgets (Canvas, Text)
-        self.theme_bg = self.root.cget('bg')
-        if not self.theme_bg or self.theme_bg == 'SystemButtonFace':
-             # Fallback/Modern check for Windows
-             try:
-                 self.theme_bg = self.style.lookup('TFrame', 'background')
-             except:
-                 self.theme_bg = '#f0f0f0' # Standard Windows gray
-        
-        # --- 앱 탭별/위젯별 모던 파스텔 아기자기 공통 스타일 정의 ---
-        try:
-            # 1. 메인 및 서브 탭 디자인 (도톰하고 세련된 라운드 탭 스타일)
-            self.style.configure("TNotebook", background=self.theme_bg, tabmargins=[3, 3, 3, 0])
-            self.style.configure("TNotebook.Tab",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 padding=[12, 5],
-                                 background='#e2e5e8',
-                                 foreground='#555555',
-                                 borderwidth=1)
-            self.style.map("TNotebook.Tab",
-                           background=[("selected", "#ffffff"), ("active", "#f0f4f8")],
-                           foreground=[("selected", "#1565c0"), ("active", "#0d47a1")])
-
-            # 2. 그룹 상자 (LabelFrame) 제목 및 테두리 정돈
-            self.style.configure("TLabelframe", background=self.theme_bg, bordercolor='#cfd8dc')
-            self.style.configure("TLabelframe.Label",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 foreground='#37474f',
-                                 background=self.theme_bg)
-
-            # 3. 기본 버튼 공통 패딩
-            self.style.configure("TButton", font=('Malgun Gothic', 10), padding=[8, 3])
-
-            # 4. Primary 버튼 (산뜻한 소프트 스카이블루 - 작업 추가 등)
-            self.style.configure("Primary.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#e3f2fd',
-                                 foreground='#1565c0',
-                                 bordercolor='#90caf9',
-                                 padding=[12, 4])
-            self.style.map("Primary.TButton",
-                           background=[('active', '#bbdefb'), ('pressed', '#90caf9')],
-                           foreground=[('active', '#0d47a1')])
-
-            # 5. Action / Success 버튼 (산뜻한 에메랄드/그린 - 최종 저장용)
-            self.style.configure("Action.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#e8f5e9',
-                                 foreground='#2e7d32',
-                                 bordercolor='#a5d6a7',
-                                 padding=[14, 5])
-            self.style.map("Action.TButton",
-                           background=[('active', '#c8e6c9'), ('pressed', '#a5d6a7')],
-                           foreground=[('active', '#1b5e20')])
-
-            # 6. Warning 버튼 (따뜻한 피치/오렌지 - 자동산출, 비우기 등)
-            self.style.configure("Warning.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#fff3e0',
-                                 foreground='#e65100',
-                                 bordercolor='#ffcc80',
-                                 padding=[10, 4])
-            self.style.map("Warning.TButton",
-                           background=[('active', '#ffe0b2'), ('pressed', '#ffcc80')])
-
-            # 7. Info 버튼 (부드러운 라벤더/퍼플 - 수정, 조회 등)
-            self.style.configure("Info.TButton",
-                                 font=('Malgun Gothic', 10, 'bold'),
-                                 background='#ede7f6',
-                                 foreground='#4527a0',
-                                 bordercolor='#b39ddb',
-                                 padding=[10, 4])
-            self.style.map("Info.TButton",
-                           background=[('active', '#d1c4e9'), ('pressed', '#b39ddb')])
-
-            # 8. Danger 버튼 (부드러운 로즈/소프트레드 - 삭제용)
-            self.style.configure("Danger.TButton",
-                                 font=('Malgun Gothic', 10),
-                                 background='#ffebee',
-                                 foreground='#c62828',
-                                 bordercolor='#ef9a9a',
-                                 padding=[8, 3])
-            self.style.map("Danger.TButton",
-                           background=[('active', '#ffcdd2'), ('pressed', '#ef9a9a')])
-
-            # 9. Secondary 버튼 (단정한 슬레이트펄 - 보조 도구/안내용)
-            self.style.configure("Secondary.TButton",
-                                 font=('Malgun Gothic', 10),
-                                 background='#f5f7f8',
-                                 foreground='#37474f',
-                                 bordercolor='#cfd8dc',
-                                 padding=[8, 3])
-            self.style.map("Secondary.TButton",
-                           background=[('active', '#e4e7eb'), ('pressed', '#cfd8dc')])
-        except Exception:
-            pass
+        from site_apps.central.src.views.desktop_theme import configure_application
+        self.style, self.theme_bg = configure_application(self.root, self.site_profile.profile_id)
 
         # Detachable Windows State (pop-up support)
         self.detached_windows = {}
@@ -627,7 +520,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.db_path = resolve_inventory_path(self.site_profile, self.db_path)
 
         from site_apps.central.src.views.inventory_backup import startup_restore
-        startup_restore(self.root, self.db_path)
+        startup_restore(self.root, self.db_path, app=self)
 
         # db_path 확정
         
@@ -690,7 +583,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         self.load_data()
         if getattr(self, '_inventory_load_failed', False):
             from site_apps.central.src.views.inventory_backup import startup_restore
-            if startup_restore(self.root, self.db_path, load_failed=True):
+            if startup_restore(self.root, self.db_path, load_failed=True, app=self):
                 self.load_data()
         
         # Centralized list of Carestream films for suggestions
@@ -876,7 +769,8 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
                         canvas_h = self.entry_canvas.winfo_height()
                         canvas_w = self.entry_canvas.winfo_width()
                         bottom = max(bbox[3], canvas_h)
-                        right = max(bbox[2], canvas_w, 1100)
+                        minimum = 0 if getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon' else 1100
+                        right = max(bbox[2], canvas_w, minimum)
                         self.entry_canvas.configure(scrollregion=(0, 0, right, bottom))
                         
                 # Debounce the update to prevent recursive looping
@@ -1205,6 +1099,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         save = getattr(self, "_inventory_save_status", "이번 실행에서 저장 기록 없음")
         backup = '    |    최신 백업 실패 · 자료 백업에서 재시도' if getattr(self, '_inventory_backup_failed', False) else ''
         self._operating_data_status.set(f"마지막 동기화 성공  {sync}    |    재고 저장  {save}{backup}")
+        if hasattr(self, '_save_summary'):
+            from site_apps.central.src.views.sinincheon_shortcuts import update_status
+            update_status(self, sync, save)
         if hasattr(self, '_inventory_indicator'):
             if not problem and save.startswith('실패'):
                 problem = '재고 저장 실패'
@@ -1350,7 +1247,7 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         from site_apps.central.src.views.desktop_theme import add_navigation
         from site_apps.central.src.views.inventory_backup import add_backup_menu
         add_navigation(path_row, self)
-        add_backup_menu(path_row, self)
+        open_recovery = add_backup_menu(path_row, self)
         self._profile_status_badge = tk.Label(
             path_row,
             text=self.site_profile.status_badge(),
@@ -1363,7 +1260,13 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             bd=1,
         )
         self._profile_status_badge.pack(side='right', padx=(10, 0))
-        ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
+        if open_recovery is not None:
+            from site_apps.central.src.views.sinincheon_shortcuts import add_shortcuts
+            actions = ttk.Frame(status, padding=(0, 3, 0, 0))
+            actions.pack(fill='x')
+            add_shortcuts(self, banner_inner, actions, open_recovery)
+        else:
+            ttk.Label(status, textvariable=self._operating_data_status).pack(anchor='w', pady=(3, 0))
         self.refresh_operating_data_status()
 
         # Notebook for Tabs
@@ -1493,6 +1396,9 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
         
         # Save tab config on window close
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
+        if self.site_profile.profile_id == 'sinincheon':
+            from site_apps.central.src.services.sinincheon_refresh import install_focus_watch
+            install_focus_watch(self)
 
     def _load_tab_on_first_map(self, page, setup, *, show_loading=False):
         state = {"built": False, "binding": None}
@@ -1629,7 +1535,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
     def reload_and_update_stock_view(self, *args, **kwargs):
         """[UX IMPROVEMENT] 엑셀/클라우드 파일을 디스크에서 다시 읽어들인 후 재고 화면을 갱신합니다."""
         try:
-            self.load_data()
+            from site_apps.central.src.services.sinincheon_refresh import enabled, refresh_external
+            if enabled(self):
+                refresh_external(self)
+            else:
+                self.load_data()
             if hasattr(self, 'refresh_filters'):
                 self.refresh_filters()
         except Exception as e:
@@ -1649,7 +1559,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             
         popup = tk.Toplevel(self.root)
         popup.title("📦 현재 재고 모니터링 (팝업)")
-        popup.geometry("1400x800")
+        if self.site_profile.profile_id == 'sinincheon':
+            from site_apps.central.src.views.sinincheon_layout import fit_window
+            fit_window(popup, 1400, 800)
+        else:
+            popup.geometry("1400x800")
         
         self.detached_windows['stock'] = {'window': popup}
         
@@ -2496,7 +2410,11 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             
         popup = tk.Toplevel(self.root)
         popup.title("💰 기성 정산 (NDT) (팝업)")
-        popup.geometry("1600x900")
+        if self.site_profile.profile_id == 'sinincheon':
+            from site_apps.central.src.views.sinincheon_layout import fit_window
+            fit_window(popup, 1600, 900)
+        else:
+            popup.geometry("1600x900")
         
         self.detached_windows['ndt_billing'] = {'window': popup}
         
@@ -4394,12 +4312,16 @@ class MaterialManager(TabConfigMixin, InoutViewMixin, AppDialogsMixin):
             start_date = datetime.datetime(2024, 1, 1)
             self.ent_daily_start_date.set_date(start_date)
             self.ent_daily_end_date.set_date(datetime.datetime.now())
+            if getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon':
+                from site_apps.central.src.views.sinincheon_history import clear
+                clear(self)
+                return
             
             # 2. Reset Comboboxes
             filter_combos = [
                 self.cb_daily_filter_company, self.cb_daily_filter_site, 
                 self.cb_daily_filter_material, self.cb_daily_filter_equipment,
-                self.cb_daily_filter_worker, self.cb_daily_filter_vehicle,
+                self.cb_daily_filter_worker, getattr(self, 'cb_daily_filter_vehicle', None),
                 self.cb_daily_filter_shift, getattr(self, 'cb_daily_filter_method', None)
             ]
             for combo in filter_combos:

@@ -73,13 +73,15 @@ def snapshot(target, raw):
     return path
 
 
-def inspect_workbook(raw):
+def inspect_workbook(raw, *, operations=False):
     with ZipFile(BytesIO(raw)) as archive:
         if archive.testzip() is not None:
             raise ValueError('엑셀 파일의 일부가 손상되었습니다.')
     book = load_workbook(BytesIO(raw), read_only=True, data_only=True)
     try:
-        if not {'Materials', 'Transactions'} <= set(book.sheetnames):
+        if operations and 'DailyUsage' not in book.sheetnames:
+            raise ValueError('신인천 업무 백업에 DailyUsage 시트가 없습니다.')
+        if not operations and not {'Materials', 'Transactions'} <= set(book.sheetnames):
             raise ValueError('자재 또는 입출고 시트가 없습니다.')
         counts = {}
         for sheet in SHEETS:
@@ -87,6 +89,9 @@ def inspect_workbook(raw):
                 continue
             rows = book[sheet].iter_rows(values_only=True)
             header = next(rows, ())
+            if operations and sheet == 'DailyUsage':
+                if not set(header).intersection(('Date', '날짜')) or not set(header).intersection(('Site', '현장')):
+                    raise ValueError('일일기록에 날짜 또는 현장 열이 없습니다.')
             if sheet in ('Materials', 'Transactions') and 'MaterialID' not in header:
                 raise ValueError(f'{sheet} 시트에 MaterialID가 없습니다.')
             counts[sheet] = sum(1 for row in rows if any(v is not None for v in row))
@@ -95,16 +100,32 @@ def inspect_workbook(raw):
         book.close()
 
 
-def preview(target, path):
+def preview(target, path, *, operations=False):
     if path not in versions(target, include_rescue=True):
         raise ValueError('이 재고 파일의 백업 목록에서 선택해 주세요.')
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != _NAME.fullmatch(path.name.removeprefix('before_restore_'))[1]:
         raise ValueError('백업 파일이 변경되었거나 손상되었습니다.')
-    return raw, inspect_workbook(raw)
+    return raw, inspect_workbook(raw, operations=operations)
+
+
+def rescue_copy(target, original):
+    folder = directory(target)
+    folder.mkdir(parents=True, exist_ok=True)
+    rescue = folder / f'before_restore_{datetime.now():%Y%m%d_%H%M%S_%f}_{sha256(original).hexdigest()}.xlsx'
+    _publish(rescue, original)
+    if rescue.is_symlink() or rescue.read_bytes() != original:
+        raise ValueError('복원 직전 사본을 검증하지 못했습니다. 원본을 유지합니다.')
+    return rescue
 
 
 def restore(target, path, selected, original):
+    from .workbook_lock import workbook_writer
+    with workbook_writer(target):
+        return _restore_locked(target, path, selected, original)
+
+
+def _restore_locked(target, path, selected, original):
     target = Path(target)
     def verify():
         if read_current(target) != original:
@@ -117,8 +138,7 @@ def restore(target, path, selected, original):
         raise ValueError('선택한 백업과 미리보기가 다릅니다.')
     rescue = None
     if original is not None:
-        rescue = directory(target) / f'before_restore_{datetime.now():%Y%m%d_%H%M%S_%f}_{sha256(original).hexdigest()}.xlsx'
-        _publish(rescue, original)
+        rescue = rescue_copy(target, original)
     _publish(target, selected, verify)
     from site_apps.central.src.services.work_handoff import save_origin
     save_origin(target, sha256(selected).hexdigest())

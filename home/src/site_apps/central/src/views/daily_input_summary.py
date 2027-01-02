@@ -1,5 +1,5 @@
 """Read-only preview of the current editor; never saves or changes its values."""
-import math
+from ..services.daily_input import number
 import re
 import tkinter as tk
 from pathlib import Path
@@ -19,8 +19,7 @@ def _get(app, name):
 
 def _number(text):
     try:
-        value = float(str(text).replace(',', '').strip())
-        return value if math.isfinite(value) and value >= 0 else None
+        return number(text, '수량', required=True)
     except (ValueError, TypeError):
         return None
 

@@ -19,6 +19,7 @@ from site_apps.central.src.views.components import *
 
 def setup_daily_usage_query_tab_impl(self):
     """Setup the daily usage query tab"""
+    is_power = getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
     is_smb = getattr(getattr(self, 'site_profile', None), 'site_type', '') == 'smb_general'
     display_frame = ttk.Frame(self.tab_daily_usage_query)
     display_frame.pack(fill="both", expand=True, padx=5, pady=5)
@@ -28,6 +29,10 @@ def setup_daily_usage_query_tab_impl(self):
     self.kpi_frame.pack(fill='x', padx=5, pady=(0, 5))
     self.lbl_kpi_summary = ttk.Label(self.kpi_frame, text="데이터를 불러오는 중...", font=('Malgun Gothic', 10, 'bold'), foreground='#00529B')
     self.lbl_kpi_summary.pack(side='left', padx=10, pady=5)
+    if is_power:
+        from .sinincheon_calendar import open_calendar
+        ttk.Button(self.kpi_frame, text='월간 작업 현황', style='Primary.TButton',
+                   command=lambda: open_calendar(self)).pack(side='right', before=self.lbl_kpi_summary, padx=6)
 
     # Filter controls
     filter_frame = ttk.Frame(display_frame)
@@ -184,7 +189,8 @@ def setup_daily_usage_query_tab_impl(self):
     ]
     for widget in filter_widgets:
         widget.bind("<Return>", lambda e: self.update_daily_usage_view())
-        widget.bind("<<ComboboxSelected>>", lambda e: self.update_daily_usage_view())
+        if not (is_power and widget is self.cb_daily_filter_company):
+            widget.bind("<<ComboboxSelected>>", lambda e: self.update_daily_usage_view())
 
     for date_widget in [self.ent_daily_start_date, self.ent_daily_end_date]:
         date_widget.bind("<<DateEntrySelected>>", lambda e: self.update_daily_usage_view())
@@ -217,6 +223,18 @@ def setup_daily_usage_query_tab_impl(self):
 
     from site_apps.central.src.views.table_search import add_search
     self.daily_search = add_search(search_box, self.daily_usage_tree, self.update_daily_usage_view)
+    if is_power:
+        from .desktop_theme import format_power_toolbar
+        from .sinincheon_history import add_controls
+        format_power_toolbar(btn_row)
+        btn_export.configure(style='Secondary.TButton')
+        self.lbl_kpi_summary.configure(foreground='#18568B')
+        self.daily_usage_tree.configure(style='PowerTree.Treeview')
+        add_controls(self, filter_frame)
+        from .sinincheon_layout import wrap_controls
+        wrap_controls(date_row)
+        wrap_controls(filter_row, fields=True)
+        wrap_controls(btn_row)
 
     def update_bulk_date_count(_event):
         tree = self.daily_usage_tree
@@ -352,7 +370,9 @@ def setup_daily_usage_query_tab_impl(self):
             print(f"Error optimizing treeview scroll region: {e}")
 
     # Apply optimization after a short delay
-    self.root.after(500, optimize_treeview_scroll_region)
+    # Treeview owns its scroll range. Keep the scrollbar callback attached on resize.
+    if not is_power:
+        self.root.after(500, optimize_treeview_scroll_region)
 
 
 def _show_daily_usage_note_impl(self, event):

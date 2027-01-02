@@ -10,15 +10,7 @@ from tkinter import BooleanVar, Listbox, StringVar, Toplevel, ttk, messagebox
 import pandas as pd
 
 
-def number(value, label, required=False):
-    text = str(value).strip().replace(',', '')
-    try:
-        result = float(text or ('nan' if required else '0'))
-        if not math.isfinite(result) or result < 0:
-            raise ValueError
-        return result
-    except ValueError:
-        raise ValueError(f'{label}: 0 이상의 숫자를 입력하세요.')
+from .services.daily_input import number
 
 
 def json_copy(value):
@@ -712,6 +704,10 @@ class InspectionBatch(ttk.LabelFrame):
         horizontal = ttk.Scrollbar(self, orient='horizontal', command=self.tree.xview)
         self.sinincheon = sinincheon = getattr(getattr(app, 'site_profile', None), 'profile_id', None) == 'sinincheon'
         if sinincheon:
+            from .views.desktop_theme import format_power_toolbar
+            format_power_toolbar(bar)
+            self.summary.configure(foreground='#18568B')
+            self.tree.configure(style='PowerTree.Treeview')
             horizontal.pack(side='bottom', fill='x', before=area)
         else:
             horizontal.pack(fill='x')
@@ -1584,7 +1580,10 @@ class InspectionBatch(ttk.LabelFrame):
         self.app.btn_daily_save.config(text='③ 목록 전체 저장' if self.plans else '③ 현재 입력 저장', width=18)
         add_button = getattr(self.app, 'btn_daily_add', None)
         if add_button is not None:
-            add_button.config(text='수정 내용 반영' if self.editing is not None else '＋ 작업 목록에 추가')
+            label = '수정 내용 반영' if self.editing is not None else '＋ 작업 목록에 추가'
+            if getattr(getattr(self.app, 'site_profile', None), 'profile_id', '') == 'sinincheon':
+                label += '  F8'
+            add_button.config(text=label)
 
     def shared(self):
         app = self.app

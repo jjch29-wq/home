@@ -99,7 +99,9 @@ def setup_daily_usage_tab_impl(self):
     row1.pack(fill='x', pady=1)
     
     # Row 1: Primary Actions (고정 width 제거 및 파스텔톤 아기자기 스타일 적용)
-    ttk.Label(row1, text='① 검사 입력 → ② 작업 목록 확인 → ③ 저장', style="ToolbarGuide.TLabel").pack(side='left', padx=(2, 6))
+    is_sinincheon = getattr(self.site_profile, 'profile_id', '') == 'sinincheon'
+    ttk.Label(row1, text='① 검사 입력 → ② 작업 목록 확인 → ③ 저장',
+              style='PowerGuide.TLabel' if is_sinincheon else 'ToolbarGuide.TLabel').pack(side='left', padx=(2, 6))
     
     def clear_editor():
         self.clear_daily_usage_form_all()
@@ -151,6 +153,9 @@ def setup_daily_usage_tab_impl(self):
 
     btn_load_prev = ttk.Button(row1, text="⏮️ 전일 데이터 불러오기", command=self.load_previous_day_data, style="Info.TButton")
     btn_load_prev.pack(side='right', padx=5)
+    if is_sinincheon:
+        from .desktop_theme import format_power_toolbar
+        format_power_toolbar(row1)
     
     # [UI REVISION] Removed dynamic add buttons (Vehicle, Checklist, Memo) 
     # as they are now permanently embedded at the bottom of the entry tab.
@@ -187,6 +192,9 @@ def setup_daily_usage_tab_impl(self):
     self.daily_input_actions.pack(side='bottom', fill='x')
     
     self.entry_canvas = tk.Canvas(canvas_parent, highlightthickness=0, bg=self.theme_bg)
+    if is_sinincheon:
+        entry_hsb = ttk.Scrollbar(canvas_parent, orient='horizontal', command=self.entry_canvas.xview)
+        self.entry_canvas.configure(xscrollcommand=entry_hsb.set)
     entry_vsb = ttk.Scrollbar(canvas_parent, orient="vertical", command=self.entry_canvas.yview)
     entry_vsb.pack(side='right', fill='y')
     self.entry_canvas.configure(yscrollcommand=entry_vsb.set)
@@ -199,6 +207,14 @@ def setup_daily_usage_tab_impl(self):
     def _on_entry_config(e):
         # Update canvas window width
         target_w = e.width
+        if is_sinincheon:
+            minimum = self.entry_inner_frame.winfo_reqwidth()
+            target_w = max(e.width, minimum)
+            if minimum > e.width and not entry_hsb.winfo_manager():
+                entry_hsb.pack(side='bottom', fill='x', before=entry_vsb)
+            elif minimum <= e.width and entry_hsb.winfo_manager():
+                entry_hsb.pack_forget()
+                self.entry_canvas.xview_moveto(0)
         
         # Use winfo_reqheight() so the frame can naturally expand when new widgets (like NDT) appear.
         # If it's forced to a fixed height, bottom elements like the treeview will be hidden.
@@ -308,8 +324,15 @@ def setup_daily_usage_tab_impl(self):
     self.ent_daily_date.grid(row=0, column=7, padx=(2, 8), pady=1, sticky='w')
     from site_apps.central.src.views.calendar_work_summary import CalendarWorkSummary
     self.daily_calendar_summary = CalendarWorkSummary(self.ent_daily_date, self)
-    ttk.Label(common_frame, text='● 초록: 저장된 작업 있음', foreground='#2E7D32').grid(
-        row=0, column=8, padx=(0, 5), pady=1, sticky='w')
+    if is_sinincheon:
+        from .sinincheon_daily_input import add_date_buttons
+        from .sinincheon_layout import adapt_common_fields, adapt_split
+        add_date_buttons(self, common_frame)
+        adapt_common_fields(common_frame)
+        adapt_split(self.daily_work_split, canvas_parent, lower_panel)
+    else:
+        ttk.Label(common_frame, text='● 초록: 저장된 작업 있음', foreground='#2E7D32').grid(
+            row=0, column=8, padx=(0, 5), pady=1, sticky='w')
 
     ttk.Label(form_content, text="주 장비:").grid(row=1, column=2, padx=(5, 0), pady=1, sticky='e')
     equip_container = ttk.Frame(form_content)
@@ -984,82 +1007,18 @@ def setup_daily_usage_tab_impl(self):
             if not qty_str: return
             qty = float(qty_str)
             
-            factor = 1.0
-            if ndt_type == "RT":
-                if "1.3" in self.ndt_source_var.get(): factor *= 1.3
-                if "1.4" in self.ndt_thickness_var.get(): factor *= 1.4
-                elif "2.2" in self.ndt_thickness_var.get(): factor *= 2.2
-            elif ndt_type == "UT":
-                pipe_val = self.ndt_pipe_var.get()
-                if "1.2" in pipe_val: factor *= 1.2
-                elif "1.4" in pipe_val: factor *= 1.4
-                elif "1.7" in pipe_val: factor *= 1.7
-                elif "2.0" in pipe_val: factor *= 2.0
-                if "1.2" in self.ndt_thickness_var.get(): factor *= 1.2
-            elif ndt_type == "PT":
-                if "1.2" in self.ndt_pipe_var.get(): factor *= 1.2
-                elif "1.4" in self.ndt_pipe_var.get(): factor *= 1.4
-            
-            adj_qty = qty * factor
-            mat_type = self.cb_daily_material.get().strip().lower()
-            billing_key = ndt_type
-            if ndt_type == "RT":
-                # 중앙지사 계약은 RT 필름 규격별로 단가가 구분된다.
-                billing_key = 'RT_3 1/3 x 6"' if "6" in mat_type and "12" not in mat_type else 'RT_3 1/3 x 12"'
-            elif ndt_type == "PT":
-                billing_key = "PT_PT"
-            elif ndt_type == "MT":
-                billing_key = "MT_MT"
-            elif ndt_type == "PAUT":
-                paut_cond = self.ndt_pipe_var.get().split('(')[0].strip()
-                billing_key = f"PAUT_{paut_cond}"
-
-            # 신규 중앙지사 계약 키를 우선 사용하고, UT 등 기존 항목은
-            # 과거 설정 키도 계속 읽을 수 있도록 검사방법명으로 보완한다.
-            mat_unit_cost = MATERIAL_COST.get(billing_key, MATERIAL_COST.get(ndt_type, 0))
-            
-            total_mat = int(qty * mat_unit_cost)
-            
-            loc_type_val = self.ndt_loc_type_var.get().strip()
-            # 화면 명칭은 계약 명칭인 '열수송관'으로 표시하되,
-            # 기존 단가 설정 파일의 '열배관' 키와 호환한다.
-            contract_loc = {"열수송관": "열배관", "핫태핑": "열배관", "PAD": "열배관"}.get(loc_type_val, loc_type_val)
-            
-            if contract_loc in LABOR_COST:
-                labor_rates = LABOR_COST[contract_loc].get(work_time, {})
-                lab_unit = labor_rates.get(billing_key, labor_rates.get(ndt_type, 0))
-            else:
-                # 과거 설정 파일의 작업형태 최상위 구조도 호환한다.
-                labor_rates = LABOR_COST.get(work_time, {})
-                lab_unit = labor_rates.get(billing_key, labor_rates.get(ndt_type, 0))
-                
-            import math
-            try:
-                overhead_rate = float(self.ndt_overhead_var.get()) / 100
-                if math.isnan(overhead_rate): overhead_rate = 0.0
-            except:
-                overhead_rate = 0.0
-            try:
-                tech_rate = float(self.ndt_tech_var.get()) / 100
-                if math.isnan(tech_rate): tech_rate = 0.0
-            except:
-                tech_rate = 0.0
-                
-            # [FIX] Calculate fixed base unit price first to prevent 1-won fluctuations
-            base_mat = mat_unit_cost
-            base_lab = int(factor * lab_unit)
-            base_overhead = int(base_lab * overhead_rate)
-            base_tech = int((base_lab + base_overhead) * tech_rate)
-            
-            unit_price = base_mat + base_lab + base_overhead + base_tech
-            subtotal = int(qty * unit_price)
-            
-            # Store proportional totals for internal logs
-            total_mat = int(qty * base_mat)
-            total_lab = int(qty * base_lab)
-            overhead = int(qty * base_overhead)
-            tech = int(qty * base_tech)
-            
+            from site_apps.central.src.services.daily_inspection_fee import calculate_fee
+            fee = calculate_fee(
+                method=ndt_type, quantity=qty, work_time=work_time,
+                source=self.ndt_source_var.get() if ndt_type == 'RT' else '',
+                thickness=self.ndt_thickness_var.get() if ndt_type in ('RT', 'UT') else '',
+                pipe=self.ndt_pipe_var.get() if ndt_type in ('UT', 'PT', 'PAUT') else '',
+                material=self.cb_daily_material.get().strip(),
+                location=self.ndt_loc_type_var.get().strip(),
+                overhead_percent=self.ndt_overhead_var.get(), technical_percent=self.ndt_tech_var.get(),
+                material_cost=MATERIAL_COST, labor_cost=LABOR_COST,
+            )
+            unit_price, subtotal = fee.unit_price, fee.subtotal
             self.ent_daily_unit_price.delete(0, tk.END)
             self.ent_daily_unit_price.insert(0, f"{unit_price:,.0f}")
             
@@ -1072,15 +1031,19 @@ def setup_daily_usage_tab_impl(self):
                     foreground="#1d4ed8"
                 )
             
-            self._last_ndt_factor = factor
-            self._last_ndt_adj_qty = adj_qty
-            self._last_ndt_mat_cost = total_mat
-            self._last_ndt_lab_cost = total_lab
-            self._last_ndt_overhead = overhead
-            self._last_ndt_tech = tech
-            
-        except Exception as e:
-            import traceback; traceback.print_exc()
+            self._last_ndt_factor = fee.factor
+            self._last_ndt_adj_qty = fee.adjusted_quantity
+            self._last_ndt_mat_cost = fee.material
+            self._last_ndt_lab_cost = fee.labor
+            self._last_ndt_overhead = fee.overhead
+            self._last_ndt_tech = fee.technical
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).exception('일일기록 검사비 계산 실패')
+            if hasattr(self, 'lbl_ndt_calc_result'):
+                self.lbl_ndt_calc_result.config(
+                    text=f'검사비 계산 실패 · 검사량과 계약단가를 확인하세요 ({type(exc).__name__})',
+                    foreground='#972433')
 
     def calculate_daily_ndt_fee():
         if not is_smb or show_cost_calculation.get():
@@ -1682,6 +1645,9 @@ def setup_daily_usage_tab_impl(self):
     if power_inspections_enabled:
         ttk.Button(input_actions, text='검사일보에서 가져오기',
                    command=self.inspection_batch.import_power_inspections).pack(side='left', padx=3)
+    if is_sinincheon:
+        from .sinincheon_daily_input import install
+        install(self)
 
     # 1. Left: Recent Entries Mini-table
     self.recent_frame = ttk.LabelFrame(self.bottom_dashboard, text="최근 기록 (최신 날짜순 · 최대 30건)")
@@ -1884,7 +1850,14 @@ def update_daily_usage_view_impl(self):
     marker_pattern = MARKER_PATTERN
     
     # [PERF OPTIMIZATION] Reload latest data from Excel only if file on disk was modified externally (mtime changed)
-    if hasattr(self, 'load_data') and hasattr(self, 'db_path') and os.path.exists(self.db_path):
+    from ..services.sinincheon_refresh import enabled, refresh_external
+    if enabled(self):
+        if refresh_external(self) and hasattr(self, 'refresh_inquiry_filters'):
+            try:
+                self.refresh_inquiry_filters()
+            except Exception:
+                pass
+    elif hasattr(self, 'load_data') and hasattr(self, 'db_path') and os.path.exists(self.db_path):
         try:
             current_mtime = os.path.getmtime(self.db_path)
             last_mtime = getattr(self, '_last_loaded_db_mtime', 0)
@@ -1913,203 +1886,33 @@ def update_daily_usage_view_impl(self):
     # Clear current view
     self.daily_usage_tree.delete(*self.daily_usage_tree.get_children())
     
-    # Get filter values
-    start_date_str = self.ent_daily_start_date.get().strip()
-    end_date_str = self.ent_daily_end_date.get().strip()
-    filter_site = self.cb_daily_filter_site.get().strip() if hasattr(self, 'cb_daily_filter_site') else '전체'
-    filter_company = self.cb_daily_filter_company.get().strip() if hasattr(self, 'cb_daily_filter_company') else '전체'
-    filter_material = self.cb_daily_filter_material.get().strip() if hasattr(self, 'cb_daily_filter_material') else '전체'
-    filter_equipment = self.cb_daily_filter_equipment.get().strip() if hasattr(self, 'cb_daily_filter_equipment') else '전체'
-    filter_worker = self.cb_daily_filter_worker.get().strip() if hasattr(self, 'cb_daily_filter_worker') else '전체'
-    filter_vehicle = self.cb_daily_filter_vehicle.get().strip() if hasattr(self, 'cb_daily_filter_vehicle') else '전체'
-    filter_shift = self.cb_daily_filter_shift.get().strip() if hasattr(self, 'cb_daily_filter_shift') else '전체'
-    filter_method = self.cb_daily_filter_method.get().strip() if hasattr(self, 'cb_daily_filter_method') else '전체'
-    
-    # Ensure default values if empty
-    if not filter_site: filter_site = '전체'
-    if not filter_material: filter_material = '전체'
-    if not filter_equipment: filter_equipment = '전체'
-    if not filter_worker: filter_worker = '전체'
-    if not filter_shift: filter_shift = '전체'
-    if not filter_method: filter_method = '전체'
-    
-    # (Dropdown population moved to refresh_inquiry_filters for stability)
-    
-    # [V20_FORCE_FIRST_LOAD] Ensure 2025 records are seen by resetting start date on first load
-    if not hasattr(self, '_daily_usage_first_load_done'):
+    from ..services.daily_history_query import HistoryQuery, date_bounds, filter_history
+
+    def selected(name):
+        widget = getattr(self, 'cb_daily_filter_' + name, None)
+        return (widget.get().strip() or '전체') if widget is not None else '전체'
+
+    power_history = getattr(getattr(self, 'site_profile', None), 'profile_id', '') == 'sinincheon'
+    if not power_history and not hasattr(self, '_daily_usage_first_load_done'):
         self._daily_usage_first_load_done = True
-        if hasattr(self, 'ent_daily_start_date'):
-            # Force to 2024 to catch 2025-04 records
-            self.ent_daily_start_date.set_date(datetime.datetime(2024, 1, 1))
-            start_date_str = "2024-01-01"
-            
-    # Parse dates
-    try:
-        start_date = datetime.datetime.strptime(start_date_str, '%Y-%m-%d') if start_date_str else None
-        end_date = datetime.datetime.strptime(end_date_str, '%Y-%m-%d') if end_date_str else None
-        if end_date:
-            # Include the entire end date
-            end_date = end_date + datetime.timedelta(days=1) - datetime.timedelta(seconds=1)
-    except ValueError:
-        # Silently handle or log if needed, avoid blocking the entire view
-        start_date = datetime.datetime(2024, 1, 1)
-        end_date = datetime.datetime.now()
-    
-    # Filter data
-    filtered_df = self.daily_usage_df.copy()
-    # [CRITICAL] Normalize columns to ensure detection (site_pairs) matches data lookups
-    filtered_df.columns = [str(c).strip().replace(' ', '') for c in filtered_df.columns]
-    
-    print(f"DEBUG: [Daily Usage] Total records in DB: {len(filtered_df)}")
-    
-    # [V17_CRASH_PROOF_DATE] Maximum resilience to prevent Exit Code 1
-    def robust_date_parse(val):
-        if val is None or pd.isna(val) or str(val).strip() == '': return pd.NaT
-        try:
-            # 1. Handle already parsed dates
-            if isinstance(val, (pd.Timestamp, datetime.datetime)):
-                return val.replace(tzinfo=None)
-            if isinstance(val, datetime.date):
-                return pd.Timestamp(val)
-                
-            # 2. Handle Numeric/Excel Serial
-            if isinstance(val, (int, float)):
-                if 30000 < val < 60000:
-                    return pd.to_datetime(val, unit='D', origin='1899-12-30').round('min').replace(tzinfo=None)
-            
-            # 3. Handle Strings
-            s_val = str(val).strip()
-            if s_val.replace('.','').isdigit():
-                num = float(s_val)
-                if 30000 < num < 60000:
-                    return pd.to_datetime(num, unit='D', origin='1899-12-30').round('min').replace(tzinfo=None)
-            
-            # Standard pandas parse with dot-to-hyphen cleanup
-            clean_val = s_val.replace('.', '-').replace(' ', '')
-            d = pd.to_datetime(clean_val, errors='coerce')
-            if pd.notna(d): return d.replace(tzinfo=None)
-            
-            # Final raw parse attempt
-            d = pd.to_datetime(s_val, errors='coerce')
-            if pd.notna(d): return d.replace(tzinfo=None)
-        except:
-            pass
-        return pd.NaT
+        self.ent_daily_start_date.set_date(datetime.datetime(2024, 1, 1))
 
-    # Apply robust parsing
-    filtered_df['Date'] = filtered_df['Date'].apply(robust_date_parse)
-    
-    # [V14_REVERTED_STILL] Sort by Date (Descending)
-    sort_date_col = 'Date'
-    if 'EntryTime' in filtered_df.columns:
-        filtered_df['EntryTime'] = filtered_df['EntryTime'].apply(robust_date_parse)
-        # Use EntryTime as tie-breaker (Newest to Oldest)
-        filtered_df = filtered_df.sort_values(by=['Date', 'EntryTime'], ascending=[False, False], na_position='last')
-    else:
-        filtered_df = filtered_df.sort_values(by=['Date'], ascending=[False], na_position='last')
-        
-    # [V16_INDEX_PRESERVE] Removed reset_index to keep original mapping to self.daily_usage_df
-    # filtered_df = filtered_df.reset_index(drop=True)
-    
-    if start_date is not None:
-        filtered_df = filtered_df[filtered_df['Date'] >= start_date]
-    
-    if end_date is not None:
-        filtered_df = filtered_df[filtered_df['Date'] <= end_date]
-    
-    if filter_site != '전체' and 'Site' in filtered_df.columns:
-        # [V18_LOOSE_FILTER] Use partial match for site to avoid missing records with minor spacing/naming differences
-        filtered_df = filtered_df[filtered_df['Site'].astype(str).str.contains(filter_site, case=False, na=False, regex=False)]
-    
-    if filter_company != '전체' and '업체명' in filtered_df.columns:
-        filtered_df = filtered_df[filtered_df['업체명'].astype(str).str.contains(filter_company, case=False, na=False, regex=False)]
-        
-    if filter_material != '전체' and 'MaterialID' in filtered_df.columns and not filtered_df.empty:
-        names = filtered_df['MaterialID'].map(self.get_material_display_name).fillna('').astype(str)
-        # Selecting a full catalog name must not include similarly named variants.
-        if hasattr(self, 'cb_daily_filter_material') and self.cb_daily_filter_material.current() >= 0:
-            filtered_df = filtered_df[names == filter_material]
-        else:
-            filtered_df = filtered_df[names.str.contains(filter_material, case=False, regex=False)]
-
-    if filter_equipment != '전체' and not filtered_df.empty:
-        # Search both main and auxiliary equipment independently of worker filter.
-        equipment_text = (
-            filtered_df['장비명'].fillna('').astype(str)
-            if '장비명' in filtered_df.columns
-            else pd.Series('', index=filtered_df.index)
-        )
-        if '보조장비' in filtered_df.columns:
-            equipment_text = equipment_text + '; ' + filtered_df['보조장비'].fillna('').astype(str)
-        filtered_df = filtered_df[equipment_text.str.contains(filter_equipment, na=False, case=False, regex=False)]
-    
-    if filter_vehicle != '전체' and '차량번호' in filtered_df.columns:
-        # Support partial match for vehicle number
-        filtered_df = filtered_df[filtered_df['차량번호'].astype(str).str.contains(filter_vehicle, na=False, case=False, regex=False)]
-    
-    if filter_method != '전체':
-        for col_cand in ['검사방법', 'InspectionMethod', 'Method']:
-            if col_cand in filtered_df.columns:
-                filtered_df = filtered_df[filtered_df[col_cand].astype(str).str.strip().str.upper() == filter_method.upper()]
-                break
-
-    if hasattr(self, 'daily_search') and not filtered_df.empty:
-        from site_apps.central.src.views.table_search import search_rows
-        filtered_df = search_rows(filtered_df, self.daily_search.get(), (
-            'Date', 'Site', '업체명', '장비명', '보조장비', '차량번호', '검사방법', '검사품명', '검사구분',
-            'Note', 'DailyMemo', '차량비고', 'InspectionMethod', 'Method', 'User',
-            *(f'User{n}' for n in range(2, 11))
-        ), self.get_material_display_name)
-
-    # Filter by worker or shift (Smarter & Marker-Insensitive)
-    if not filtered_df.empty and (filter_worker != '전체' or filter_shift != '전체'):
-        worker_cols = ['User', 'User2', 'User3', 'User4', 'User5', 'User6', 'User7', 'User8', 'User9', 'User10']
-        time_cols = ['WorkTime', 'WorkTime2', 'WorkTime3', 'WorkTime4', 'WorkTime5', 'WorkTime6', 'WorkTime7', 'WorkTime8', 'WorkTime9', 'WorkTime10']
-        
-        # Normalize filter text: remove spaces and lowercase for maximum flexibility
-        fw_clean = filter_worker.replace(' ', '').lower()
-        if fw_clean == '': fw_clean = '전체' # Handle empty input as showing all
-
-        def row_matches(row):
-            if fw_clean == '전체' and filter_shift == '전체':
-                return True
-            
-            # Pre-clean filter text for comparison
-            f_worker = fw_clean
-            f_shift = f"({filter_shift})" if filter_shift != '전체' else None
-            
-            for i in range(len(worker_cols)):
-                # Securely get worker and time data
-                w_col = worker_cols[i]
-                t_col = time_cols[i]
-                
-                if w_col not in row: continue
-                w_val_raw = str(row[w_col]).strip()
-                
-                if not w_val_raw or w_val_raw.lower() in ['nan', '0.0', 'none', '']:
-                    continue
-                    
-                t_val = str(row.get(t_col, '')).strip()
-                
-                # Worker match (Substring match on cleaned names)
-                w_match = True
-                if f_worker != '전체':
-                    w_val_clean = w_val_raw.replace(' ', '').lower()
-                    # Also handle records where marker is still in User column
-                    w_val_clean = marker_pattern.sub('', w_val_clean).strip()
-                    w_match = f_worker in w_val_clean
-                
-                # Shift match (Look for marker in WorkTime column)
-                s_match = True
-                if f_shift:
-                    s_match = f_shift in t_val
-                
-                if w_match and s_match:
-                    return True
-            return False
-
-        # Apply robust filtering
-        filtered_df = filtered_df[filtered_df.apply(row_matches, axis=1)]
+    start_date, end_date = date_bounds(self.ent_daily_start_date.get().strip(),
+                                       self.ent_daily_end_date.get().strip())
+    material = selected('material')
+    query = HistoryQuery(
+        site=selected('site'), company=selected('company'), material=material,
+        equipment=selected('equipment'), worker=selected('worker'), vehicle=selected('vehicle'),
+        shift=selected('shift'), method=selected('method'), power_history=power_history,
+        exact_material=material != '전체' and self.cb_daily_filter_material.current() >= 0,
+        search=self.daily_search.get() if hasattr(self, 'daily_search') else '',
+    )
+    filter_worker = query.worker
+    filtered_df = filter_history(self.daily_usage_df, query, start_date, end_date,
+                                 self.get_material_display_name)
+    if power_history and hasattr(self, 'daily_condition_status'):
+        from .sinincheon_history import show_result
+        show_result(self, len(filtered_df), invalid=bool(start_date and end_date and start_date > end_date))
     
     # [V10] Sorting is now handled at the beginning of the function for better reliability
     
@@ -2165,7 +1968,8 @@ def update_daily_usage_view_impl(self):
     has_unit = False         # [NEW]
     
     
-    from site_apps.central.src.views.memo_details import daily_memo_lookup, record_notes
+    from site_apps.central.src.views.memo_details import daily_memo_lookup
+    from site_apps.central.src.services.ot_calculator import ot_breakdown, sinincheon_basic_hours
     memo_lookup = daily_memo_lookup(self.daily_usage_df)
     current_date = None
     
@@ -2174,20 +1978,66 @@ def update_daily_usage_view_impl(self):
     seen_contents = set()
     seen_labor_signatures = set()
     seen_vehicle_days = set()
+
+    # Precompute invariant column metadata & lookup caches outside the row loop
+    clean_s = self.clean_nan
+    _re = re
+    tree_cols = tuple(self.daily_usage_tree['columns'])
+    tree_col_count = len(tree_cols)
+    memo_col_indices = [i for i, c in enumerate(tree_cols) if c == '메모']
+    passthrough_cols = [
+        (i, c) for i, c in enumerate(tree_cols)
+        if c in ('보조장비', '원본매수', '재검사매수', '참여인원', '참여시간', '참여OT')
+    ]
+    extra_cols = [
+        (i, c) for i, c in enumerate(tree_cols)
+        if c in ('작업형태', '조건1', '조건2', '보정계수', '제경비', '기술료', '환산물량',
+                 '재료비', '인건비', '검사구분', '조인트수', '불량수', '관경(Inch)',
+                 '핫태핑차수', '핫태핑개소', '핫태핑관경')
+    ]
+    float_trim_cols = {'보정계수', '환산물량'}
+    comma_int_cols = {'재료비', '인건비', '제경비', '기술료'}
+    all_keys = set(filtered_df.columns)
+    site_pairs = []
+    for j in range(1, 11):
+        u_name = 'User' if j == 1 else f'User{j}'
+        w_name = 'WorkTime' if j == 1 else f'WorkTime{j}'
+        o_name = 'OT' if j == 1 else f'OT{j}'
+        if u_name in all_keys:
+            site_pairs.append((u_name, w_name if w_name in all_keys else None, o_name if o_name in all_keys else None))
+    mat_name_cache = {}
+    def _get_mat_name(mid):
+        key = None if pd.isna(mid) else mid
+        cached = mat_name_cache.get(key)
+        if cached is None:
+            cached = self.get_material_display_name(mid)
+            mat_name_cache[key] = cached
+        return cached
+    def to_f_local(v):
+        try:
+            if pd.isna(v) or str(v).lower() == 'nan': return 0.0
+            return float(str(v).replace(',', ''))
+        except: return 0.0
+    def robust_to_f(v):
+        if pd.isna(v) or str(v).lower() in ('nan', 'none', ''): return 0.0
+        try:
+            cl = _re.sub(r'[^0-9\.\-]', '', str(v))
+            return float(cl) if cl else 0.0
+        except: return 0.0
+    def has_content(v):
+        if pd.isna(v) or str(v).lower() in ('nan', 'none', '') or str(v).strip() in ('', '-', '0', '0.0', '0시간'): return False
+        return True
     
-    for idx, row in filtered_df.iterrows():
-        entry = row.to_dict()
+    for idx, entry in zip(filtered_df.index, filtered_df.to_dict('records')):
         
         # Metadata formatting
         usage_date = self._safe_format_datetime(entry.get('Date', ''), '%Y-%m-%d')
         if not usage_date: usage_date = "Unknown"
         
         mat_id = entry.get('MaterialID', '')
-        mat_name = self.get_material_display_name(mat_id)
+        mat_name = _get_mat_name(mat_id)
         
         # Re-calculate workers/worktime early for deduping
-        import re as _re
-        def clean_s(v): return self.clean_nan(v)
         has_job_labor = bool(clean_s(entry.get('작업별인원', '')))
         raw_workers = []
         worker_time_pairs = []
@@ -2265,12 +2115,6 @@ def update_daily_usage_view_impl(self):
             display_worktime = c_worktime
 
         # Numeric calculations
-        def to_f_local(v):
-            try:
-                if pd.isna(v) or str(v).lower() == 'nan': return 0.0
-                return float(str(v).replace(',', ''))
-            except: return 0.0
-
         q_val = to_f_local(entry.get('검사량', entry.get('수량', 0.0)))
         p_val = to_f_local(entry.get('단가', 0.0))
         t_val_cost = to_f_local(entry.get('출장비', 0.0))
@@ -2309,17 +2153,6 @@ def update_daily_usage_view_impl(self):
         regular_parts, overtime_parts = [], []
         row_ots = []
         
-        # Exact column name matching for each worker slot
-        site_pairs = []
-        all_keys = set(entry.keys())
-        for j in range(1, 11):
-            # j=1: 'User', j=2: 'User2', etc.
-            uk = ('User' if j == 1 else f'User{j}') if ('User' if j == 1 else f'User{j}') in all_keys else None
-            wk = ('WorkTime' if j == 1 else f'WorkTime{j}') if ('WorkTime' if j == 1 else f'WorkTime{j}') in all_keys else None
-            ok = ('OT' if j == 1 else f'OT{j}') if ('OT' if j == 1 else f'OT{j}') in all_keys else None
-            if uk:
-                site_pairs.append((uk, wk, ok))
-        
         for i in range(1, 11):
             if i <= len(site_pairs):
                 uk, wk, ok = site_pairs[i-1]
@@ -2329,12 +2162,11 @@ def update_daily_usage_view_impl(self):
                     row_ots.append("")
                     continue
 
-                ots = str(entry.get(ok, '')).strip()
-                wts = str(entry.get(wk, '')).strip()
+                ots = str(entry.get(ok, '')).strip() if ok else ''
+                wts = str(entry.get(wk, '')).strip() if wk else ''
                 
                 if wts or (ots and ots not in ('nan', '0.0', '0')):
                     try:
-                        from site_apps.central.src.services.ot_calculator import ot_breakdown
                         result = ot_breakdown(wts, entry.get('Date'), ots)
                         h_p, a_p = result['hours'], result['amount']
 
@@ -2347,7 +2179,6 @@ def update_daily_usage_view_impl(self):
                             if sinincheon_hours and (interval := work_interval(wts)):
                                 day_key = (n_date, uv)
                                 day_hours = regular_hours_by_day.get(day_key, 0.0)
-                                from site_apps.central.src.services.ot_calculator import sinincheon_basic_hours
                                 regular, excess = sinincheon_basic_hours(interval, h_p, day_hours)
                                 above_basic_cap += excess
                                 regular_hours_by_day[day_key] = day_hours + regular
@@ -2441,13 +2272,6 @@ def update_daily_usage_view_impl(self):
             except: pass
 
         # RTK values
-        def robust_to_f(v):
-            if pd.isna(v) or str(v).lower() in ('nan', 'none', ''): return 0.0
-            try:
-                cl = _re.sub(r'[^0-9\.\-]', '', str(v))
-                return float(cl) if cl else 0.0
-            except: return 0.0
-
         rtk_vals = []
         row_rtk_sum = 0.0
         for i, cat in enumerate(['센터미스', '농도', '마킹미스', '필름마크', '취급부주의', '고객불만', '기타']):
@@ -2483,10 +2307,6 @@ def update_daily_usage_view_impl(self):
         # Remarks and visibility checks
         note_raw = str(entry.get('Note', '')).strip() if not pd.isna(entry.get('Note')) else ""
         display_remark = f"[{consolidated_workers}] {note_raw}" if consolidated_workers and note_raw else note_raw
-        
-        def has_content(v):
-            if pd.isna(v) or str(v).lower() in ('nan', 'none', '') or str(v).strip() in ('', '-', '0', '0.0', '0시간'): return False
-            return True
         
         if has_content(entry.get('장비명')): has_equip = True
         if has_content(entry.get('검사방법')): has_method = True
@@ -2587,33 +2407,33 @@ def update_daily_usage_view_impl(self):
 
 
         v_list = list(v_tuple)
-        tree_cols = self.daily_usage_tree['columns']
-        while len(v_list) < len(tree_cols): v_list.append("")
+        if len(v_list) < tree_col_count:
+            v_list.extend([''] * (tree_col_count - len(v_list)))
         
-        for c_idx, c_name in enumerate(tree_cols):
-            if c_name == '메모':
-                note, daily_memo = record_notes(entry, memo_lookup)
-                v_list[c_idx] = '📝' if note or daily_memo else ''
-            if c_name in ('보조장비', '원본매수', '재검사매수', '참여인원', '참여시간', '참여OT'):
-                value = entry.get(c_name, '')
-                v_list[c_idx] = '' if pd.isna(value) else value
-            if c_name in ['작업형태', '조건1', '조건2', '보정계수', '제경비', '기술료', '환산물량', '재료비', '인건비', '검사구분', '조인트수', '불량수', '관경(Inch)', '핫태핑차수', '핫태핑개소', '핫태핑관경']:
-                val = entry.get(c_name, '')
-                if power_link and c_name == '조건1':
-                    val = clean_s(val)
-                    if t_val_cost:
-                        val = ' + '.join(filter(None, (val, f'출장비 {t_val_cost:,.0f}원')))
-                    if val:
-                        show_power_basis = True
-                if c_name in ['보정계수', '환산물량'] and val:
-                    try: 
-                        f_val = float(val)
-                        val = f"{int(f_val)}" if f_val.is_integer() else f"{f_val}"
-                    except: pass
-                elif c_name in ['재료비', '인건비', '제경비', '기술료'] and val:
-                    try: val = f"{int(float(val)):,}"
-                    except: pass
-                v_list[c_idx] = val
+        if memo_col_indices:
+            memo_flag = '📝' if (note_raw or memo_lookup.get((usage_date, n_site), '')) else ''
+            for c_idx in memo_col_indices:
+                v_list[c_idx] = memo_flag
+        for c_idx, c_name in passthrough_cols:
+            value = entry.get(c_name, '')
+            v_list[c_idx] = '' if pd.isna(value) else value
+        for c_idx, c_name in extra_cols:
+            val = entry.get(c_name, '')
+            if power_link and c_name == '조건1':
+                val = clean_s(val)
+                if t_val_cost:
+                    val = ' + '.join(filter(None, (val, f'출장비 {t_val_cost:,.0f}원')))
+                if val:
+                    show_power_basis = True
+            if c_name in float_trim_cols and val:
+                try:
+                    f_val = float(val)
+                    val = f"{int(f_val)}" if f_val.is_integer() else f"{f_val}"
+                except: pass
+            elif c_name in comma_int_cols and val:
+                try: val = f"{int(float(val)):,}"
+                except: pass
+            v_list[c_idx] = val
         if sinincheon_hours:
             v_list = [value if self.clean_nan(value) else '' for value in v_list]
             populated_sinincheon_columns.update(key for key, value in zip(tree_cols, v_list) if value != '')
@@ -2675,7 +2495,11 @@ def update_daily_usage_view_impl(self):
         ]
         # [DEFENSIVE] Ensure Total row matches header count exactly
         while len(total_values) < len(self.daily_usage_tree['columns']): total_values.append("")
-        self.daily_usage_tree.tag_configure('total', background='#E8F4F8', font=('Arial', 12, 'bold'))
+        if power_history:
+            self.daily_usage_tree.tag_configure('total', background='#DFEBF7', foreground='#103B60',
+                                                font=('Malgun Gothic', 10, 'bold'))
+        else:
+            self.daily_usage_tree.tag_configure('total', background='#E8F4F8', font=('Arial', 12, 'bold'))
         self.daily_usage_tree.insert('', tk.END, values=total_values, tags=('total',))
         
         # --- Dynamic Column Hiding ---

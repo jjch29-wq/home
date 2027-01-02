@@ -433,7 +433,11 @@ def _refresh_history_tab_on_entry(app, tab, refresh):
         )
 
     previous = cache.get(tab)
-    if file_state and file_state[-1] != getattr(app, "_last_loaded_db_mtime", None):
+    from ..services.sinincheon_refresh import enabled, refresh_external
+    if enabled(app):
+        if refresh_external(app):
+            previous = None
+    elif file_state and file_state[-1] != getattr(app, "_last_loaded_db_mtime", None):
         app.load_data()
         previous = None
     elif previous and previous[0] != file_state and file_state:
@@ -504,11 +508,22 @@ def on_tab_changed_impl(self, event=None):
             self.root.after(150, self._ensure_sash_visible)
         
         elif tab_text == '월별 집계':
+            from ..services.sinincheon_refresh import enabled, refresh_external
+            if enabled(self):
+                refresh_external(self)
             if not getattr(self, '_inquiry_filters_synced', False) or getattr(self, '_monthly_view_dirty', True):
                 self.refresh_inquiry_filters()
                 self._inquiry_filters_synced = True
             self.update_monthly_usage_view()
             self.root.after(50, self._ensure_monthly_sash_visibility)
+        elif hasattr(self, 'tab_daily_usage_query') and str(current_tab) == str(self.tab_daily_usage_query):
+            from ..services.sinincheon_refresh import enabled
+            if enabled(self):
+                self.update_daily_usage_view()
+        elif tab_text in ('현재 재고 현황', '작업/감독일보', '기성 정산 (NDT)'):
+            from ..services.sinincheon_refresh import enabled, refresh_external, refresh_views_after_reload
+            if enabled(self) and refresh_external(self):
+                refresh_views_after_reload(self)
         elif tab_text == '공사실행예산서':
             def _refresh_budget_tab():
                 self.refresh_inquiry_filters()
@@ -534,6 +549,9 @@ def on_closing_impl(self):
             f"현재 단계: {stage}\n생성이 끝난 뒤 앱을 종료할 수 있습니다.",
             parent=self.root,
         )
+        return
+    from ..services.sinincheon_refresh import confirm_close
+    if not confirm_close(self):
         return
     recovery = getattr(self, 'daily_recovery', None)
     if recovery and recovery.ready and not recovery.flush():

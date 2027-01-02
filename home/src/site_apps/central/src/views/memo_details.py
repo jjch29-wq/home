@@ -13,14 +13,25 @@ def memo_key(entry):
 
 
 def daily_memo_lookup(frame):
+    if frame is None or frame.empty or 'DailyMemo' not in frame.columns or 'Date' not in frame.columns:
+        return {}
+    memos = frame['DailyMemo'].fillna('').astype(str).str.strip()
+    non_empty = memos != ''
+    if not non_empty.any():
+        return {}
+    sub_dates = pd.to_datetime(frame.loc[non_empty, 'Date'], errors='coerce', format='mixed')
+    date_strs = sub_dates.dt.strftime('%Y-%m-%d').fillna('')
+    if 'Site' in frame.columns:
+        sites = frame.loc[non_empty, 'Site'].fillna('').astype(str).str.strip()
+    else:
+        sites = [''] * int(non_empty.sum())
     result = {}
-    for _, entry in frame.iterrows():
-        memo = clean_text(entry.get('DailyMemo', ''))
-        key = memo_key(entry)
-        if memo and key[0]:
-            notes = result.setdefault(key, [])
-            if memo not in notes:
-                notes.append(memo)
+    for d_str, site, memo in zip(date_strs, sites, memos.loc[non_empty]):
+        if not d_str:
+            continue
+        notes = result.setdefault((d_str, site), [])
+        if memo not in notes:
+            notes.append(memo)
     return {key: '\n\n'.join(notes) for key, notes in result.items()}
 
 
