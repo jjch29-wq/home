@@ -9,7 +9,7 @@
 | **통합 마스터 SDD (본 문서)** | 멀티사업장 아키텍처, 프로필 경계, 공용재고 격리, 중앙지사 1~4단계 이식, 백업·복구, PC 환경 자가진단, 운영·검증 기준 | `home/src/site_apps/central/SDD_NDT_PRO.md` |
 | **신인천 #1~4CC SDD v1.5** | 발전설비 검사일보·기성·호기별 공사실행예산서·손익·5종 출력물 상세 | [SDD_SININCHEON.md](./SDD_SININCHEON.md) |
 | **중소업체 건별·일식 SDD v1.6** | 중소업체 거래처/계약·유연 기성/명세서·실행예산·대시보드·미수금·임시복구 상세 | [SDD_SMB.md](./SDD_SMB.md) |
-| **중앙지사 SDD v1.0** | 한국지역난방 중앙지사 원본 운영 설계(3·5·7장 기준, 로컬 사본) | [SDD_CENTRAL.md](./SDD_CENTRAL.md) ([Google Docs 원본](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit)) |
+| **중앙지사 SDD v1.1** | 한국지역난방 중앙지사 원본 운영 설계(`7f47ca7c` 최신화, 3·5·7장 기준) | [SDD_CENTRAL.md](./SDD_CENTRAL.md) ([Google Docs 원본](https://docs.google.com/document/d/1ERgldV3wZ334uacBrfYrsqpxMSHyntju/edit)) |
 
 ---
 

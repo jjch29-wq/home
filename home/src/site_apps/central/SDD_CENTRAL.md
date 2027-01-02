@@ -1,6 +1,6 @@
 # 한국지역난방공사 중앙지사 현장 관리 시스템 — SDD (Software Design Document)
 
-- **문서 버전**: v1.0 (기준 브랜치 `중앙지사-안정` / 커밋 `e6849ea3`, 2027-01-01 · 통합 앱 기준: [통합 마스터 SDD](./SDD_NDT_PRO.md))
+- **문서 버전**: v1.1 (기준 브랜치 `중앙지사-안정` / 커밋 `7f47ca7c`, 2027-01-02 · 통합 앱 기준: [통합 마스터 SDD](./SDD_NDT_PRO.md))
 - **적용 대상**: 한국지역난방공사 중앙지사 열수송관 비파괴검사용역 자재·작업일보·기성·손익·보고서 통합 관리 앱
 - **문서 용도**:
   1. 사내 보고 · 발주처 기술제안서 및 착공 서류 첨부용 시스템 개요서
@@ -145,7 +145,8 @@ flowchart LR
   - **출력 안정성 및 양식 표준**:
     - 같은 달 재출력 시 새 폴더(`YYYY년 MM월 보고서 (N)`) 생성으로 기존 파일 덮어쓰기 원천 차단.
     - 배치 중 단일 Excel COM 세션(`pdf_session`) 재사용으로 다수 일자 PDF 변환 가속.
-    - 작업감독일보 전 페이지 동일 가로 배율(`fitToWidth=1, fitToHeight=0`), 2줄 행(`핫태핑`/`PAD`) 높이 반영 하단 격자 맞춤, `구간정보` 단계별 한 줄 폰트 조절(`10pt → 9pt → 8pt`), `공정률/불량률` `0.0` 소수 통일.
+    - 작업감독일보 전 페이지 동일 가로 배율(`fitToWidth=1, fitToHeight=0`), 2줄 행(`핫태핑`/`PAD`) 높이 반영 하단 격자 맞춤, `구간정보` 단계별 한 줄 폰트 조절(`10pt → 9pt → 8pt`), `공정률/불량률` `0.0` 소수 통일, 불량칸 너비 확장.
+    - 월간진도보고서 `7.0 사진대지` 좌우·상하 1:1 간격 및 `15 mm` 하단 여백, `4.0 용접결함` 가변 여백 적용.
 
 ---
 
@@ -172,6 +173,7 @@ flowchart LR
   - 작업일보·보고서 출력·페이지 맞춤(`test_central_daily_log_print`, `test_central_batch_reports`, `test_central_report_padding`, `test_central_report_output`)
   - 기성·예산·손익·업무현황(`test_central_claim_balance`, `test_central_budget_history`, `test_central_pnl_dashboard`, `test_central_work_overview`)
 - **사업장 격리 테스트**: `home/tests/test_site_isolation.py` (6개 항목 — 전체 컴파일, 설정/이력 경로 분리, 타 사업장 import 차단)
+- **CI 검증 환경**: GitHub Actions 테스트 의존성에 `PyMuPDF==1.27.2.3` 포함 (`batch_reports` 통합 PDF 책갈피·연번 검증 지원)
 
 ### 6.2 브랜치 및 배포 운영
 | 브랜치 / 워크트리 | 경로 | 역할 |
@@ -190,3 +192,4 @@ flowchart LR
 - [ ] **3. 핵심 산식·예외 규칙**: 단가·수량·반올림·주야간·재검·빈 행 처리 규칙 명문화
 - [ ] **4. 출력물 규격**: 엑셀/PDF 용지 방향·배율·여백·책갈피·파일명 규칙 확정
 - [ ] **5. 필수 회귀 테스트 목록**: 저장 실패 롤백, 중복/결측 데이터 로드, 출력 레이아웃 검증 항목 등록
+
